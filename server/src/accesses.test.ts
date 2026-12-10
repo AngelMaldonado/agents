@@ -104,7 +104,10 @@ run('a run gets placeholders bound to domains, real values only when exposed, an
 	const token = await a.issueProxyToken(runId);
 	const got = await a.forRun(anaA, token, { PGPASSWORD: 'own_wins' });
 	expect(got.env.GH_TOKEN).toBe(
-		placeholder(token, `key:${(await a.listKeys(ana)).find((k) => k.name === 'GH_TOKEN')!.id}`),
+		placeholder(
+			db!.hash(token).toString('hex'),
+			`key:${(await a.listKeys(ana)).find((k) => k.name === 'GH_TOKEN')!.id}`,
+		),
 	);
 	expect(got.env.PGPASSWORD).toBe('own_wins');
 	expect(JSON.stringify(got)).not.toContain('ghp_real');
@@ -195,3 +198,87 @@ run('migration: same value moves to the person, different values stay on the age
 	expect(diff.agents).toEqual([anaA, anaB].sort((x, y) => x - y));
 	expect((await a.forRun(anaA, null, {})).env[`DIFF_${tag.toUpperCase()}`]).toBe('two');
 });
+
+run(
+	'a key the agent asks for in its help: its owner saves it, it is granted, and the run gets only its placeholder',
+	async () => {
+		const a = await import('./accesses');
+		const tasks = await import('./tasks');
+		const { decodeHelp } = await import('./help');
+		const { create } = await import('./agents');
+		const { settings } = await import('./settings');
+		const agent = (await create(ana, { name: `k-${tag}`, model: settings().models[0].id })).id;
+		const runId = await liveRun(agent, ana);
+		await db!.exec("update runs set status = 'blocked' where id = $1", [runId]);
+		const token = await a.issueProxyToken(runId);
+		const NAME = `NEWS_${tag.toUpperCase()}`;
+		await tasks.recordEvent(
+			runId,
+			'blocked',
+			decodeHelp(
+				JSON.stringify({
+					version: 1,
+					reason: 'Necesito la key de NewsAPI.',
+					secrets: [{ name: NAME, description: 'De newsapi.org/account', domains: ['newsapi.org'] }],
+					questions: [
+						{
+							id: 'via',
+							title: '¿Cómo sigo?',
+							selectionMode: 'single',
+							options: [{ id: 'web', label: 'Fuentes web' }],
+						},
+					],
+					alternatives: [[NAME.toLowerCase(), 'via', 'nope']],
+				}),
+			),
+		);
+		const blocked = (await tasks.events(runId)).find((e) => e.kind === 'blocked')!;
+		expect(blocked.data.secrets).toEqual([
+			{ name: NAME, description: 'De newsapi.org/account', domains: ['newsapi.org'] },
+		]);
+		expect(blocked.data.alternatives).toEqual([[NAME, 'via']]);
+		expect(await tasks.helpFor(runId)).toBe('dueño');
+		const round = blocked.id;
+		await expect(tasks.answerHelpSecret(runId, beto, { round, name: NAME, value: 'news_real' })).rejects.toThrow(
+			/dueño/,
+		);
+		await expect(tasks.answerHelpSecret(runId, ana, { round, name: 'OTHER_KEY', value: 'x' })).rejects.toThrow(
+			/no está/,
+		);
+		await expect(tasks.answerHelpSecret(runId, ana, { round: round + 50, name: NAME, value: 'x' })).rejects.toThrow(
+			/cambió/,
+		);
+		expect(await tasks.answerHelpSecret(runId, ana, { round, name: NAME, value: 'news_real' })).toEqual({
+			missing: [],
+		});
+		const key = (await a.listKeys(ana)).find((k) => k.name === NAME)!;
+		expect(key.agents).toEqual([agent]);
+		// Mid-run: the proxy swaps the same placeholder the run is told, only towards its domain.
+		const p = placeholder(db!.hash(token).toString('hex'), `key:${key.id}`);
+		expect(await a.rulesFor(token)).toContainEqual({ domains: ['newsapi.org'], placeholder: p, value: 'news_real' });
+		expect((await a.forRun(agent, token, {})).env[NAME]).toBe(p);
+		const message = (await db!.row<{ text: string }>(
+			"select text from messages where run_id = $1 and routed_as = 'unblock'",
+			[runId],
+		))!;
+		expect(message.text).toContain(`export ${NAME}=${p}`);
+		// Saving the key settled its alternative: nobody had to answer «¿Cómo sigo?».
+		expect(message.text).toContain(`- ¿Cómo sigo? (en su lugar: ${NAME})`);
+		const items = await db!.rows<{ data: any }>(
+			"select data from run_events where run_id = $1 and kind = 'help_item' order by seq",
+			[runId],
+		);
+		expect(items.map((e) => e.data)).toEqual([
+			{ round, id: NAME, state: 'done' },
+			{ round, id: 'via', state: 'dismissed', by: NAME },
+		]);
+		const stored = await db!.rows<{ data: unknown }>('select data from run_events where run_id = $1', [runId]);
+		expect(JSON.stringify([message, stored])).not.toContain('news_real');
+		// The round is answered: no other answer, no second key.
+		await expect(tasks.answerHelp(runId, { round, values: { via: { selected: ['web'], other: '' } } })).rejects.toThrow(
+			/cambió/,
+		);
+		await expect(tasks.answerHelpSecret(runId, ana, { round, name: NAME, value: 'again' })).rejects.toThrow(/cambió/);
+		await db!.exec("update runs set status = 'done' where id = $1", [runId]);
+	},
+);

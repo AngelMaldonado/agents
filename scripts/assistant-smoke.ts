@@ -486,19 +486,19 @@ try {
 	);
 	assert.equal(blocked.data.structured, true);
 	// Its run has its own durable identity, beside completed legacy DBOS history with the same numeric IDs.
+	// Its admission waits for the run (admit → sandboxRun.getResult): PENDING while it is blocked, SUCCESS once done.
 	const identityDb = new Client({ connectionString: url.href });
 	await identityDb.connect();
+	let workAdmission = '';
 	try {
 		const first = (await identityDb.query('select workflow_id from runs where id=$1', [work.id])).rows[0].workflow_id;
 		assert(isNewRunWorkflowId(first));
 		assert.notEqual(first, `run-${work.id}`);
+		workAdmission = admissionWorkflowId(first);
 		assert.equal(
-			(
-				await identityDb.query('select status from dbos.workflow_status where workflow_uuid=$1', [
-					admissionWorkflowId(first),
-				])
-			).rows[0]?.status,
-			'SUCCESS',
+			(await identityDb.query('select status from dbos.workflow_status where workflow_uuid=$1', [workAdmission]))
+				.rows[0]?.status,
+			'PENDING',
 		);
 		assert.deepEqual(
 			(
@@ -594,6 +594,19 @@ try {
 		'same actual pi run resumes after explicit choice',
 		120000,
 	);
+	const admissionDb = new Client({ connectionString: url.href });
+	await admissionDb.connect();
+	try {
+		await waitFor(
+			async () =>
+				(await admissionDb.query('select status from dbos.workflow_status where workflow_uuid=$1', [workAdmission]))
+					.rows[0]?.status === 'SUCCESS',
+			'new admission completes with its run',
+			30000,
+		);
+	} finally {
+		await admissionDb.end();
+	}
 	const answeredDetail = await api(`/tasks/${work.id}`);
 	assert.equal(answeredDetail.events.filter((e: any) => e.kind === 'help_answer').length, 1);
 	assert.equal(

@@ -117,3 +117,40 @@ test('answered legacy fallback keeps saved question/answer IDs while hiding raw 
 		).content,
 	).toContain('Continúa sin ese dato');
 });
+test('a key request: env-var names with their domains, always for its owner, kept when the round is answered', () => {
+	const raw = JSON.stringify({
+		version: 1,
+		reason: 'Necesito la key de NewsAPI.',
+		secrets: [
+			{ name: 'newsapi_key', description: 'De newsapi.org/account', domains: ['NewsAPI.org'] },
+			{ name: 'NO_DOMAIN', description: 'Sin dominio no sirve', domains: [] },
+			{ name: '1bad', description: 'x', domains: ['a.com'] },
+		],
+	});
+	const h = decodeHelp(raw);
+	expect(h).toEqual({
+		reason: 'Necesito la key de NewsAPI.',
+		questions: [],
+		structured: true,
+		para: 'dueño',
+		secrets: [{ name: 'NEWSAPI_KEY', description: 'De newsapi.org/account', domains: ['newsapi.org'] }],
+	});
+	expect(helpData(h).secrets).toEqual(h.secrets);
+	expect(helpData(h, true, []).secrets).toEqual(h.secrets);
+	// Only bad keys and no questions: plain help, as before.
+	expect(decodeHelp(JSON.stringify({ version: 1, reason: 'x', secrets: [{ name: 'A' }] })).structured).toBe(false);
+});
+test('alternatives name known items only: a key by its name, a question by its (repaired) id', () => {
+	const h = decodeHelp(
+		JSON.stringify({
+			version: 1,
+			reason: 'Necesito una key.',
+			secrets: [{ name: 'news_key', description: 'x', domains: ['newsapi.org'] }],
+			questions: [{ ...question, id: 'q_1' }],
+			alternatives: [['news_key', 'q_1', 'ghost'], ['ghost', 'q_1'], 'x'],
+		}),
+	);
+	expect(h.alternatives).toEqual([['NEWS_KEY', h.questions[0].id]]);
+	expect(helpData(h).alternatives).toEqual(h.alternatives);
+	expect(decodeHelp(JSON.stringify({ version: 1, reason: 'x', questions: [question] })).alternatives).toBeUndefined();
+});

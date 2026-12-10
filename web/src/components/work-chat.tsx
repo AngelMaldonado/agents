@@ -36,6 +36,7 @@ import {
 	type Conversation,
 	type InterviewAnswers,
 	type Question,
+	type SecretRequest,
 } from '@/api';
 import { workTranscript, type WorkBinding } from '@/lib/work-transcript';
 import { useStepLog } from '@/lib/step-log';
@@ -44,6 +45,7 @@ import { maintenanceToolUI, DiagnoseButton } from './self-maintenance';
 import { helpReplyTarget } from '@/lib/work-access';
 import { ArtifactMarkdown, ArtifactCards } from './artifacts';
 import { Questionnaire, type QuestionDraft } from './questionnaire';
+import { HelpPile, HelpSummary, helpItemStates, helpRound } from './help-stack';
 import { ConversationTabs } from './conversation-tabs';
 import { Button } from './ui/button';
 import { AttachButton, AttachmentChips, SentAttachments, useAttachments } from './attachments';
@@ -80,6 +82,8 @@ type Props = {
 	footer?: ReactNode;
 	/** Next to «Adjuntar» (the chat view: the button that opens the work's modal). */
 	composerActions?: ReactNode;
+	/** I own the agent: only its owner gives it an API key it asks for (it becomes theirs). */
+	owns?: boolean;
 };
 type ChatContext = {
 	unsent: boolean;
@@ -89,13 +93,10 @@ type ChatContext = {
 	lastByRun: Map<number, string>;
 	busy: boolean;
 	error: string;
-	onAnswer: (taskId: number, a: InterviewAnswers) => Promise<void>;
-	drafts: Record<string, QuestionDraft>;
-	updateDraft: (key: string, patch: Partial<QuestionDraft>) => void;
 };
 const Context = createContext<ChatContext | null>(null);
 function WorkMessage() {
-	const { unsent, instanceId, props, bindings, lastByRun, busy, onAnswer, drafts, updateDraft } = useContext(Context)!;
+	const { instanceId, props, bindings, lastByRun } = useContext(Context)!;
 	const role = useAuiState((s) => s.message.role);
 	const id = useAuiState((s) => s.message.id),
 		binding = bindings.get(id),
@@ -111,12 +112,8 @@ function WorkMessage() {
 	const expired = !!blocked && record?.events.some((e) => e.kind === 'help_expired' && e.data.round === blocked.id);
 	const pending = !!blocked && task?.status === 'blocked' && control?.kind === 'blocked' && control.id === blocked.id;
 	const questions: Question[] = Array.isArray(blocked?.data.questions) ? blocked.data.questions : [];
-	const editable =
-		props.agent.mine &&
-		!props.historical &&
-		props.active &&
-		!props.conversation?.archived_at &&
-		(!task || !props.directs || props.directs(task));
+	// API keys it asked for (request_help `secrets`): pasted here by its owner, never in the chat.
+	const secrets: SecretRequest[] = Array.isArray(blocked?.data.secrets) ? blocked.data.secrets : [];
 	const draftKey = task && blocked ? `${task.id}:${blocked.id}` : '';
 	// A stable component: a new one on every render (onRefresh changes) remounted the cards before their
 	// diagnosis arrived, so they never left «Revisando…» and fetched again and again.
@@ -163,40 +160,33 @@ function WorkMessage() {
 			)}
 			{blocked && task && (
 				<div className="work-questionnaire" data-help-round={blocked.id}>
-					{questions.length > 0 && !textReply && !pending && !receipt ? (
-						<details className="mt-3 text-xs text-muted-foreground">
-							<summary>Solicitud anterior · ya terminó</summary>
-							<ul className="mt-2 list-disc pl-4">
-								{questions.map((q) => (
-									<li key={q.id}>{q.title}</li>
-								))}
-							</ul>
-						</details>
-					) : questions.length > 0 && !textReply ? (
+					{receipt ? (
+						// A round answered all at once (before each item had its own card).
 						<Questionnaire
 							key={draftKey}
 							id={`${instanceId}:help:${draftKey}`}
 							round={blocked.id}
 							questions={questions}
-							answered={receipt?.data.answers}
-							draft={drafts[draftKey] ?? { value: {}, other: {} }}
-							update={(patch) => updateDraft(draftKey, patch)}
-							onAnswer={(a) => onAnswer(task.id, a)}
-							blocked={!editable || !pending || busy || unsent || !!expired}
-							working={busy}
-							unsent={unsent}
+							answered={receipt.data.answers}
+							draft={{ value: {}, other: {} }}
+							update={() => {}}
+							onAnswer={async () => {}}
+							blocked
+							working={false}
 							legend="Respuesta al agente"
-							receiptTitle={
-								expired
-									? 'Respuesta guardada, no entregada'
-									: pending
-										? 'Respuestas guardadas; esperando entrega'
-										: 'Respuestas enviadas'
-							}
+							receiptTitle={expired ? 'Respuesta guardada, no entregada' : 'Respuestas enviadas'}
 						/>
-					) : pending && !textReply ? (
-						<p className="text-sm text-muted-foreground">Responde escribiendo en el chat.</p>
+					) : (secrets.length || questions.length) && !(textReply && !textReply.data.items) ? (
+						<HelpSummary
+							round={blocked.id}
+							help={helpRound(blocked.data)}
+							states={helpItemStates(record?.events ?? [], blocked.id)}
+							open={pending && !textReply && !expired}
+						/>
 					) : null}
+					{pending && !textReply && !secrets.length && !questions.length && (
+						<p className="mt-2 text-xs text-muted-foreground">Responde escribiendo en el chat.</p>
+					)}
 					{textReply && pending && (
 						<p className="text-xs text-muted-foreground" role="status">
 							Respuesta guardada; esperando entrega.
@@ -298,6 +288,23 @@ export function WorkChat(props: Props) {
 		[props.records, task, props.events, props.files],
 	);
 	const transcript = useMemo(() => workTranscript(records, props.inputs ?? []), [records, props.inputs]);
+	// The help round still waiting for its person: its items go in a pile above the composer.
+	const openHelp = useMemo(() => {
+		for (const r of records) {
+			if (r.task.status !== 'blocked') continue;
+			const control = [...r.events].reverse().find((e) => ['blocked', 'steer', 'unblocked'].includes(e.kind));
+			if (control?.kind !== 'blocked') continue;
+			const round = control.id;
+			if (
+				r.events.some((e) => ['help_answer', 'help_reply', 'help_expired'].includes(e.kind) && e.data.round === round)
+			)
+				continue;
+			const help = helpRound(control.data);
+			if (!help.secrets.length && !help.questions.length) continue;
+			return { task: r.task, round, help, states: helpItemStates(r.events, round) };
+		}
+		return null;
+	}, [records]);
 	const current = useRef(props);
 	current.current = props;
 	const attach = useAttachments({ files: 10, fileBytes: 10 * 1024 * 1024, totalBytes: 25 * 1024 * 1024 });
@@ -616,7 +623,26 @@ export function WorkChat(props: Props) {
 		window.addEventListener('beforeunload', guard);
 		return () => window.removeEventListener('beforeunload', guard);
 	}, []);
-	const onAnswer = async (taskId: number, answers: InterviewAnswers) => {
+	const onSecret = async (taskId: number, round: number, name: string, value: string, domains: string[]) => {
+		const p = current.current;
+		if (!p.owns || p.historical || !p.active) return;
+		if (sending.current) throw new Error('Espera a que termine la petición actual.');
+		sending.current = true;
+		setBusy(true);
+		try {
+			await api(`/tasks/${taskId}/help/secret`, { method: 'POST', body: { round, name, value, domains } });
+			await p.onRefresh().catch(() => {});
+		} finally {
+			sending.current = false;
+			setBusy(false);
+		}
+	};
+	const onItem = async (
+		taskId: number,
+		round: number,
+		item: string,
+		body: { dismiss: true } | { answer: InterviewAnswers['values'][string] },
+	) => {
 		const p = current.current;
 		if (!p.agent.mine || p.historical || !p.active) return;
 		if (sending.current) throw new Error('Espera a que termine la petición actual.');
@@ -624,7 +650,7 @@ export function WorkChat(props: Props) {
 		setBusy(true);
 		setError('');
 		try {
-			await api(`/tasks/${taskId}/help`, { method: 'POST', body: answers });
+			await api(`/tasks/${taskId}/help/item`, { method: 'POST', body: { round, item, ...body } });
 			await p.onRefresh().catch(() => {});
 		} catch (e) {
 			setError((e as Error).message);
@@ -643,8 +669,8 @@ export function WorkChat(props: Props) {
 			),
 		);
 		setDrafts((ds) =>
-			Object.keys(ds).some((k) => answered.has(k))
-				? Object.fromEntries(Object.entries(ds).filter(([k]) => !answered.has(k)))
+			Object.keys(ds).some((k) => answered.has(k.split(':').slice(0, 2).join(':')))
+				? Object.fromEntries(Object.entries(ds).filter(([k]) => !answered.has(k.split(':').slice(0, 2).join(':'))))
 				: ds,
 		);
 	}, [records]);
@@ -659,9 +685,6 @@ export function WorkChat(props: Props) {
 					lastByRun: transcript.lastByRun,
 					busy,
 					error,
-					onAnswer,
-					drafts,
-					updateDraft,
 				}}
 			>
 				<ThreadPrimitive.Root className="work-chat designer-thread" data-empty={transcript.messages.length === 0}>
@@ -792,6 +815,36 @@ export function WorkChat(props: Props) {
 							</p>
 						) : (
 							<>
+								{openHelp && (
+									<HelpPile
+										key={`${openHelp.task.id}:${openHelp.round}`}
+										id={`${instanceId}:pile:${openHelp.task.id}:${openHelp.round}`}
+										round={openHelp.round}
+										help={openHelp.help}
+										states={openHelp.states}
+										disabled={
+											busy ||
+											unsent ||
+											!agent.mine ||
+											!props.active ||
+											(!!props.directs && !props.directs(openHelp.task))
+										}
+										owns={!!props.owns}
+										working={busy}
+										unsent={unsent}
+										drafts={Object.fromEntries(
+											openHelp.help.questions.map((q) => [
+												q.id,
+												drafts[`${openHelp.task.id}:${openHelp.round}:${q.id}`] ?? { value: {}, other: {} },
+											]),
+										)}
+										update={(q, patch) => updateDraft(`${openHelp.task.id}:${openHelp.round}:${q}`, patch)}
+										onSecret={(name, value, domains) =>
+											onSecret(openHelp.task.id, openHelp.round, name, value, domains)
+										}
+										onItem={(item, body) => onItem(openHelp.task.id, openHelp.round, item, body)}
+									/>
+								)}
 								{attach.error && (
 									<p role="alert" className="error mb-2">
 										{attach.error}

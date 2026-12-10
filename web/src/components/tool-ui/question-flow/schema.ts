@@ -99,6 +99,8 @@ export interface QuestionFlowUpfrontProps extends BaseRuntimeProps, Serializable
 	onValueChange?: (answers: Record<string, string[]>) => void;
 	renderInput?: (stepId: string) => ReactNode;
 	isValid?: (stepId: string) => boolean;
+	/** Beside its primary button, on the left (e.g. «Descartar»). */
+	actions?: ReactNode;
 	onStepChange?: (stepId: string) => void;
 	onComplete?: (answers: Record<string, string[]>) => void | Promise<void>;
 	step?: never;

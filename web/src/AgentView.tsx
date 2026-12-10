@@ -1104,6 +1104,7 @@ export function AgentView({
 												<WorkChat
 													key={chat.id}
 													agent={{ ...agent, mine: canUse }}
+													owns={mine}
 													busyWith={busyWith}
 													directs={directs}
 													conversation={chat}
@@ -1398,6 +1399,15 @@ function EventBody({ e }: { e: TaskEvent }) {
 			);
 		case 'help_expired':
 			return <span className="muted">La solicitud terminó antes de entregar la respuesta.</span>;
+		case 'help_item':
+			return (
+				<span className="human">
+					<Compass aria-hidden="true" />{' '}
+					{e.data.state === 'dismissed'
+						? `Descartado: ${e.data.id}${e.data.by ? ` (en su lugar: ${e.data.by})` : ''}`
+						: `Resuelto: ${e.data.id}`}
+				</span>
+			);
 		case 'control':
 			return (
 				<span className="human">

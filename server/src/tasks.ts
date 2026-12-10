@@ -21,9 +21,9 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join as joinPath } from 'node:path';
 import { DBOS, Error as DBOSError } from '@dbos-inc/dbos-sdk';
 import { row, rows, exec, tx, hash, DATA_DIR, type Exec } from './db';
-import { decodeHelp, helpData } from './help';
+import { decodeHelp, helpData, helpItems } from './help';
 import { defaultConversation, requestKey } from './conversations';
-import { validateAnswers } from './interview';
+import { validateAnswers, type Answer } from './interview';
 import * as hub from './hub';
 import { settings } from './settings';
 import { systemPrompt } from './prompt';
@@ -160,7 +160,7 @@ export const byLlmToken = (token: string) =>
 
 export async function events(taskId: number, after = 0, chatOnly = false) {
 	const saved = await rows<{ id: number; at: number; kind: string; data: any }>(
-		`select seq as id, at, kind, data from run_events where run_id = $1 and seq > $2 and (not $3::boolean or kind in ('text','blocked','help_answer','help_reply','steer','follow_up','unblocked','help_expired','self_repair','self_diagnosis','self_change','self_change_undone')) order by seq limit $4`,
+		`select seq as id, at, kind, data from run_events where run_id = $1 and seq > $2 and (not $3::boolean or kind in ('text','blocked','help_answer','help_reply','help_item','steer','follow_up','unblocked','help_expired','self_repair','self_diagnosis','self_change','self_change_undone')) order by seq limit $4`,
 		[taskId, after, chatOnly, chatOnly ? null : 2000],
 	);
 	const answered = new Map(
@@ -1897,6 +1897,247 @@ export async function answerHelpText(taskId: number, round: number, text: string
 	broadcast();
 	requestRoute(result.agentId);
 	return result;
+}
+
+type HelpItemState = { round: number; id: string; state: 'done' | 'dismissed'; answer?: Answer; by?: string };
+type Stored = { seq: number; at: number; kind: string; data: unknown };
+
+/**
+ * The round still waiting for its person: its run, its owner and what it asked. Checked before saving a key (none for a
+ * round that ended) and again, locked, when settling one of its items.
+ */
+async function openHelpRound(taskId: number, round: unknown, c?: Exec) {
+	if (!Number.isSafeInteger(round)) throw new Error('La solicitud de ayuda cambió. Recarga antes de responder.');
+	const t = await row<Task & { owner_id: number }>(
+		`select r.*, a.person_id as owner_id from runs r join agents a on a.id = r.agent_id where r.id = $1${c ? ' for update of r' : ''}`,
+		[taskId],
+		c,
+	);
+	if (!t) throw new Error('No existe.');
+	const latest = await row<{ seq: number; kind: string; data: any }>(
+		"select seq,kind,data from run_events where run_id=$1 and kind in ('blocked','steer','unblocked') order by seq desc limit 1",
+		[taskId],
+		c,
+	);
+	const answered = await row(
+		"select 1 from run_events where run_id=$1 and kind in ('help_answer','help_reply') and data->>'round'=$2",
+		[taskId, String(round)],
+		c,
+	);
+	if (t.status !== 'blocked' || latest?.kind !== 'blocked' || latest.seq !== round || answered)
+		throw new Error('La solicitud de ayuda cambió o terminó.');
+	return { t, round: round as number, help: helpData(latest.data) };
+}
+
+/**
+ * Settles one item of a help round (a key saved, a question answered, or either dismissed). Settling one for real
+ * dismisses the rest of its alternatives. Once nothing is left, the round is answered with one message: the keys and how
+ * to use them in this run, the answers, and what was dismissed.
+ */
+async function settleHelpItem(
+	c: Exec,
+	open: Awaited<ReturnType<typeof openHelpRound>>,
+	item: Omit<HelpItemState, 'round'>,
+	store: (kind: string, data: unknown) => Promise<void>,
+) {
+	const { t, round, help } = open;
+	const items = helpItems(help);
+	const settled = new Map(
+		(
+			await rows<{ data: HelpItemState }>(
+				"select data from run_events where run_id=$1 and kind='help_item' and data->>'round'=$2 order by seq",
+				[t.id, String(round)],
+				c,
+			)
+		).map((e) => [e.data.id, e.data]),
+	);
+	const before = settled.get(item.id);
+	if (before && before.state !== item.state) throw new Error('Eso ya se resolvió.');
+	if (!before) {
+		const state = { round, ...item };
+		await store('help_item', state);
+		settled.set(item.id, state);
+		if (item.state === 'done')
+			for (const other of (help.alternatives ?? []).filter((g) => g.includes(item.id)).flat())
+				if (!settled.has(other)) {
+					const auto: HelpItemState = { round, id: other, state: 'dismissed', by: item.id };
+					await store('help_item', auto);
+					settled.set(other, auto);
+				}
+	}
+	const missing = items.filter((i) => !settled.has(i.id)).map((i) => i.id);
+	if (missing.length) return missing;
+	const title = (id: string) => items.find((i) => i.id === id)?.title ?? id;
+	const keys = (help.secrets ?? []).filter((k) => settled.get(k.name)?.state === 'done');
+	const answers = help.questions.flatMap((q) => {
+		const a = settled.get(q.id)?.answer;
+		return a
+			? [
+					{
+						q,
+						text: a.selected
+							.map((id) => (id === 'other' ? a.other : (q.options.find((o) => o.id === id)?.label ?? id)))
+							.join('; '),
+					},
+				]
+			: [];
+	});
+	const dismissed = items.filter((i) => settled.get(i.id)?.state === 'dismissed');
+	const lines: string[] = [];
+	if (keys.length) {
+		lines.push(
+			`Tu dueño guardó ${keys.length === 1 ? 'la key' : 'las keys'} que pediste y te ${keys.length === 1 ? 'la' : 'las'} concedió:`,
+		);
+		for (const k of keys) {
+			const own = await row<{ id: number; domains: string[] }>(
+				'select id, domains from person_keys where person_id=$1 and name=$2',
+				[t.owner_id, k.name],
+				c,
+			);
+			const p = own ? await accesses.placeholderFor(t.id, own.id, c) : null;
+			lines.push(
+				p
+					? `- \`${k.name}\`: en esta tarea úsala con \`export ${k.name}=${p}\`. Es un marcador: el proxy de salida pone el valor real sólo hacia ${own!.domains.join(', ')}.`
+					: `- \`${k.name}\`: esta tarea no la puede usar (no tiene el proxy de salida que la protege); estará en tu próxima tarea.`,
+			);
+		}
+		lines.push(
+			'Si la primera llamada falla con 401, espera unos segundos y reintenta. Desde tu próxima tarea ya las tienes como variables de entorno.',
+		);
+	}
+	if (answers.length) lines.push('Respuestas:', ...answers.map((a) => `- ${a.q.title}: ${a.text}`));
+	if (dismissed.length)
+		lines.push(
+			'Ya no hace falta:',
+			...dismissed.map((i) => {
+				const by = settled.get(i.id)!.by;
+				return by ? `- ${title(i.id)} (en su lugar: ${title(by)})` : `- ${title(i.id)} (descartado)`;
+			}),
+		);
+	lines.push(
+		keys.length || answers.length
+			? 'Sigue con lo que estabas haciendo.'
+			: 'Se descartó todo lo que pediste: sigue sin eso por la vía que puedas, o termina explicando qué faltó.',
+	);
+	const m = (await row<{ id: number }>(
+		`insert into messages(agent_id,person_id,conversation_id,source,text,context,dedupe_key,run_id,routed_as) values($1,$2,$3,'web',$4,$5,$6,$7,'unblock') returning id`,
+		[
+			t.agent_id,
+			t.person_id,
+			t.conversation_id,
+			lines.join('\n'),
+			JSON.stringify({ helpRound: round }),
+			`items:${t.id}:${round}`,
+			t.id,
+		],
+		c,
+	))!;
+	// What its person sees in the chat: what they did, not the transport text (keys by name only).
+	const summary = [
+		...keys.map((k) => `Te di ${k.name}.`),
+		...answers.map((a) => `${a.q.title} ${a.text}.`),
+		...dismissed.filter((i) => !settled.get(i.id)!.by).map((i) => `Descarté ${i.title}.`),
+	].join(' ');
+	await store('help_reply', {
+		round,
+		text: summary || 'Descarté lo que pediste.',
+		items: [...settled.values()],
+		message_id: m.id,
+		questions: help.questions,
+	});
+	return [];
+}
+
+/** Stores its events in one transaction, then broadcasts them and wakes the agent once the round is answered. */
+async function onHelpRound(
+	taskId: number,
+	work: (
+		c: Exec,
+		store: (kind: string, data: unknown) => Promise<void>,
+	) => Promise<{ agentId: number; personId: number; missing: string[] }>,
+) {
+	const stored: Stored[] = [];
+	const result = await tx((c) =>
+		work(c, async (kind, data) => {
+			const e = await storeEvent(taskId, kind, data, c);
+			if (e) stored.push({ ...e, kind, data });
+		}),
+	);
+	for (const e of stored)
+		hub.toWatchers(result.agentId, result.personId, {
+			t: 'event',
+			taskId,
+			agentId: result.agentId,
+			event: { id: e.seq, at: e.at, kind: e.kind, data: e.data },
+		});
+	if (!result.missing.length) requestRoute(result.agentId);
+	return { missing: result.missing };
+}
+
+/**
+ * Its owner pastes a key the agent asked for (request_help `secrets`) in the card of its chat: it becomes their key,
+ * granted to this agent, and settles that item of the round. The value never goes into a message or an event.
+ */
+export async function answerHelpSecret(
+	taskId: number,
+	personId: number,
+	input: { round?: unknown; name?: unknown; value?: unknown; domains?: unknown },
+) {
+	const name = String(input?.name ?? '')
+		.trim()
+		.toUpperCase();
+	const value = typeof input?.value === 'string' ? input.value.trim() : '';
+	if (!value) throw new Error('Pega el valor de la key.');
+	const first = await openHelpRound(taskId, input?.round);
+	if (first.t.owner_id !== personId) throw new Error('Sólo el dueño del agente le da una key.');
+	const ask = first.help.secrets?.find((k) => k.name === name);
+	if (!ask) throw new Error('Esa key no está entre las que pide el agente.');
+	// Its owner may correct the domains the agent guessed.
+	const domains = input.domains === undefined ? ask.domains : input.domains;
+	const key = (await accesses.saveKey(personId, { name, value, domains })).find((k) => k.name === name)!;
+	await exec('insert into person_key_grants (key_id, agent_id) values ($1, $2) on conflict do nothing', [
+		key.id,
+		first.t.agent_id,
+	]);
+	return onHelpRound(taskId, async (c, store) => {
+		const open = await openHelpRound(taskId, input.round, c);
+		const missing = await settleHelpItem(c, open, { id: name, state: 'done' }, store);
+		return { agentId: open.t.agent_id, personId: open.t.person_id, missing };
+	});
+}
+
+/**
+ * Answers or dismisses one question of a help round, or dismisses one of its keys (only its owner). The round goes to
+ * the agent once every item is settled.
+ */
+export async function resolveHelpItem(
+	taskId: number,
+	personId: number,
+	input: { round?: unknown; item?: unknown; dismiss?: unknown; answer?: unknown },
+) {
+	return onHelpRound(taskId, async (c, store) => {
+		const open = await openHelpRound(taskId, input?.round, c);
+		const item = helpItems(open.help).find((i) => i.id === input?.item);
+		if (!item) throw new Error('Eso no está entre lo que pide el agente.');
+		if (item.kind === 'secret' && input.dismiss !== true) throw new Error('Pega la key en su tarjeta.');
+		if (item.kind === 'secret' && open.t.owner_id !== personId)
+			throw new Error('Sólo el dueño del agente decide sobre sus keys.');
+		let answer: Answer | undefined;
+		if (input.dismiss !== true) {
+			const q = open.help.questions.find((x) => x.id === item.id)!;
+			answer = validateAnswers(
+				{ round: open.round, values: { [q.id]: input.answer } },
+				{ round: open.round, questions: [q] },
+			).answers.values[q.id];
+		}
+		const missing = await settleHelpItem(
+			c,
+			open,
+			{ id: item.id, state: answer ? 'done' : 'dismissed', ...(answer ? { answer } : {}) },
+			store,
+		);
+		return { agentId: open.t.agent_id, personId: open.t.person_id, missing };
+	});
 }
 
 /** Run-bound help outbox. Returns false only while its supervisor is reconnecting. */

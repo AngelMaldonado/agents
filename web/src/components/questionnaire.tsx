@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, type ReactNode } from 'react';
 import type { Question, InterviewAnswers } from '@/api';
 import { QuestionFlow } from '@/components/tool-ui/question-flow';
 import { Textarea } from '@/components/ui/textarea';
@@ -21,6 +21,7 @@ export function Questionnaire({
 	unsent = false,
 	legend,
 	receiptTitle = 'Respuestas enviadas',
+	actions,
 }: {
 	id: string;
 	round: number;
@@ -34,6 +35,8 @@ export function Questionnaire({
 	unsent?: boolean;
 	legend: string;
 	receiptTitle?: string;
+	/** Beside its send button (e.g. «Descartar»). */
+	actions?: ReactNode;
 }) {
 	const root = useRef<HTMLDivElement>(null),
 		sending = useRef(false);
@@ -134,6 +137,7 @@ export function Questionnaire({
 						) : null
 					}
 					onComplete={submit}
+					actions={actions}
 				/>
 			</fieldset>
 			{working && (

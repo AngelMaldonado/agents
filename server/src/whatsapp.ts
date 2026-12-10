@@ -1633,8 +1633,12 @@ export async function onRun(
 			const questions = help.questions
 				.map((q, i) => `${i + 1}. ${q.title}\n${q.options.map((o) => `   - ${o.label}`).join('\n')}`)
 				.join('\n\n');
+			// A key never travels through WhatsApp: only where to paste it, in the web chat (its owner's group only).
+			const keys = help.secrets?.length
+				? `\n\nNecesito ${help.secrets.map((k) => `la key ${k.name}`).join(', ')}. No la mandes por aquí: pégala en la tarjeta de mi chat en la web, ${PUBLIC_URL()}/#/agent/${r.agent_id}/chat/${r.conversation_id}`
+				: '';
 			// In its own words: its question, and its options if it gave some.
-			text = `${help.reason}${questions ? `\n\n${questions}` : ''}`;
+			text = `${help.reason}${questions ? `\n\n${questions}` : ''}${keys}`;
 			if (shot?.jpeg && shot.url && shot.url !== 'about:blank')
 				files = [{ name: 'pantalla.jpg', mime: 'image/jpeg', data: shot.jpeg }];
 		} else if (event === 'done') {

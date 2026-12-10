@@ -58,9 +58,12 @@ export function domainMatches(host: string, domain: string) {
 	return domain.startsWith('*.') ? h.endsWith(domain.slice(1)) && h.length > domain.length - 1 : h === domain;
 }
 
-/** Placeholder of one secret field for one run. Not a secret: the value never leaves the backend. */
-export const placeholder = (proxyToken: string, field: string) =>
-	`agk_${createHash('sha256').update(`${proxyToken}:${field}`).digest('hex').slice(0, 40)}`;
+/**
+ * Placeholder of one secret field for one run, from the hash of its proxy token as stored on the run (hex), so the
+ * backend can name one again mid-run (a key saved from its chat). Not a secret: the value never leaves the backend.
+ */
+export const placeholder = (proxyTokenHash: string, field: string) =>
+	`agk_${createHash('sha256').update(`${proxyTokenHash}:${field}`).digest('hex').slice(0, 40)}`;
 
 // ---------- API keys ----------
 
@@ -375,14 +378,15 @@ async function resolve(agentId: number, proxyToken: string | null) {
 	);
 	const env: Record<string, string> = {};
 	const rules: Rule[] = [];
+	const runKey = proxyToken ? hash(proxyToken).toString('hex') : null;
 	// Granted but not handed over (no proxy for a key bound to domains): the prompt must not promise it.
 	const undelivered: string[] = [];
 	// Without a proxy a placeholder would reach nobody: such a key is simply not delivered.
 	const secretOf = (field: string, valueEnc: string, domains: string[], exposeReal: boolean) => {
 		const value = open(valueEnc);
 		if (exposeReal) return value;
-		if (!proxyToken) return null;
-		const p = placeholder(proxyToken, field);
+		if (!runKey) return null;
+		const p = placeholder(runKey, field);
 		rules.push({ domains, placeholder: p, value });
 		return p;
 	};
@@ -432,6 +436,15 @@ export async function rulesFor(proxyToken: string) {
 	);
 	if (!run) return null;
 	return (await resolve(run.agent_id, proxyToken)).rules;
+}
+
+/**
+ * The placeholder of a key for a live run, mid-run (a key its owner just saved from the chat): the proxy asks for
+ * the run's rules again within its cache's seconds and swaps it from then on. Null for a run without a proxy.
+ */
+export async function placeholderFor(runId: number, keyId: number, on?: Exec) {
+	const r = await row<{ h: Buffer | null }>('select proxy_token_hash as h from runs where id = $1', [runId], on);
+	return r?.h ? placeholder(r.h.toString('hex'), `key:${keyId}`) : null;
 }
 
 /** Settings for the run's sandbox, or null when this instance has no egress proxy configured. */

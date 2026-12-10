@@ -114,7 +114,8 @@ export function DiagnosisCard({ report }: { report: Diagnosis }) {
 			)}
 			<p className="flex items-center gap-1.5 text-2xs text-muted-foreground">
 				<LockKeyhole className="size-3" aria-hidden="true" />
-				Los valores secretos no entran al diagnóstico: se corrigen en Configuración → Accesos, nunca en el chat.
+				Los valores secretos no entran al diagnóstico: se corrigen en la Bóveda del agente (o en la tarjeta que pide en
+				el chat), nunca en el chat.
 			</p>
 		</section>
 	);

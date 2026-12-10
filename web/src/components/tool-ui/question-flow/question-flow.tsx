@@ -10,7 +10,7 @@ import type {
 	QuestionFlowOption,
 } from './schema';
 import { cn, Button, Separator } from './_adapter';
-import { Check, ChevronLeft } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, SendHorizontal } from 'lucide-react';
 
 interface SelectionIndicatorProps {
 	mode: 'single' | 'multi';
@@ -223,6 +223,7 @@ interface StepContentProps {
 	className?: string;
 	stepKey?: string;
 	input?: ReactNode;
+	actions?: ReactNode;
 	allowProceed?: boolean;
 	exitingStepData?: StepBodyData | null;
 	transitionDirection?: 'forward' | 'backward';
@@ -425,6 +426,7 @@ function StepContent({
 	className,
 	stepKey,
 	input,
+	actions,
 	allowProceed = true,
 	exitingStepData,
 	transitionDirection = 'forward',
@@ -446,16 +448,22 @@ function StepContent({
 			aria-describedby={description ? descriptionId : undefined}
 		>
 			<div className={cn('bg-card flex w-full flex-col gap-4 rounded-2xl border p-5 shadow-xs')}>
-				<div className="flex flex-col gap-1">
-					<div className="flex flex-col gap-2">
-						<span className="text-muted-foreground text-xs font-medium uppercase tracking-wide" aria-label={stepLabel}>
-							{stepLabel}
-						</span>
-						{totalSteps && <ProgressBar current={step} total={totalSteps} />}
+				{/* A lone question needs no step counter. */}
+				{totalSteps !== 1 && (
+					<div className="flex flex-col gap-1">
+						<div className="flex flex-col gap-2">
+							<span
+								className="text-muted-foreground text-xs font-medium uppercase tracking-wide"
+								aria-label={stepLabel}
+							>
+								{stepLabel}
+							</span>
+							{totalSteps && <ProgressBar current={step} total={totalSteps} />}
+						</div>
 					</div>
-				</div>
+				)}
 
-				<div className="relative mt-1">
+				<div className="relative mt-1" data-slot="question-flow-body">
 					{exitingStepData && (
 						<StepBodyContent
 							key={exitingStepData.stepKey}
@@ -486,7 +494,7 @@ function StepContent({
 				</div>
 
 				{input}
-				<div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+				<div className="flex flex-wrap items-center justify-between gap-2 pt-2" data-slot="question-flow-footer">
 					{showBack ? (
 						<Button
 							variant="ghost"
@@ -501,15 +509,28 @@ function StepContent({
 					) : (
 						<div />
 					)}
-					<Button
-						variant="default"
-						size="default"
-						onClick={onNext}
-						disabled={!canProceed || isTransitioning}
-						className="rounded-full"
-					>
-						{isLastStep ? 'Enviar respuestas' : 'Siguiente'}
-					</Button>
+					<div className="flex items-center gap-2">
+						{actions}
+						<Button
+							variant="default"
+							size="default"
+							onClick={onNext}
+							disabled={!canProceed || isTransitioning}
+							className="rounded-full"
+						>
+							{isLastStep ? (
+								<>
+									<SendHorizontal className="size-4" aria-hidden="true" />
+									{totalSteps === 1 ? 'Enviar respuesta' : 'Enviar respuestas'}
+								</>
+							) : (
+								<>
+									Siguiente
+									<ChevronRight className="size-4" aria-hidden="true" />
+								</>
+							)}
+						</Button>
+					</div>
 				</div>
 			</div>
 		</div>
@@ -590,6 +611,7 @@ function QuestionFlowUpfront({
 	onValueChange,
 	renderInput,
 	isValid,
+	actions,
 }: QuestionFlowUpfrontProps) {
 	const [internalStepIndex, setCurrentStepIndex] = useState(0);
 	const currentStepIndex = activeStepId
@@ -721,6 +743,7 @@ function QuestionFlowUpfront({
 			className={className}
 			stepKey={currentStep.id}
 			input={renderInput?.(currentStep.id)}
+			actions={actions}
 			allowProceed={isValid?.(currentStep.id) ?? true}
 			exitingStepData={exitingStepData}
 			transitionDirection={transitionDirection}

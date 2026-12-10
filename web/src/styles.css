@@ -1791,10 +1791,10 @@
 			@apply sr-only;
 		}
 	}
-	/* The work's peek (work-peek.tsx): a small live view in a layer of the agent's frame, over the chats
-	   list and the sliding screens, under Ajustes (z-30) and the modals; placed by its own style. */
+	/* The work's peek (work-peek.tsx): a small live view in a layer over the whole viewport, over the
+	   sidebars and the chats list, under Ajustes (z-30) and the modals (z-50); placed by its own style. */
 	.work-peek {
-		@apply absolute z-20 block w-44 overflow-hidden rounded-card p-0 text-left shadow-lg outline-none transition-shadow hover:ring-2 hover:ring-primary/50 focus-visible:ring-2 focus-visible:ring-ring;
+		@apply fixed z-[25] block w-44 overflow-hidden rounded-card p-0 text-left shadow-lg outline-none transition-shadow hover:ring-2 hover:ring-primary/50 focus-visible:ring-2 focus-visible:ring-ring;
 	}
 	.work-peek-open {
 		@apply block w-full;
@@ -1818,7 +1818,7 @@
 	/* Where it can go (work-peek.tsx): soft outlines while it is hovered or dragged, the one it would
 	   land on (or sits on) a bit stronger. */
 	.work-peek-spots {
-		@apply pointer-events-none absolute inset-0 z-[19];
+		@apply pointer-events-none fixed inset-0 z-[24];
 	}
 	.work-peek-spot {
 		@apply absolute rounded-card border border-dashed border-muted-foreground/30 bg-muted/10 transition-colors;
@@ -3306,5 +3306,83 @@ html[data-sidebar-resize='drag'] {
 	.whatsapp-status[data-health='degraded'],
 	.whatsapp-status[data-health='down'] {
 		@apply text-foreground;
+	}
+}
+/* What an agent asked for in one help round (components/help-stack): a summary in its message, and its pending
+   items as a pile above the composer, as asterion's PilaAvisos: one in front, up to two sheets peeking behind. */
+.help-summary {
+	@apply mt-2 grid gap-1;
+}
+.help-item-line {
+	@apply flex items-start gap-1.5 text-xs;
+}
+.help-pile {
+	@apply mb-2 grid min-w-0 gap-1.5;
+}
+.help-pile-list {
+	@apply grid max-h-[55vh] min-w-0 gap-2 overflow-y-auto;
+}
+.help-pile-stack {
+	@apply relative min-w-0;
+	padding-bottom: calc(var(--behind) * 0.4rem);
+}
+.help-pile-front {
+	@apply relative z-10 min-w-0;
+	animation: help-pile-in 180ms ease-out both;
+}
+.help-pile-sheet {
+	@apply absolute inset-x-0 top-0 rounded-lg border bg-card;
+	bottom: calc(var(--behind) * 0.4rem);
+}
+.help-pile-sheet[data-k='1'] {
+	@apply z-[2] mx-2.5 opacity-90;
+	transform: translateY(0.4rem);
+}
+.help-pile-sheet[data-k='2'] {
+	@apply z-[1] mx-5 opacity-70;
+	transform: translateY(0.8rem);
+}
+.help-pile-card {
+	@apply flex max-h-[45vh] min-w-0 flex-col gap-2 overflow-hidden rounded-lg border bg-card p-3 shadow-md;
+}
+/* A key card is short: it scrolls whole if it must. A question keeps its buttons fixed, bottom-right, with a margin,
+   and only its options scroll: every box down to its body is a flex column that may shrink. */
+.help-pile-card > .designer-secret-card {
+	@apply min-h-0 overflow-y-auto;
+}
+.help-pile-card > [data-interview-round],
+.help-pile-card [data-slot='question-flow'],
+.help-pile-card [data-slot='question-flow'] > div:first-child {
+	@apply flex min-h-0 flex-col;
+}
+/* A fieldset's anonymous content box ignores the flex chain: out of the way (its `disabled` still applies). */
+.help-pile-card > [data-interview-round] > fieldset {
+	display: contents;
+}
+.help-pile-card [data-slot='question-flow-body'] {
+	@apply min-h-0 flex-1 overflow-x-hidden overflow-y-auto pe-1;
+	/* Its edges fade instead of cutting an option in half; the padding keeps what is at rest out of the fade. */
+	--fade: 1.25rem;
+	margin-block: calc(-1 * var(--fade) / 2);
+	padding-block: var(--fade);
+	mask-image: linear-gradient(to bottom, transparent, #000 var(--fade), #000 calc(100% - var(--fade)), transparent);
+}
+.help-pile-card [data-slot='question-flow-footer'] {
+	@apply shrink-0 pe-1 pb-1;
+}
+/* Inside a pile card its own card chrome goes: the pile card is the card. */
+.help-pile-card .designer-secret-card {
+	@apply m-0 max-w-none border-0 bg-transparent p-0;
+}
+.help-pile-card [data-interview-round] {
+	@apply mt-0;
+}
+.help-pile-card [data-slot='question-flow'] > div:first-child {
+	@apply border-0 bg-transparent p-0 shadow-none;
+}
+@keyframes help-pile-in {
+	from {
+		opacity: 0;
+		transform: translateY(4px);
 	}
 }

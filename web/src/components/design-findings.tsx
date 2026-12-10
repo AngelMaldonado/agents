@@ -37,7 +37,7 @@ export function SecretCard({
 		return (
 			<p className="designer-tool-call text-success">
 				<Check className="size-3.5 shrink-0" aria-hidden="true" />
-				<code>{request.name}</code> guardada en tus accesos
+				<code>{request.name}</code> guardada en la Bóveda
 			</p>
 		);
 	return (
@@ -84,7 +84,7 @@ export function SecretCard({
 				{actions}
 				<Button size="sm" disabled={busy || blocked || !value.trim() || !splitDomains(domains).length}>
 					{busy ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <KeyRound aria-hidden="true" />}
-					Guardar en tus accesos
+					Guardar en la Bóveda
 				</Button>
 			</div>
 		</form>

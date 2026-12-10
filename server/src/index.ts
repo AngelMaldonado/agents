@@ -1045,6 +1045,41 @@ app.post('/api/tasks/:id/help', async (c) => {
 	}
 });
 
+// A key the agent asked for in its help (request_help `secrets`): only its owner pastes it, in this card, and it
+// becomes their key granted to this agent. Never through the chat or WhatsApp.
+app.post('/api/tasks/:id/help/secret', async (c) => {
+	const t = await usableTask(c);
+	const owner = t ? await agents.get(t.agent_id) : null;
+	if (!t || owner?.person_id !== c.get('me').id)
+		return c.json({ error: 'Sólo el dueño del agente le da una key.' }, 403);
+	try {
+		return c.json({ ok: true, ...(await tasks.answerHelpSecret(t.id, c.get('me').id, await c.req.json())) });
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+
+// One item of a help round, on its own card: answer a question, or dismiss a question or a key. Its owner, or whoever
+// may answer this round; a key only its owner (checked when settling it).
+app.post('/api/tasks/:id/help/item', async (c) => {
+	const t = await usableTask(c);
+	const me = c.get('me').id;
+	const owner = t ? await agents.get(t.agent_id) : null;
+	if (
+		!t ||
+		!(
+			owner?.person_id === me ||
+			(tasks.directs(t, me) && (me === t.person_id || (await tasks.helpFor(t.id)) !== 'dueño'))
+		)
+	)
+		return c.json({ error: 'Sólo quien pidió esta tarea le responde al agente.' }, 403);
+	try {
+		return c.json({ ok: true, ...(await tasks.resolveHelpItem(t.id, me, await c.req.json())) });
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+
 // ---------- takeover: only the owner drives the agent's browser; the admin can only watch ----------
 
 // Sharing: the owner picks who may use the agent. Everyone can see the names to pick from.
@@ -1187,10 +1222,7 @@ app.get('/api/agents/:id/secrets', async (c) => {
 });
 // An agent no longer gets secrets of its own (#24): what is left is a conflict of the migration.
 app.put('/api/agents/:id/secrets/:name', (c) =>
-	c.json(
-		{ error: 'Las API Keys ahora son tuyas: guárdala en Configuración → Accesos y concédela a este agente.' },
-		410,
-	),
+	c.json({ error: 'Las API Keys ahora son tuyas: guárdala en la Bóveda de este agente.' }, 410),
 );
 // The person keeps this agent's value for that name: it becomes their key, granted where it was.
 app.post('/api/agents/:id/secrets/:name/resolve', async (c) => {

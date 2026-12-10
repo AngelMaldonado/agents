@@ -767,6 +767,24 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	expect(waSent[0].text).toContain('*Compras:* No carga el sitio.');
 	expect(waSent[0].text).not.toContain('/browser');
 	expect(waSent[0].files).toEqual([{ name: 'pantalla.jpg', mime: 'image/jpeg', data: 'AAAA' }]);
+	// A key it asks for never goes through WhatsApp: its owner's group hears where to paste it, in the web.
+	waSent.length = 0;
+	await whatsapp.onRun(
+		runId,
+		'blocked',
+		JSON.stringify({
+			version: 1,
+			reason: 'Necesito la key de NewsAPI.',
+			secrets: [{ name: 'NEWSAPI_KEY', description: 'De newsapi.org', domains: ['newsapi.org'] }],
+		}),
+	);
+	const keyAsk = waSent.find((m) => m.text.includes('NEWSAPI_KEY'))!;
+	expect(keyAsk.group).toBe(anaGroup.ref);
+	expect(keyAsk.text).toContain('No la mandes por aquí: pégala en la tarjeta de mi chat en la web');
+	expect(waSent.find((m) => m.group === betoInAna.ref)?.text).toContain('Esto lo tiene que decidir');
+	await exec('update whatsapp_groups set last_agent_id = null, last_conversation_id = null where id = $1', [
+		anaGroup.id,
+	]);
 	// Its channel off: nothing goes out, not even its question (it waits in the web).
 	await exec('update agents set whatsapp_enabled = false where id = $1', [compras.id]);
 	waSent.length = 0;

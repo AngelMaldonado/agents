@@ -1,8 +1,8 @@
 // The work's peek in Chat (agents#30): a small live view (the browser, or the latest activity when the
 // work does not use it), always there while the chat has work, that opens the work's modal on click.
-// It lives in a layer of the agent's page (the whole area right of the agent sidebar, over the chats
-// list too), not inside the chat, so the chat's own clipping never cuts it. It can be dragged anywhere
-// in that area (pointer or touch) or nudged with the arrow keys, and stays where it is left; dropped
+// It lives in a layer over the whole page (the viewport, with a margin), not inside the chat, so no
+// clipping cuts it. It can be dragged anywhere in that area (pointer or touch) or nudged with the
+// arrow keys, and stays where it is left; dropped
 // mostly (60 % or more) on one of the four corners' outlines, it glides into that corner. While it is
 // hovered or dragged the corners show as soft outlines, exactly where it would land. Its place (a
 // corner, or a free spot as fractions of the room, so it stays inside when the page resizes) is
@@ -11,7 +11,8 @@ import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode }
 import { createPortal } from 'react-dom';
 
 const KEY = 'agents:work-peek';
-const MARGIN = 8;
+/** Its distance from the viewport's edges. */
+const MARGIN = 12;
 /** How much of the peek has to lie on a corner's outline for it to snap there. */
 const SNAP_SHARE = 0.6;
 /** Arrow keys move it this much (Shift: five times). */
@@ -44,18 +45,9 @@ function write(p: Place) {
 		// storage may be blocked: the place lasts for this page
 	}
 }
-type Host = { frame: HTMLElement; main: HTMLElement };
 
 export function WorkPeek({ onOpen, children }: { onOpen: () => void; children: ReactNode }) {
-	const mark = useRef<HTMLSpanElement>(null);
 	const ref = useRef<HTMLButtonElement>(null);
-	// Its layer: the agent's frame (positioned), bounded by the frame's main area (agent-sidebar.tsx).
-	const [host, setHost] = useState<Host | null>(null);
-	useLayoutEffect(() => {
-		const frame = mark.current?.closest<HTMLElement>('.agent-frame'),
-			main = frame?.querySelector<HTMLElement>(':scope > .agent-frame-main');
-		setHost(frame && main ? { frame, main } : null);
-	}, []);
 	const [place, setPlace] = useState<Place>(read);
 	/** While dragged: its offset inside the room (px). */
 	const [free, setFree] = useState<{ x: number; y: number } | null>(null);
@@ -65,24 +57,25 @@ export function WorkPeek({ onOpen, children }: { onOpen: () => void; children: R
 	const drag = useRef<{ x: number; y: number; left: number; top: number; moved: boolean } | null>(null);
 	const dragged = useRef(false);
 	useLayoutEffect(() => {
-		if (!host) return;
-		const observer = new ResizeObserver(() => setSize((n) => n + 1));
-		observer.observe(host.main);
+		const resized = () => setSize((n) => n + 1);
+		const observer = new ResizeObserver(resized);
 		if (ref.current) observer.observe(ref.current);
-		return () => observer.disconnect();
-	}, [host]);
-	/** The area it moves in, measured now: its offset in the frame and the room to move. */
+		window.addEventListener('resize', resized);
+		return () => {
+			observer.disconnect();
+			window.removeEventListener('resize', resized);
+		};
+	}, []);
+	/** The room it moves in, measured now: the viewport (without its scrollbars) less the margin. */
 	const measure = () => {
 		const el = ref.current;
-		if (!host || !el) return null;
-		const { frame, main } = host,
-			f = frame.getBoundingClientRect(),
-			m = main.getBoundingClientRect();
+		if (!el) return null;
+		const view = document.documentElement;
 		return {
-			ox: m.left - f.left + main.clientLeft + MARGIN,
-			oy: m.top - f.top + main.clientTop + MARGIN,
-			w: Math.max(0, main.clientWidth - el.offsetWidth - 2 * MARGIN),
-			h: Math.max(0, main.clientHeight - el.offsetHeight - 2 * MARGIN),
+			ox: MARGIN,
+			oy: MARGIN,
+			w: Math.max(0, view.clientWidth - el.offsetWidth - 2 * MARGIN),
+			h: Math.max(0, view.clientHeight - el.offsetHeight - 2 * MARGIN),
 			pw: el.offsetWidth,
 			ph: el.offsetHeight,
 		};
@@ -90,7 +83,7 @@ export function WorkPeek({ onOpen, children }: { onOpen: () => void; children: R
 	const r = measure();
 	// Measured once it is in the layer (the first render has no element yet).
 	useLayoutEffect(() => {
-		if (host && !r) setSize((n) => n + 1);
+		if (!r) setSize((n) => n + 1);
 	});
 	const cornerAt = (c: Corner) => (r ? { x: c[1] === 'r' ? r.w : 0, y: c[0] === 'b' ? r.h : 0 } : { x: 0, y: 0 });
 	const spotOf = (p: Place) =>
@@ -220,10 +213,5 @@ export function WorkPeek({ onOpen, children }: { onOpen: () => void; children: R
 			</button>
 		</>
 	);
-	return (
-		<>
-			<span ref={mark} hidden />
-			{host && createPortal(layer, host.frame)}
-		</>
-	);
+	return createPortal(layer, document.body);
 }
