@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+# Ajustes desde el chat (M5): the agent changes its own contract and schedules, with no approval; the platform
+# records each change and its owner can undo it. Through the computer's supervisor, like agents-memory.
+# Usage:
+#   agents-self                                              your contract and schedules (with their ids)
+#   agents-self role set <file> "<summary>"                  your whole new contract, from a file
+#   agents-self schedule add "<cron>" "<when>" "<message>"   cron: 5 fields, Mexico City time
+#   agents-self schedule edit <id> "<cron>" "<when>" "<message>"
+#   agents-self schedule delete <id>
+import json
+import sys
+import urllib.request
+
+SUPERVISOR = "http://127.0.0.1:7777"
+HELP = """Uso:
+  agents-self                                              tu contrato y tus horarios (con su id)
+  agents-self role set <archivo> "<resumen>"               tu contrato nuevo completo, desde un archivo
+  agents-self schedule add "<cron>" "<cuándo>" "<mensaje>" cron de 5 campos, hora de Ciudad de México
+  agents-self schedule edit <id> "<cron>" "<cuándo>" "<mensaje>"
+  agents-self schedule delete <id>"""
+
+
+def call(op, args):
+    req = urllib.request.Request(f"{SUPERVISOR}/self/{op}", data=json.dumps(args).encode(), method="POST")
+    req.add_header("content-type", "application/json")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=60) as r:
+            out = json.load(r)
+    except Exception as e:  # noqa: BLE001
+        print(f"No se pudo hablar con la plataforma: {e}", file=sys.stderr)
+        sys.exit(1)
+    if not out.get("ok"):
+        print(out.get("error") or "No se pudo.", file=sys.stderr)
+        sys.exit(1)
+    return out
+
+
+def done(r):
+    c = r.get("change", {})
+    print(f"Hecho: {c.get('summary', '')} (cambio #{c.get('id')}; tu dueño puede deshacerlo).")
+
+
+def main(a):
+    if not a or a == ["show"]:
+        r = call("show", {})
+        print("## Tu contrato\n")
+        print(r.get("role") or "(vacío)")
+        print("\n## Tus horarios (hora de Ciudad de México)\n")
+        for s in r.get("schedules", []):
+            print(f"- {s['id']}: `{s['cron']}`{' (pausado)' if s.get('paused') else ''} · {s['message']}")
+        if not r.get("schedules"):
+            print("(ninguno)")
+        return
+    if a[:2] == ["role", "set"] and len(a) == 4:
+        with open(a[2], encoding="utf-8") as f:
+            role = f.read()
+        return done(call("role", {"role": role, "summary": a[3]}))
+    if a[:2] == ["schedule", "add"] and len(a) == 5:
+        return done(call("add", {"cron": a[2], "when": a[3], "message": a[4]}))
+    if a[:2] == ["schedule", "edit"] and len(a) == 6:
+        return done(call("edit", {"id": a[2], "cron": a[3], "when": a[4], "message": a[5]}))
+    if a[:2] == ["schedule", "delete"] and len(a) == 3:
+        return done(call("delete", {"id": a[2]}))
+    print(HELP, file=sys.stderr)
+    sys.exit(2)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

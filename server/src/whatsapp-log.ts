@@ -1,6 +1,7 @@
 // Conversaciones (Angel 11-nov-2026): every WhatsApp message between an agent and a person, as it came in or
 // went out, and the agent's chats for its WhatsApp-like view (its real ones from this log, its simulated ones
 // from the simulator's). Recording never fails a send or a receive: a lost line is logged, not thrown.
+import { jobRef, type JobRef } from '../../shared/jobs';
 import { exec, row, rows } from './db';
 import * as sim from './whatsapp-sim';
 import type { Person } from './people';
@@ -150,24 +151,35 @@ export type Line = {
 	/** Rebuilt from before the log: an agent's line may be only its start. */
 	backfilled: boolean;
 	at: number;
+	/** Its trabajo (its conversation's, or its encargo's), null in the Principal: the chat shows its short id. */
+	job: JobRef | null;
 };
+// The trabajo of a line: its conversation, else its encargo's; not the Principal.
+const JOB_SQL = `(select c.id from conversations c where c.id = coalesce(x.conversation_id,
+   (select d.conversation_id from delegations d where d.id = x.delegation_id)) and not c.is_default) as job_id`;
+const withJob = ({ job_id, ...l }: Omit<Line, 'job'> & { job_id: number | null }): Line => ({
+	...l,
+	job: job_id ? jobRef({ id: job_id, is_default: false }) : null,
+});
 
 /** One chat's latest lines, oldest first (those after id `after`, for polling), and since when it is complete. */
 export async function messages(agentId: number, chat: string, after = 0) {
 	if (!VIEW_CHAT.test(chat)) throw new Error('Chat inválido.');
 	if (chat.startsWith('s')) {
-		const lines = await rows<Line>(
-			`select id, direction, author, text, files, conversation_id, delegation_id, actor, false as backfilled, created_at as at
-			 from whatsapp_sim_messages where agent_id = $1 and chat = $2 and id > $3 order by id desc limit 500`,
+		const lines = await rows<Omit<Line, 'job'> & { job_id: number | null }>(
+			`select id, direction, author, text, files, conversation_id, delegation_id, actor, false as backfilled, created_at as at, ${JOB_SQL}
+			 from whatsapp_sim_messages x where agent_id = $1 and chat = $2 and id > $3 order by id desc limit 500`,
 			[agentId, chat.slice(1), after],
 		);
-		return { lines: lines.reverse(), completeSince: null as number | null };
+		return { lines: lines.reverse().map(withJob), completeSince: null as number | null };
 	}
-	const lines = await rows<Line>(
-		`select id, direction, author, text, files, conversation_id, delegation_id, false as actor, backfilled, at
-		 from whatsapp_log where agent_id = $1 and chat = $2 and id > $3 order by at desc, id desc limit 500`,
-		[agentId, chat, after],
-	);
+	const lines = (
+		await rows<Omit<Line, 'job'> & { job_id: number | null }>(
+			`select id, direction, author, text, files, conversation_id, delegation_id, false as actor, backfilled, at, ${JOB_SQL}
+			 from whatsapp_log x where agent_id = $1 and chat = $2 and id > $3 order by at desc, id desc limit 500`,
+			[agentId, chat, after],
+		)
+	).map(withJob);
 	lines.reverse(); // its latest 500, oldest first (the backfilled ones' ids are not in order: by time)
 	const since = await row<{ at: number | null }>(
 		'select min(at) as at from whatsapp_log where agent_id = $1 and chat = $2 and not backfilled',

@@ -16,6 +16,8 @@ export type Settings = {
 	// Services behind Traefik that the sandboxes may reach (sonos.cubytest.space…): their DNS points at the
 	// LAN, locked away from the sandboxes, so the egress proxy sends exactly these hosts to Traefik (proxy/egress.py).
 	internalHosts: string[];
+	// An agent's computer nobody uses turns off after this many minutes (tasks.stopIdleComputers); 0 = never.
+	computerIdleMinutes: number;
 };
 
 /** A plain host name, lowercase, without port or wildcard: exactly what the proxy will send to Traefik. */
@@ -36,6 +38,7 @@ const DEFAULTS: Settings = {
 		{ id: 'openai/gpt-6-sol', label: 'GPT-6 Sol' },
 	],
 	internalHosts: [],
+	computerIdleMinutes: 15,
 };
 
 let cached: Settings = DEFAULTS;
@@ -104,6 +107,7 @@ function clean(p: Partial<Settings>): Partial<Settings> {
 	if (p.noticesPerDay !== undefined) out.noticesPerDay = int(p.noticesPerDay, 0, 1000);
 	if (p.quietFrom !== undefined) out.quietFrom = int(p.quietFrom, 0, 23);
 	if (p.quietTo !== undefined) out.quietTo = int(p.quietTo, 0, 23);
+	if (p.computerIdleMinutes !== undefined) out.computerIdleMinutes = int(p.computerIdleMinutes, 0, 1440);
 	if (typeof p.maxCostUsd === 'number' && p.maxCostUsd > 0) out.maxCostUsd = Math.min(50, p.maxCostUsd);
 	if (typeof p.sandboxImage === 'string' && (p.sandboxImage === '' || /^[\w./:@-]+$/.test(p.sandboxImage)))
 		out.sandboxImage = p.sandboxImage.trim();

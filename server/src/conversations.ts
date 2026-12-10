@@ -1,8 +1,11 @@
 import { row, rows, exec, tx, type Exec } from './db';
+import { jobRef, JOB_SORTS, type JobRef, type JobRequester, type JobSort, type JobsPage } from '../../shared/jobs';
 export type Conversation = {
 	id: number;
 	agent_id: number;
 	title: string;
+	/** Where a trabajo came from: web, whatsapp, cron, hook… (null: unknown). */
+	origin: string | null;
 	started_at: number;
 	archived_at: number | null;
 	is_default: boolean;
@@ -25,6 +28,10 @@ export type Conversation = {
 	tasks: number;
 	tasks_done: number;
 	task_now: string | null;
+	/** Its trabajo (itself, unless it is the Principal): the short id the chat shows on each message. */
+	job: JobRef | null;
+	/** «Quién lo pidió» (null in the Principal). */
+	requester: JobRequester | null;
 };
 export const requestKey = (value: unknown) => {
 	if (typeof value !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value))
@@ -57,18 +64,172 @@ const LIST = `(select max(f.id) from flows f where f.conversation_id=c.id)`;
 const TASKS = `(select count(*)::int from flow_steps s where s.flow_id=${LIST} and s.status<>'removed') as tasks,(select count(*)::int from flow_steps s where s.flow_id=${LIST} and s.status in ('done','skipped')) as tasks_done,(select s.title from flow_steps s where s.flow_id=${LIST} and s.status in ('working','blocked','waiting') order by case s.status when 'working' then 0 when 'blocked' then 1 else 2 end,s.position limit 1) as task_now`;
 // last_at: its latest message or run, for «Recientes» (the hub's history).
 const COLUMNS = `c.id,c.agent_id,${titleSql} as title,c.origin,c.started_at,c.archived_at,c.is_default,c.goal,c.status,c.closed_at,c.end_reason,(select e.overall from job_evaluations e where e.conversation_id=c.id and e.status='done') as score,(select e.status from job_evaluations e where e.conversation_id=c.id) as evaluation,(select count(*) from agent_lessons l where l.conversation_id=c.id)::int as learned,(select count(*) from runs r where r.conversation_id=c.id) as runs,greatest(c.started_at,(select max(r.created_at) from runs r where r.conversation_id=c.id),(select max(m.received_at) from messages m where m.conversation_id=c.id)) as last_at,exists(select 1 from runs r where r.conversation_id=c.id and r.status in ('queued','starting','running','blocked')) as live,${TASKS}`;
-export function list(agentId: number) {
-	return rows<Conversation>(
-		`select ${COLUMNS} from conversations c where c.agent_id=$1 and c.deleted_at is null order by c.is_default desc,c.id desc`,
-		[agentId],
-	);
+// Who started it (its first message, else what the trabajo kept: origin, person), as `rk.kind` and `rn.name`, for a
+// query that has the conversation as `c`. A WhatsApp sender reads «Nombre (+52…), rol»: its name.
+const REQUESTER_JOIN = `join agents ra on ra.id=c.agent_id left join people ro on ro.id=ra.person_id
+  left join lateral (select coalesce(m.source,c.origin) as source,m.schedule_name,coalesce(m.person_id,c.person_id) as pid,
+    btrim(regexp_replace(regexp_replace(coalesce(m.sender,''),'\\s*\\(\\+?\\d[\\d\\s]*\\).*$',''),',.*$','')) as who
+    from (select 1) one left join lateral (select x.source,x.schedule_name,x.person_id,x.sender from messages x
+      where x.conversation_id=c.id order by x.id limit 1) m on true) rf on true
+  left join people rp on rp.id=rf.pid
+  left join lateral (select case when rf.source='cron' then 'schedule' when rf.source='hook' then 'webhook'
+    when rf.source in ('delegation','flow') then 'agent' when rf.pid is not null and rf.pid=ra.person_id then 'owner'
+    when rf.pid is not null then 'person' when rf.who<>'' or rf.source='whatsapp' then 'contact' else 'owner' end as kind) rk on true
+  left join lateral (select case rk.kind
+    when 'schedule' then coalesce(nullif(regexp_replace(coalesce(rf.schedule_name,''),'^agent:\\d+:',''),''),'Horario')
+    when 'webhook' then coalesce(nullif(rf.who,''),'Webhook') when 'agent' then ra.name
+    when 'person' then coalesce(rp.name,nullif(rf.who,''),'Persona') when 'contact' then coalesce(nullif(rf.who,''),'Contacto')
+    else coalesce(rp.name,ro.name,'Dueño') end as name) rn on true`;
+type Row = Omit<Conversation, 'job' | 'requester'> & { req_kind: JobRequester['kind']; req_name: string };
+const withJob = ({ req_kind, req_name, ...c }: Row): Conversation => ({
+	...c,
+	job: jobRef(c),
+	requester: c.is_default ? null : { kind: req_kind, name: req_name },
+});
+const SELECT = `select ${COLUMNS},rk.kind as req_kind,rn.name as req_name from conversations c ${REQUESTER_JOIN}`;
+/**
+ * Its conversations; with `job`, those of that trabajo. A trabajo is one conversation, so that is it alone (its
+ * WhatsApp chats and encargos are listed by whatsapp-log.chats with the same filter).
+ */
+export async function list(agentId: number, opts: { job?: number | null } = {}) {
+	return (
+		await rows<Row>(
+			`${SELECT} where c.agent_id=$1 and c.deleted_at is null
+			   and ($2::bigint is null or (c.id=$2 and not c.is_default)) order by c.is_default desc,c.id desc`,
+			[agentId, opts.job ?? null],
+		)
+	).map(withJob);
 }
-export function get(agentId: number, id: number, on?: Exec) {
-	return row<Conversation>(
-		`select ${COLUMNS} from conversations c where c.agent_id=$1 and c.id=$2 and c.deleted_at is null`,
-		[agentId, id],
-		on,
-	);
+export async function get(agentId: number, id: number, on?: Exec) {
+	const c = await row<Row>(`${SELECT} where c.agent_id=$1 and c.id=$2 and c.deleted_at is null`, [agentId, id], on);
+	return c && withJob(c);
+}
+
+// ---------- the Trabajos table, paged (shared/jobs.ts) ----------
+
+// Each trabajo's sort and filter keys, computed for the agent's trabajos only (a person's list: hundreds, not
+// millions); the page's full rows are read afterwards by id.
+const KEYS = `with k as (select c.id,lower(${titleSql}) as title_key,c.started_at,c.updated_at,
+  greatest(c.started_at,(select max(r.created_at) from runs r where r.conversation_id=c.id),
+    (select max(m.received_at) from messages m where m.conversation_id=c.id)) as last_at,
+  case when exists(select 1 from runs r where r.conversation_id=c.id and r.status in ('queued','starting','running','blocked'))
+    then 'live' else c.status end as state,
+  coalesce(c.origin,'') as origin,lower(coalesce(c.goal,'')) as goal_key,rk.kind as req_kind,lower(rn.name) as req_key
+  from conversations c ${REQUESTER_JOIN}
+  where c.agent_id=$1 and c.deleted_at is null and not c.is_default)`;
+// Every sort key as text (dates and numbers exact, as numeric) so a cursor carries it as a string.
+const SORT_SQL: Record<JobSort, { sql: string; type: 'numeric' | 'text' }> = {
+	lastActivity: { sql: 'extract(epoch from k.last_at)', type: 'numeric' },
+	started: { sql: 'extract(epoch from k.started_at)', type: 'numeric' },
+	title: { sql: 'k.title_key', type: 'text' },
+	id: { sql: 'k.id::numeric', type: 'numeric' },
+	state: { sql: `array_position(array['live','open','done','closed'],k.state)::numeric`, type: 'numeric' },
+	origin: { sql: 'k.origin', type: 'text' },
+	requester: { sql: 'k.req_key', type: 'text' },
+};
+export type PageQuery = {
+	limit?: unknown;
+	cursor?: unknown;
+	sort?: unknown;
+	dir?: unknown;
+	q?: unknown;
+	state?: unknown;
+	origin?: unknown;
+	requester?: unknown;
+	since?: unknown;
+};
+const csv = (v: unknown) =>
+	typeof v === 'string'
+		? v
+				.split(',')
+				.map((x) => x.trim())
+				.slice(0, 20)
+		: [];
+/**
+ * A page of its trabajos for the Trabajos table: sorted (ties by id), filtered, with a keyset cursor; or, with
+ * `since`, those that changed after it (5 s of overlap, so a write in flight is not missed).
+ */
+export async function page(agentId: number, query: PageQuery): Promise<JobsPage<Conversation>> {
+	const sort: JobSort = JOB_SORTS.includes(query.sort as JobSort) ? (query.sort as JobSort) : 'lastActivity';
+	const desc = query.dir !== 'asc';
+	const dir = desc ? 'desc' : 'asc';
+	const limit = Math.min(100, Math.max(1, Math.floor(Number(query.limit)) || 50));
+	const key = SORT_SQL[sort];
+	const params: unknown[] = [agentId];
+	const where: string[] = [];
+	const q = typeof query.q === 'string' ? query.q.trim().toLowerCase().slice(0, 200) : '';
+	if (q) {
+		params.push(`%${q.replace(/[\\%_]/g, (x) => `\\${x}`)}%`);
+		const n = `$${params.length}`;
+		where.push(`(k.title_key like ${n} or ('#'||k.id) like ${n} or k.goal_key like ${n} or k.req_key like ${n})`);
+	}
+	for (const [field, column] of [
+		['state', 'k.state'],
+		['origin', 'k.origin'],
+		['requester', 'k.req_kind'],
+	] as const) {
+		const values = csv(query[field]);
+		if (!values.length) continue;
+		params.push(values);
+		where.push(`${column} = any($${params.length}::text[])`);
+	}
+	const total = (await row<{ n: number }>(
+		`${KEYS} select count(*)::int as n from k ${where.length ? `where ${where.join(' and ')}` : ''}`,
+		params,
+	))!.n;
+	const at = (await row<{ at: string }>('select now()::text as at'))!.at;
+	const order = `order by ${key.sql} ${dir},k.id ${dir}`;
+	let ids: { id: number; s: string }[];
+	let next: string | null = null;
+	if (query.since !== undefined) {
+		const since = new Date(String(query.since));
+		if (Number.isNaN(since.getTime())) throw new Error('`since` no es una fecha.');
+		const changed = [...params, since.toISOString()];
+		const conditions = [...where, `k.updated_at > $${changed.length}::timestamptz - interval '5 seconds'`];
+		ids = await rows<{ id: number; s: string }>(
+			`${KEYS} select k.id,(${key.sql})::text as s from k where ${conditions.join(' and ')} ${order} limit 500`,
+			changed,
+		);
+	} else {
+		const keyset = [...params];
+		const conditions = [...where];
+		if (query.cursor !== undefined && query.cursor !== '') {
+			let c: { k?: string; d?: string; v?: string; i?: number };
+			try {
+				c = JSON.parse(Buffer.from(String(query.cursor), 'base64url').toString());
+			} catch {
+				throw new Error('Ese cursor no es válido.');
+			}
+			if (c.k !== sort || c.d !== dir || typeof c.v !== 'string' || !Number.isSafeInteger(c.i))
+				throw new Error('Ese cursor es de otro orden: empieza de nuevo.');
+			keyset.push(c.v, c.i);
+			conditions.push(
+				`(${key.sql},k.id) ${desc ? '<' : '>'} ($${keyset.length - 1}::${key.type},$${keyset.length}::bigint)`,
+			);
+		}
+		keyset.push(limit + 1);
+		ids = await rows<{ id: number; s: string }>(
+			`${KEYS} select k.id,(${key.sql})::text as s from k ${conditions.length ? `where ${conditions.join(' and ')}` : ''}
+			 ${order} limit $${keyset.length}`,
+			keyset,
+		);
+		if (ids.length > limit) {
+			ids = ids.slice(0, limit);
+			const last = ids[ids.length - 1];
+			next = Buffer.from(JSON.stringify({ k: sort, d: dir, v: last.s, i: last.id })).toString('base64url');
+		}
+	}
+	const full = await rows<Row>(`${SELECT} where c.agent_id=$1 and c.id = any($2::bigint[])`, [
+		agentId,
+		ids.map((x) => x.id),
+	]);
+	const byId = new Map(full.map((r) => [r.id, withJob(r)]));
+	return {
+		items: ids.map((x) => byId.get(x.id)).filter((x): x is Conversation => !!x),
+		next,
+		total,
+		at: new Date(at).toISOString(),
+	};
 }
 export async function create(agentId: number, key: unknown) {
 	const requestId = requestKey(key);
@@ -168,12 +329,21 @@ export async function transcript(agentId: number, id: number, before?: number) {
   from messages where conversation_id=$1 and (run_id=any($2::bigint[]) or (run_id is null and $3::bigint is null)) order by id`,
 		[id, page.map((r) => r.id), before ?? null],
 	);
+	// Every message and record of a trabajo's conversation is that trabajo's.
+	const job = conversation.job;
 	const records = [];
 	for (const r of page)
 		records.push({
+			job,
 			task: tasks.publicTask(r),
 			events: await tasks.events(r.id, 0, true),
 			artifacts: await tasks.artifacts(r.id),
 		});
-	return { conversation, records, inputs, hasEarlier, before: page[0]?.id ?? null };
+	return {
+		conversation,
+		records,
+		inputs: inputs.map((m) => ({ ...m, job })),
+		hasEarlier,
+		before: page[0]?.id ?? null,
+	};
 }

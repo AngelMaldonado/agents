@@ -132,6 +132,31 @@ function view(me: Person, n: NumberRow, states: Map<string, string> | null): Wha
 	return { ...rest, state, mine: n.owner_id === me.id, manage: manages(me, n), label: label(n) };
 }
 
+/**
+ * What the status indicator reads (whatsapp-status.ts): every linked or logged-out number (the company one while
+ * it is on), what the bridge says of each, and why the bridge did not answer.
+ */
+export async function healthRaw() {
+	const list = (
+		await rows<NumberRow>(`${SELECT} where n.deleted_at is null and n.status in ('linked', 'unlinked') order by n.id`)
+	).filter((n) => n.provider !== 'cuby' || cuby.active());
+	let states: Map<string, string> | null = null,
+		bridgeError: string | null = null;
+	if (enabled() && list.some((n) => n.provider === 'bridge'))
+		try {
+			const r = await bridge<{ numbers: { jid: string; state: string }[] }>('GET', '/numbers', undefined, 5000);
+			states = new Map(r.numbers.map((n) => [n.jid, n.state]));
+		} catch (err) {
+			bridgeError = (err as Error).message.slice(0, 300);
+		}
+	return {
+		numbers: list.map((n) => ({ ...n, label: label(n) })),
+		states,
+		bridgeError,
+		cuby: cuby.adminView().status,
+	};
+}
+
 /** The numbers this person sees: theirs, the public ones and, for an admin, the private ones. */
 export async function numbers(me: Person) {
 	const list = await rows<NumberRow>(
@@ -424,13 +449,18 @@ export async function groupNumber(): Promise<NumberRow | null> {
 // ---------- per agent ----------
 
 export async function agentView(agentId: number, owner: Person) {
-	const a = await row<{ whatsapp_notify: boolean }>('select whatsapp_notify from agents where id = $1', [agentId]);
+	const a = await row<{ whatsapp_notify: boolean; whatsapp_enabled: boolean }>(
+		'select whatsapp_notify, whatsapp_enabled from agents where id = $1',
+		[agentId],
+	);
 	const n = await groupNumber();
 	const states = n?.provider === 'bridge' ? await live() : null;
 	return {
 		available: available(),
 		number: n ? view(owner, n, states) : null,
 		notify: !!a?.whatsapp_notify,
+		/** The agent's WhatsApp channel (agent-contacts.ts): off, nothing goes in or out for it. */
+		enabled: !!a?.whatsapp_enabled,
 		contacts: n ? (await contacts(agentId, owner, n)).map(({ phone: _phone, ...c }) => c) : [],
 	};
 }
@@ -453,7 +483,7 @@ async function contacts(agentId: number, owner: Person, n: NumberRow) {
 		direct: boolean;
 	}>(
 		`select w.phone, w.label, w.person_id, p.name as person_name, x.enabled as choice, w.external, w.direct,
-		   coalesce(w.person_id = a.person_id or exists (select 1 from agent_shares s where s.agent_id = a.id and s.person_id = w.person_id), false) as reach
+		   coalesce(w.person_id = a.person_id or exists (select 1 from agent_contacts k where k.agent_id = a.id and k.phone = w.phone), false) as reach
 		 from whatsapp_phones w join agents a on a.id = $1
 		 left join people p on p.id = w.person_id
 		 left join whatsapp_agent_phones x on x.agent_id = a.id and x.number_id = w.number_id and x.phone = w.phone
@@ -491,7 +521,8 @@ export async function contactsOf(agentId: number, owner: Person) {
 async function directAgents(numberId: number, phone: string) {
 	return rows<{ id: number; name: string; owner_id: number }>(
 		`select a.id, a.name, a.person_id as owner_id from whatsapp_agent_phones x join agents a on a.id = x.agent_id
-		 where x.number_id = $1 and x.phone = $2 and x.enabled and a.deleted_at is null order by x.updated_at desc, a.id`,
+		 where x.number_id = $1 and x.phone = $2 and x.enabled and a.deleted_at is null and a.whatsapp_enabled
+		 order by x.updated_at desc, a.id`,
 		[numberId, phone],
 	);
 }
@@ -547,13 +578,16 @@ type GroupRow = {
 };
 const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 
-/** The owner's agents this member may use in their group: all of them for the owner, shared or switched on. */
+/**
+ * The owner's agents this member may use in their group: all of them for the owner; for anyone else, those that
+ * have them among their contacts (agent_contacts) or switched on. Sharing an agent does not count.
+ */
 const groupAgents = (g: Pick<GroupRow, 'number_id' | 'owner_id' | 'phone' | 'person_id'>) =>
 	rows<Reachable>(
 		`select a.id, a.name, a.person_id as owner_id from agents a
-		 where a.person_id = $1 and a.deleted_at is null
+		 where a.person_id = $1 and a.deleted_at is null and a.whatsapp_enabled
 		   and ($4::bigint is null or $4::bigint = $1
-		        or exists (select 1 from agent_shares s where s.agent_id = a.id and s.person_id = $4))
+		        or exists (select 1 from agent_contacts k where k.agent_id = a.id and k.phone = $3))
 		   and coalesce((select x.enabled from whatsapp_agent_phones x where x.agent_id = a.id and x.number_id = $2 and x.phone = $3),
 		                $4::bigint is not null)
 		 order by a.name, a.id`,
@@ -639,16 +673,54 @@ export function syncGroups(): Promise<void> {
 	return syncing;
 }
 
+/**
+ * When the owner adds (or changes) a contact of an agent with WhatsApp on and that phone is a person of Agents (on
+ * the number's list), their group «Agentes <owner>» is made now; the reason when it could not be, null when there is
+ * nothing to make (not a person: they are written one to one; channel off; simulated) or it is open.
+ */
+export async function ensureGroup(agentId: number, phone: string): Promise<{ error: string } | null> {
+	const n = await groupNumber();
+	if (!n?.jid) return null;
+	const a = await row<{ person_id: number; whatsapp_enabled: boolean }>(
+		'select person_id, whatsapp_enabled from agents where id = $1',
+		[agentId],
+	);
+	if (!a?.whatsapp_enabled || (await sim.on(agentId))) return null;
+	const person = await row(
+		`select 1 from whatsapp_phones where number_id = $1 and phone = $2 and list = 'allow' and person_id is not null
+		   and person_id <> $3 and not external and not direct`,
+		[n.id, phone, a.person_id],
+	);
+	if (!person) return null;
+	const find = () =>
+		row<GroupRow>('select * from whatsapp_groups where number_id = $1 and owner_id = $2 and phone = $3', [
+			n.id,
+			a.person_id,
+			phone,
+		]);
+	if ((await find())?.status === 'open') return null;
+	// Asked for now: a recent failure does not wait its turn.
+	await exec(
+		"update whatsapp_groups set updated_at = now() - interval '1 hour' where number_id = $1 and owner_id = $2 and phone = $3 and status = 'failed'",
+		[n.id, a.person_id, phone],
+	);
+	await syncGroups();
+	const g = await find();
+	if (g?.status === 'open') return null;
+	return { error: g?.error ?? 'WhatsApp no confirmó el grupo' };
+}
+
 async function syncOnce() {
 	const n = await groupNumber();
 	if (!n?.jid) return;
-	// Who should have a group with whose agents.
+	// Who should have a group with whose agents: the owner with theirs, a person their owner added as a contact of an
+	// agent with WhatsApp on (agents#30: never by sharing it), a guest switched on.
 	const want = await rows<{ owner_id: number; owner_name: string; phone: string; person_id: number | null }>(
 		`select distinct a.person_id as owner_id, o.name as owner_name, w.phone, w.person_id
 		 from whatsapp_phones w join agents a on a.deleted_at is null join people o on o.id = a.person_id
 		 where w.number_id = $1 and w.list = 'allow' and not w.external and not w.direct
 		   and (w.person_id is null or w.person_id = a.person_id
-		        or exists (select 1 from agent_shares s where s.agent_id = a.id and s.person_id = w.person_id))
+		        or (a.whatsapp_enabled and exists (select 1 from agent_contacts k where k.agent_id = a.id and k.phone = w.phone)))
 		   and coalesce((select x.enabled from whatsapp_agent_phones x where x.agent_id = a.id and x.number_id = $1 and x.phone = w.phone),
 		                w.person_id is not null)`,
 		[n.id],
@@ -875,6 +947,90 @@ export async function myGroups(me: Person) {
  * Whether the bridge may take a message: in a group, only an open group of ours and only from its member;
  * one to one, only an allow-listed phone asking where its agents are (/agentes).
  */
+/**
+ * The agents that have this phone among their own contacts (agent_contacts), with their WhatsApp switch on, when it
+ * writes to the number agents use (the groups number). Each of them gets what the contact writes, with no other
+ * condition (Angel, 9-dic-2026); a phone that is nobody's contact keeps the number's own rules.
+ */
+async function contactAgents(jid: string, phone: string) {
+	const n = await groupNumber();
+	if (!n?.jid || n.jid !== jid) return [];
+	return rows<{ agent_id: number; agent_name: string; name: string }>(
+		`select k.agent_id, a.name as agent_name, k.name from agent_contacts k join agents a on a.id = k.agent_id
+		 where k.phone = $1 and a.deleted_at is null and a.whatsapp_enabled
+		   and not exists (select 1 from whatsapp_groups g where g.number_id = $2 and g.owner_id = a.person_id
+		                   and g.phone = k.phone and g.status = 'open')
+		 order by k.agent_id`,
+		[phone, n.id],
+	);
+}
+
+/**
+ * A contact of one or more agents writes, one to one: each of those agents gets it, in its own conversation with
+ * them (the one its last notice to them opened, else its WhatsApp chat with them), as an external contact's (no
+ * authority). Nothing goes back on its own: each agent answers only with whatsapp_notify, and when several got it,
+ * each one is told who else did, so they do not all answer the same.
+ */
+async function contactInbound(
+	n: NumberRow,
+	phone: string,
+	id: string,
+	text: string,
+	m: Record<string, unknown>,
+	list: { agent_id: number; agent_name: string; name: string }[],
+) {
+	const files = (Array.isArray(m.files) ? m.files : []).slice(0, 10).map((f: any) => ({
+		name: String(f?.name ?? 'archivo'),
+		mime: String(f?.mime ?? 'application/octet-stream'),
+		data: String(f?.data ?? ''),
+	}));
+	if (!text && !files.length) return { ignored: true };
+	const delivered: { agentId: number; messageId: unknown }[] = [];
+	for (const c of list) {
+		const t = await row<{ id: number; conversation_id: number | null }>(
+			`select id, conversation_id from whatsapp_external_threads
+			 where number_id = $1 and phone = $2 and agent_id = $3 and last_at > now() - make_interval(hours => $4)
+			 order by last_at desc limit 1`,
+			[n.id, phone, c.agent_id, EXTERNAL_HOURS],
+		);
+		const kept = t?.conversation_id
+			? await row<{ id: number }>(
+					"select id from conversations where id = $1 and agent_id = $2 and archived_at is null and deleted_at is null and status = 'open'",
+					[t.conversation_id, c.agent_id],
+				)
+			: null;
+		const conversationId =
+			kept?.id ?? (await whatsappConversation(c.agent_id, `s:${n.id}:${phone}`, `WhatsApp · ${c.name}`));
+		if (t)
+			await exec('update whatsapp_external_threads set last_at = now(), conversation_id = $2 where id = $1', [
+				t.id,
+				conversationId,
+			]);
+		await log.record(c.agent_id, `e:${phone}`, 'in', c.name, text, files, { conversationId, ref: id });
+		const others = list.filter((x) => x.agent_id !== c.agent_id).map((x) => x.agent_name);
+		const shared = others.length
+			? ` [también les llegó a ${others.join(', ')}: contesta sólo lo que te toca a ti]`
+			: '';
+		const r = await receive(
+			{
+				agentId: c.agent_id,
+				conversationId,
+				source: 'whatsapp',
+				personId: null,
+				// The role stays last: inbox.ts reads it to treat them as an external contact (no authority).
+				sender: `${c.name} (+${phone}), tu contacto${shared}, ${EXTERNAL_ROLE}`,
+				text,
+				attachments: files,
+				context: { whatsapp: { number: n.id, phone, contact: true } },
+				dedupeKey: `wa:${n.id}:${id}`,
+			},
+			{ routeNow: false },
+		);
+		delivered.push({ agentId: c.agent_id, messageId: (r as { message_id?: unknown })?.message_id ?? null });
+	}
+	return { contact: true, delivered };
+}
+
 export async function allowed(e: { number?: unknown; phone?: unknown; text?: unknown; group?: unknown }) {
 	const phone = canonical(e.phone);
 	if (e.group) {
@@ -897,6 +1053,8 @@ export async function allowed(e: { number?: unknown; phone?: unknown; text?: unk
 	// An external contact an agent wrote to lately: anything they answer is for that agent. A direct guest
 	// with their agent, or anyone with an active encargo: anything they write is for it.
 	if ((hit?.external && hit.asked) || hit?.direct) return { allowed: true };
+	// A contact of an agent (its own list, switch on): always, whatever the number's list says.
+	if ((await contactAgents(String(e.number ?? ''), phone)).length) return { allowed: true };
 	if (
 		hit &&
 		(await row(
@@ -959,6 +1117,9 @@ export async function inbound(m: Record<string, unknown>): Promise<Record<string
 
 	// One to one: only to say where the agents are.
 	const reply = (t: string) => deliver(n, { phone: from }, t);
+	// A contact of one or more agents: to each of them, no other condition.
+	const theirs = await contactAgents(n.jid, phone);
+	if (theirs.length) return contactInbound(n, phone, id, text, m, theirs);
 	const entry = await row<{ external: boolean; direct: boolean; label: string }>(
 		"select external, direct, label from whatsapp_phones where number_id = $1 and phone = $2 and list = 'allow'",
 		[n.id, phone],
@@ -1004,8 +1165,9 @@ async function externalInbound(
 		));
 	if (!t) return { ignored: true, reason: 'nadie le escribió' };
 	const on = await row(
-		`select 1 from agents a join whatsapp_agent_phones x on x.agent_id = a.id
-		 where a.id = $1 and a.deleted_at is null and x.number_id = $2 and x.phone = $3 and x.enabled`,
+		`select 1 from agents a where a.id = $1 and a.deleted_at is null and a.whatsapp_enabled and (
+		   exists (select 1 from whatsapp_agent_phones x where x.agent_id = a.id and x.number_id = $2 and x.phone = $3 and x.enabled)
+		   or exists (select 1 from agent_contacts k where k.agent_id = a.id and k.phone = $3))`,
 		[t.agent_id, n.id, phone],
 	);
 	if (!on) return { ignored: true, reason: 'apagado para ese agente' };
@@ -1612,7 +1774,7 @@ async function groupInbound(
 		entry?.person_id === agent.owner_id
 			? 'tu dueño'
 			: entry?.person_id
-				? 'con quien tu dueño compartió este agente (no es tu dueño)'
+				? 'contacto de tu dueño en Agents (no es tu dueño)'
 				: 'invitado de tu dueño (no es tu dueño)';
 	await log.record(agent.id, `g:${g.phone}`, 'in', who || `+${phone}`, text, files, { conversationId, ref: id });
 	const result = await receive(
@@ -1694,7 +1856,7 @@ export async function onRun(
 			owner_id: number;
 			notify: boolean;
 		}>(
-			`select r.agent_id, r.conversation_id, a.name, r.answer, r.end_reason, a.person_id as owner_id, a.whatsapp_notify as notify
+			`select r.agent_id, r.conversation_id, a.name, r.answer, r.end_reason, a.person_id as owner_id, a.whatsapp_notify and a.whatsapp_enabled as notify
 			 from runs r join agents a on a.id = r.agent_id where r.id = $1`,
 			[runId],
 		);
@@ -1917,17 +2079,23 @@ export async function notify(
 	input: { to?: unknown; text?: unknown; urgent?: unknown; file?: { name?: unknown; data?: unknown } | null },
 	now = new Date(),
 ): Promise<NoticeResult> {
-	const a = await row<{ id: number; name: string; person_id: number; role: string; conversation_id: number }>(
-		`select a.id, a.name, a.person_id, a.role, r.conversation_id from runs r join agents a on a.id = r.agent_id where r.id = $1`,
+	const a = await row<{
+		id: number;
+		name: string;
+		person_id: number;
+		role: string;
+		conversation_id: number;
+		whatsapp_enabled: boolean;
+	}>(
+		`select a.id, a.name, a.person_id, a.role, a.whatsapp_enabled, r.conversation_id from runs r join agents a on a.id = r.agent_id where r.id = $1`,
 		[runId],
 	);
 	if (!a) return { ok: false, error: 'El trabajo ya no existe.' };
-	if (!/^#{1,6}\s*avisos por whatsapp\b/im.test(a.role))
-		return {
-			ok: false,
-			error:
-				'Tu contrato no tiene la sección «Avisos por WhatsApp»: no mandes avisos; dile al dueño que lo pida en Automejora.',
-		};
+	if (!a.whatsapp_enabled)
+		return { ok: false, error: 'Tu dueño apagó tu canal de WhatsApp: no mandes avisos; dile lo que haga falta aquí.' };
+	// Its own contacts and its owner («Yo») need only the channel on; other people of the number's list, as before,
+	// the contract's «Avisos por WhatsApp» section.
+	const section = /^#{1,6}\s*avisos por whatsapp\b/im.test(a.role);
 	const n = await groupNumber();
 	if (!n?.jid) return { ok: false, error: 'No hay un número de WhatsApp para los grupos.' };
 	const text = String(input.text ?? '')
@@ -1957,6 +2125,10 @@ export async function notify(
 	if (!wanted.length) return { ok: false, error: 'Di a quién: el nombre de un contacto habilitado.' };
 	const owner = { id: a.person_id, admin: false } as Person;
 	const enabledList = (await contacts(a.id, owner, n)).filter((c) => c.enabled);
+	const ownList = await rows<{ name: string; phone: string }>(
+		'select name, phone from agent_contacts where agent_id = $1 order by lower(name), id',
+		[a.id],
+	);
 	const file = input.file?.data
 		? [
 				{
@@ -1973,6 +2145,54 @@ export async function notify(
 		failed: { para: string; motivo: string }[] = [];
 	for (const name of wanted) {
 		const want = fold(name);
+		// The agent's own contacts first (its list, Canales → Contactos): one to one, introduced as its assistant.
+		const toOwner = ['dueño', 'dueno', 'yo', 'mi dueño'].includes(want);
+		const mine = toOwner
+			? undefined
+			: (ownList.find((x) => fold(x.name) === want) ?? ownList.find((x) => fold(x.name).startsWith(want)));
+		if (mine) {
+			if (
+				await row("select 1 from delegations where number_id = $1 and phone = $2 and status = 'active'", [
+					n.id,
+					mine.phone,
+				])
+			) {
+				failed.push({
+					para: mine.name,
+					motivo: 'tiene un encargo activo: háblale por el encargo (delegation_message), no con un aviso',
+				});
+				continue;
+			}
+			const sent = (await row<{ n: number }>(
+				"select count(*)::int as n from whatsapp_notices where number_id = $1 and phone = $2 and at > now() - interval '1 day'",
+				[n.id, mine.phone],
+			))!.n;
+			if (overCap(sent)) {
+				failed.push({ para: mine.name, motivo: capReason() });
+				continue;
+			}
+			try {
+				// A person of Agents has their group «Agentes <owner>» (made when they were added): it goes there.
+				const g = await row<GroupRow>(
+					"select * from whatsapp_groups where number_id = $1 and owner_id = $2 and phone = $3 and status = 'open'",
+					[n.id, a.person_id, mine.phone],
+				);
+				if (g && (await sim.on(a.id)))
+					await sim.out(a.id, `g:${g.phone}`, a.name, text, file, { conversationId: replyTo });
+				else if (g) await sayInGroup(n, g, agent, text, file, replyTo);
+				else await toExternal(n, a, mine.phone, text, file, a.conversation_id);
+				await exec('insert into whatsapp_notices (agent_id, run_id, number_id, phone) values ($1, $2, $3, $4)', [
+					a.id,
+					runId,
+					n.id,
+					mine.phone,
+				]);
+				delivered.push(mine.name);
+			} catch (err) {
+				failed.push({ para: mine.name, motivo: (err as Error).message.slice(0, 200) });
+			}
+			continue;
+		}
 		const c =
 			enabledList.find((x) => fold(x.name) === want) ??
 			(['dueño', 'dueno', 'yo', 'mi dueño'].includes(want) ? enabledList.find((x) => x.kind === 'owner') : undefined) ??
@@ -1980,7 +2200,15 @@ export async function notify(
 		if (!c) {
 			failed.push({
 				para: name,
-				motivo: 'no es un contacto habilitado para este agente (Canales → Quién le escribe por WhatsApp)',
+				motivo: 'no es un contacto habilitado para este agente ni uno de sus contactos (Canales → Contactos)',
+			});
+			continue;
+		}
+		if (c.kind !== 'owner' && !section) {
+			failed.push({
+				para: c.name,
+				motivo:
+					'tu contrato no tiene la sección «Avisos por WhatsApp» para avisar a otras personas de Agents; a tus contactos y a tu dueño sí puedes',
 			});
 			continue;
 		}
@@ -2214,7 +2442,7 @@ export async function simulate(
 	await sim.tag(id, conversationId);
 	const role =
 		c.role === 'person'
-			? 'con quien tu dueño compartió este agente (no es tu dueño)'
+			? 'contacto de tu dueño en Agents (no es tu dueño)'
 			: c.role === 'external'
 				? EXTERNAL_ROLE
 				: 'invitado de tu dueño (no es tu dueño)';

@@ -140,6 +140,14 @@ export function monitor(view: (v: Viewer) => Record<string, unknown> | null) {
 	}
 }
 
+/** Everyone connected: each gets what its role allows (built by the caller), or nothing. */
+export function everyone(view: (v: Viewer) => Record<string, unknown> | null) {
+	for (const v of viewers) {
+		const msg = view(v);
+		if (msg) v.send(JSON.stringify(msg));
+	}
+}
+
 export function forgetAgent(agentId: number) {
 	lastThumb.delete(agentId);
 	lastFrame.delete(agentId);

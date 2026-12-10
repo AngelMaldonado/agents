@@ -231,39 +231,6 @@ export async function create(personId: number, input: { model: string; agentId?:
 	))!;
 	return view(d);
 }
-/**
- * The owner's improvement chats of an agent (Automejora → Historial), newest first: each draft with at least
- * one message, titled by what the owner first asked (a cited conversation shows as its title).
- */
-export async function history(personId: number, agentId: number) {
-	const list = await rows<{
-		id: string;
-		status: 'draft' | 'approved';
-		first: string | null;
-		count: number;
-		updated_at: number;
-	}>(
-		`select d.id, d.status, jsonb_array_length(d.messages)::int as count, d.updated_at,
-		   (select m->>'content' from jsonb_array_elements(d.messages) m where m->>'role' = 'user' limit 1) as first
-		 from agent_designs d
-		 where d.agent_id = $1 and d.person_id = $2 and jsonb_array_length(d.messages) > 0
-		 order by d.updated_at desc limit 50`,
-		[agentId, personId],
-	);
-	return list.map((d) => ({
-		id: d.id,
-		status: d.status,
-		messages: d.count,
-		updatedAt: d.updated_at,
-		title:
-			(d.first ?? '')
-				.replace(/@\[([^\]]*)\]\([^)]*\)/g, '«$1»')
-				.replace(/\s+/g, ' ')
-				.trim()
-				.slice(0, 80) || 'Mejora sin texto',
-	}));
-}
-
 export async function get(personId: number, id: string) {
 	return view(await own(personId, id));
 }

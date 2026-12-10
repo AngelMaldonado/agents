@@ -14,6 +14,7 @@
 // supervisor a session token, which is how it reconnects after the backend restarts (a deploy);
 // it dies with the run. The llm token is pi's provider key: it only works on the LLM gateway, for
 // this run's model, while the run is live.
+import { FILE_TYPES, type AgentFile, type AgentFilesResponse, type FileType } from '../../shared/files';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -115,6 +116,7 @@ type Live = {
 	piAt?: number; // the last word from its pi (or its (re)connection)
 	nudges?: number; // times the platform took up a turn its pi had lost
 	retaking?: boolean; // it aborted that turn: when pi settles, it goes on instead of ending
+	activeAt?: number; // the last time someone used its computer (idle turn-off)
 };
 
 const SERVER_URL = process.env.AGENTS_SANDBOX_SERVER_URL ?? 'http://agents-server:8787';
@@ -158,7 +160,7 @@ export const byLlmToken = (token: string) =>
 
 export async function events(taskId: number, after = 0, chatOnly = false) {
 	const saved = await rows<{ id: number; at: number; kind: string; data: any }>(
-		`select seq as id, at, kind, data from run_events where run_id = $1 and seq > $2 and (not $3::boolean or kind in ('text','blocked','help_answer','help_reply','steer','follow_up','unblocked','help_expired','self_repair','self_diagnosis')) order by seq limit $4`,
+		`select seq as id, at, kind, data from run_events where run_id = $1 and seq > $2 and (not $3::boolean or kind in ('text','blocked','help_answer','help_reply','steer','follow_up','unblocked','help_expired','self_repair','self_diagnosis','self_change','self_change_undone')) order by seq limit $4`,
 		[taskId, after, chatOnly, chatOnly ? null : 2000],
 	);
 	const answered = new Map(
@@ -182,6 +184,52 @@ export function artifacts(taskId: number) {
 }
 
 /** An agent's latest outputs across its runs (initialization included: it is the agent's work too). */
+/** A file's type for «Archivos» (shared/files.ts), by its extension or an image mime. */
+export const FILE_TYPE_SQL = `case
+	when lower(f.name) ~ '\\.pdf$' then 'pdf'
+	when lower(f.name) ~ '\\.(docx?|odt|rtf)$' then 'docx'
+	when lower(f.name) ~ '\\.(xlsx?|xlsm|ods)$' then 'xlsx'
+	when lower(f.name) ~ '\\.(pptx?|odp)$' then 'pptx'
+	when f.mime like 'image/%' or lower(f.name) ~ '\\.(png|jpe?g|gif|webp|svg|bmp|avif|heic)$' then 'image'
+	when lower(f.name) ~ '\\.html?$' then 'html'
+	when lower(f.name) ~ '\\.(md|markdown)$' then 'md'
+	when lower(f.name) ~ '\\.(csv|tsv)$' then 'csv'
+	else 'other' end`;
+
+/**
+ * A page of its files (newest first; one type, before a file id) and the counts by type of all that match `q`.
+ * `q` matches the file's name (its path under out/), case- and accent-insensitive (lesson_text, migration 061);
+ * not the stored path, whose runs/<id>/ prefix would match every file.
+ */
+export async function artifactsPage(
+	agentId: number,
+	opts: { limit: number; type?: FileType | null; before?: number | null; q?: string | null },
+): Promise<AgentFilesResponse> {
+	const q = opts.q?.trim().slice(0, 200) || null;
+	const files = await rows<AgentFile>(
+		`select * from (select f.id, f.name, f.mime, f.size, f.run_id, f.created_at, ${FILE_TYPE_SQL} as type
+		   from files f join runs r on r.id = f.run_id where r.agent_id = $1 and f.direction = 'out') f
+		 where ($2::text is null or f.type = $2) and ($3::bigint is null or f.id < $3)
+		   and ($5::text is null or strpos(lesson_text(f.name), lesson_text($5)) > 0)
+		 order by f.id desc limit $4`,
+		[agentId, opts.type ?? null, opts.before ?? null, opts.limit + 1, q],
+	);
+	const byType = await rows<{ type: FileType; n: number }>(
+		`select ${FILE_TYPE_SQL} as type, count(*)::int as n from files f join runs r on r.id = f.run_id
+		 where r.agent_id = $1 and f.direction = 'out'
+		   and ($2::text is null or strpos(lesson_text(f.name), lesson_text($2)) > 0) group by 1`,
+		[agentId, q],
+	);
+	const counts = Object.fromEntries([...FILE_TYPES, 'all'].map((t) => [t, 0])) as AgentFilesResponse['counts'];
+	for (const t of byType) {
+		counts[t.type] = t.n;
+		counts.all += t.n;
+	}
+	const more = files.length > opts.limit;
+	const page = files.slice(0, opts.limit);
+	return { files: page, next: more ? page.at(-1)!.id : null, counts };
+}
+
 export function recentArtifacts(agentId: number, limit: number) {
 	return rows<{ id: number; name: string; mime: string; size: number; run_id: number; created_at: number }>(
 		`select f.id, f.name, f.mime, f.size, f.run_id, f.created_at from files f join runs r on r.id = f.run_id
@@ -343,7 +391,7 @@ export function initAnswer(c: AccessCheck | undefined) {
 
 // ---------- the owner's terminal and desktop (#27) ----------
 
-type Channel = { data: (b: Buffer) => void; closed: () => void };
+type Channel = { data: (b: Buffer) => void; closed: () => void; agentId?: number };
 const channels = new Map<string, Channel>();
 
 /**
@@ -371,7 +419,7 @@ export function openChannel(
 			void event(l.ref, 'system', { message: `${person.name} cerró su terminal en esta computadora.` });
 		on.closed();
 	};
-	channels.set(id, { data: on.data, closed: finish });
+	channels.set(id, { data: on.data, closed: finish, agentId });
 	sup.send(JSON.stringify({ t: 'chan', op: 'open', id, kind, ...(size ?? {}) }));
 	if (kind === 'pty')
 		void event(l.ref, 'system', { message: `${person.name} abrió una terminal en esta computadora.` });
@@ -817,6 +865,52 @@ export function startLostTurnWatch() {
 	lostTurns.unref?.();
 }
 
+/** The clock and the stop of the idle turn-off (tests replace them). The stop is the manual one. */
+export const idleComputers = { now: () => Date.now(), stop: (runId: number) => closeBrowser(runId) };
+/**
+ * One pass of the idle turn-off: an agent's computer on only for its owner (a browser session: a task ends on its
+ * own) that nobody has used for `computerIdleMinutes` (settings; 0 = never) is turned off as if from «Apagar
+ * computadora», so Chrome saves the profile; the next task or session turns it on as always. Someone watching it
+ * (its view open), driving its browser, or with its terminal or desktop open keeps it on and restarts the count.
+ * Returns the runs it turned off.
+ */
+export async function stopIdleComputers() {
+	const minutes = settings().computerIdleMinutes;
+	if (!minutes) return [];
+	const now = idleComputers.now(),
+		stopped: number[] = [];
+	for (const [id, l] of live) {
+		if (l.kind !== 'browser' || !l.sup || l.ending) continue;
+		const agentId = l.ref.agent_id;
+		const used = l.control || hub.watchers(agentId) > 0 || [...channels.values()].some((c) => c.agentId === agentId);
+		if (used || l.activeAt === undefined) {
+			l.activeAt = now;
+			continue;
+		}
+		if (now - l.activeAt < minutes * 60_000) continue;
+		const r = await row<{ status: Status }>('select status from runs where id = $1', [id]);
+		if (r?.status !== 'running') continue;
+		const message = `La computadora se apagó sola: nadie la usó en ${minutes} min. Se enciende otra vez con la siguiente tarea o al abrirla.`;
+		await event(l.ref, 'system', { message });
+		console.log(`computadora del agente ${agentId} (corrida ${id}) apagada por inactividad (${minutes} min)`);
+		try {
+			await idleComputers.stop(id);
+			stopped.push(id);
+		} catch (err) {
+			console.error(`apagado por inactividad ${id}:`, (err as Error).message);
+		}
+	}
+	return stopped;
+}
+let idleWatch: ReturnType<typeof setInterval> | null = null;
+export function startIdleComputerWatch() {
+	idleWatch ??= setInterval(
+		() => void stopIdleComputers().catch((err) => console.error('apagado por inactividad:', (err as Error).message)),
+		60_000,
+	);
+	idleWatch.unref?.();
+}
+
 let keeper: ReturnType<typeof setInterval> | null = null;
 /**
  * A minute after start (not while the server recovers its work and the first harness tests use Docker)
@@ -1043,6 +1137,12 @@ export async function attach(cred: { token?: string; session?: string }, sup: Su
 								card: card ? simCard.cardLine(card) : null,
 								// Its notices' limits, as configured now (only when it can send them).
 								notices: harness.tools.includes('whatsapp_notify'),
+								// Its WhatsApp switch, live: on (and a number for agents here), it may notify its contacts.
+								whatsapp:
+									(await import('./whatsapp')).available() &&
+									!!(
+										await row<{ on: boolean }>('select whatsapp_enabled as on from agents where id = $1', [t.agent_id])
+									)?.on,
 								// Its owner's dials, live (not frozen in its definition).
 								// Its style (how it sounds), live: its owner may change it any time.
 								...(await row<{ style: string | null; soul: string | null }>(
@@ -1345,6 +1445,13 @@ function onSupervisor(l: Live, raw: string) {
 							: `Tareas (${op}) no se pudo: ${result.error}`,
 					});
 				l.sup?.send(JSON.stringify({ t: 'flow_res', id: msg.id, result }));
+				break;
+			}
+			case 'self_adjust': {
+				// agents-self (M5): it changes its own contract and schedules, recorded and undoable by its owner.
+				const { handle } = await import('./agent-changes');
+				const result = await handle(ref.id, String(msg.op ?? ''), (msg.args ?? {}) as Record<string, unknown>);
+				l.sup?.send(JSON.stringify({ t: 'self_adjust_res', id: msg.id, result }));
 				break;
 			}
 			case 'memory': {

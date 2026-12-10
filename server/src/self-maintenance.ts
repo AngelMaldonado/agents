@@ -198,7 +198,7 @@ export async function diagnose(agentId: number, by: number): Promise<Diagnosis> 
 	if (cached) report.runtime = cached.report;
 	return report;
 }
-async function runIdentity(runId: number) {
+export async function runIdentity(runId: number) {
 	const r = await row<{
 		agent_id: number;
 		person_id: number;

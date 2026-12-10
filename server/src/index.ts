@@ -11,6 +11,12 @@ import * as agents from './agents';
 import * as accesses from './accesses';
 import { search } from './search';
 import * as designs from './designs';
+import * as assistant from './assistant';
+import * as agentChanges from './agent-changes';
+import * as apps from './apps';
+import * as agentContacts from './agent-contacts';
+import { FILE_TYPES, type FileType } from '../../shared/files';
+import * as favicon from './favicon';
 import * as tasks from './tasks';
 import * as conversations from './conversations';
 import * as pins from './pins';
@@ -54,6 +60,7 @@ import * as aliases from './aliases';
 import * as transfers from './transfers';
 import * as imageUpdates from './image-updates';
 import * as computerUpdates from './computer-updates';
+import * as whatsappStatus from './whatsapp-status';
 import * as selfMaintenance from './self-maintenance';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
@@ -82,6 +89,7 @@ await selfMaintenance.recoverRepairs();
 selfMaintenance.startRepairReconciler();
 tasks.startImageKeeper(); // a prune must not delete the images agents were validated on
 tasks.startLostTurnWatch(); // a turn its pi lost in a restart is taken up
+tasks.startIdleComputerWatch(); // a computer nobody uses turns off (settings.computerIdleMinutes)
 await inbox.startRouter();
 whatsapp.startSleeper(); // WhatsApp groups follow lists, shares and agents; «escribiendo…» while one works
 delegations.startSweeper(); // encargos: deadlines, turns a restart left and results that did not go back
@@ -92,6 +100,7 @@ waActor.startActors(); // the simulator's actors answer the agent as its contact
 evaluations.startSweeper(); // evaluations a restart left or that may try again
 await cuby.load();
 cuby.restart(); // the cuby-whatsapp consumer, when an admin turned it on
+whatsappStatus.startWhatsAppStatus(); // the header's WhatsApp indicator (checked every 30 s)
 monitor.startMonitor();
 
 // Prometheus scrapes this on its own port, never through Traefik (it names people and agents).
@@ -431,15 +440,54 @@ app.get('/api/search', async (c) => {
 // Creation is now an explicit approval of a stored contract, not a form bypass.
 app.post('/api/agents', (c) => c.json({ error: 'Define y aprueba el contrato en Nuevo agente.' }, 409));
 
-// Automejora → Historial: the owner's improvement chats of this agent.
-app.get('/api/agents/:id/designs', async (c) => {
-	const a = await ownAgent(c);
-	if (!a) return c.json({ error: 'Sólo el dueño ve las mejoras de su agente.' }, 403);
-	return c.json({ designs: await designs.history(c.get('me').id, a.id) });
+// Asistente (M11): a prompt, maybe a few chip questions, then the agent with a short contract and idea cards.
+// Types in shared/assistant.ts. One model call each: Bun's idle timeout (120 s) must not cut them.
+const noIdleTimeout = (c: Context<Env>) =>
+	(c.env as { timeout?: (req: Request, seconds: number) => void } | undefined)?.timeout?.(c.req.raw, 0);
+app.post('/api/assistant/questions', async (c) => {
+	noIdleTimeout(c);
+	try {
+		return c.json(await assistant.questions(c.get('me').id, (await c.req.json().catch(() => null)) ?? {}));
+	} catch (err) {
+		return fail(c, err);
+	}
 });
+app.post('/api/assistant/agents', async (c) => {
+	noIdleTimeout(c);
+	try {
+		return c.json(await assistant.create(c.get('me').id, (await c.req.json().catch(() => null)) ?? {}));
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+// Its empty chat's idea cards (until the first message); tapping one sends its title as a normal message.
+app.get('/api/agents/:id/ideas', async (c) => {
+	const a = await usableAgent(c);
+	if (!a) return c.json({ error: 'No existe.' }, 404);
+	c.header('Cache-Control', 'private, no-store');
+	return c.json({ ideas: a.person_id === c.get('me').id ? await assistant.ideas(a.id) : [] });
+});
+
+// Automejora (improving an existing agent, or restoring one of its revisions, through the designer) is gone
+// (agents#30): an agent is adjusted from its chat (agent-changes.ts). The designer serves only «Nuevo agente»;
+// an improvement draft (agent_designs.agent_id) is no longer opened, answered nor approved over HTTP.
+const AUTOMEJORA_GONE = 'Automejora ya no existe: pídele los cambios a tu agente en su chat.';
+const automejoraGuard = async (c: Context<Env>, next: () => Promise<void>) => {
+	const id = c.req.param('id') ?? '';
+	if (
+		/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id) &&
+		(await row('select 1 from agent_designs where id = $1 and agent_id is not null', [id]))
+	)
+		return c.json({ error: AUTOMEJORA_GONE }, 410);
+	await next();
+};
+app.use('/api/designs/:id', automejoraGuard);
+app.use('/api/designs/:id/*', automejoraGuard);
 app.post('/api/designs', async (c) => {
 	try {
-		return c.json({ design: await designs.create(c.get('me').id, await c.req.json()) });
+		const body = await c.req.json();
+		if (body?.agentId !== undefined || body?.revision !== undefined) return c.json({ error: AUTOMEJORA_GONE }, 410);
+		return c.json({ design: await designs.create(c.get('me').id, { model: body?.model }) });
 	} catch (err) {
 		return fail(c, err);
 	}
@@ -732,7 +780,8 @@ app.put('/api/agents/:id/simulated-conversations', async (c) => {
 app.get('/api/agents/:id/chats', async (c) => {
 	const a = await ownAgent(c);
 	if (!a) return c.json({ error: 'Sólo su dueño ve sus conversaciones.' }, 403);
-	const conversation = Number(c.req.query('conversation')) || undefined;
+	// ?job=<id> (or the older ?conversation=): the chats of that trabajo.
+	const conversation = Number(c.req.query('job') ?? c.req.query('conversation')) || undefined;
 	return c.json({ chats: await waLog.chats(a.id, c.get('me'), conversation), trabajos: await waLog.trabajos(a.id) });
 });
 app.get('/api/agents/:id/chats/:chat', async (c) => {
@@ -1016,8 +1065,8 @@ app.put('/api/agents/:id/shares', async (c) => {
 	const a = await ownAgent(c);
 	if (!a) return c.json({ error: 'Sólo el dueño comparte su agente.' }, 403);
 	try {
+		// Sharing touches nothing in WhatsApp: a person gets a group only when the owner adds them as a contact.
 		const shares = await agents.setShares(a, (await c.req.json()).people);
-		void whatsapp.syncGroups(); // whoever it is shared with gets (or loses) their group with its owner
 		return c.json({ shares });
 	} catch (err) {
 		return fail(c, err);
@@ -1350,6 +1399,42 @@ app.put('/api/agents/:id/channels/whatsapp/contacts', async (c) => {
 		return fail(c, err);
 	}
 });
+// WhatsApp per agent, simplified (shared/agent-contacts.ts): its channel switch and its own contacts. Owner only.
+const contactsRoute =
+	(fn: (a: agents.Agent, c: Context<Env>, body: Record<string, unknown>) => Promise<unknown>) =>
+	async (c: Context<Env>) => {
+		const a = await ownAgent(c);
+		if (!a) return c.json({ error: 'Sólo el dueño ve y cambia los contactos de su agente.' }, 403);
+		try {
+			const body = c.req.method === 'GET' || c.req.method === 'DELETE' ? {} : await c.req.json().catch(() => ({}));
+			c.header('Cache-Control', 'private, no-store');
+			return c.json(await fn(a, c, body ?? {}));
+		} catch (err) {
+			// The contact's WhatsApp group could not be made: { error, code: 'whatsapp_group' } (nothing was saved).
+			if (err instanceof agentContacts.GroupError) return c.json({ error: err.message, code: err.code }, 422);
+			return fail(c, err);
+		}
+	};
+app.get(
+	'/api/agents/:id/contacts',
+	contactsRoute((a) => agentContacts.view(a)),
+);
+app.put(
+	'/api/agents/:id/contacts/channel',
+	contactsRoute((a, _c, b) => agentContacts.setChannel(a, b)),
+);
+app.post(
+	'/api/agents/:id/contacts',
+	contactsRoute((a, _c, b) => agentContacts.add(a, b)),
+);
+app.patch(
+	'/api/agents/:id/contacts/:contact',
+	contactsRoute((a, c, b) => agentContacts.update(a, Number(c.req.param('contact')), b)),
+);
+app.delete(
+	'/api/agents/:id/contacts/:contact',
+	contactsRoute((a, c) => agentContacts.remove(a, Number(c.req.param('contact')))),
+);
 app.put('/api/agents/:id/channels/whatsapp', async (c) => {
 	const a = await ownAgent(c);
 	if (!a) return c.json({ error: 'Sólo el dueño configura el WhatsApp de su agente.' }, 403);
@@ -1396,6 +1481,22 @@ app.post('/api/agents/:id/schedules', async (c) => {
 	}
 });
 
+// Its owner changes one schedule in place (cron, message); kept in Ajustes → Historial like the agent's own.
+app.put('/api/agents/:id/schedules/:name', async (c) => {
+	const a = await ownAgent(c);
+	if (!a) return c.json({ error: 'No es tuyo.' }, 403);
+	try {
+		const body = (await c.req.json().catch(() => null)) ?? {};
+		await agentChanges.editSchedule(
+			{ agentId: a.id, personId: c.get('me').id, runId: null, conversationId: null, actor: 'owner' },
+			c.req.param('name'),
+			{ cron: body.cron, message: body.message, when: body.when },
+		);
+		return c.json(await channelsView(a.id, c.get('me')));
+	} catch (err) {
+		return fail(c, err);
+	}
+});
 app.post('/api/agents/:id/schedules/:name/:action', async (c) => {
 	const a = await ownAgent(c);
 	if (!a) return c.json({ error: 'No es tuyo.' }, 403);
@@ -1413,6 +1514,49 @@ app.delete('/api/agents/:id/schedules/:name', async (c) => {
 	try {
 		await channels.deleteSchedule(a.id, c.req.param('name'));
 		return c.json(await channelsView(a.id, c.get('me')));
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+// Apps (M6): the gallery (shared/apps.ts), its bundled logos and the favicon of a custom site or MCP host.
+app.get('/api/apps', async (c) => {
+	c.header('Cache-Control', 'private, no-store');
+	return c.json(await apps.gallery(c.get('me').id));
+});
+app.get('/api/agents/:id/apps', async (c) => {
+	const a = await ownAgent(c);
+	if (!a) return c.json({ error: 'Sólo el dueño ve las apps de su agente.' }, 403);
+	c.header('Cache-Control', 'private, no-store');
+	return c.json(await apps.gallery(a.person_id, a));
+});
+const imageHeaders = (type: string) => ({
+	'content-type': type,
+	'cache-control': 'private, max-age=86400',
+	'x-content-type-options': 'nosniff',
+	'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+});
+app.get(
+	'/api/apps/logos/:slug',
+	(c) => new Response(apps.logo(c.req.param('slug')), { headers: imageHeaders('image/svg+xml') }),
+);
+app.get('/api/apps/icon', async (c) => {
+	const icon = await favicon.iconFor(c.req.query('url') ?? '').catch(() => null);
+	return icon
+		? new Response(new Uint8Array(icon.body), { headers: imageHeaders(icon.type) })
+		: new Response(apps.logo('generic'), { headers: imageHeaders('image/svg+xml') });
+});
+// Ajustes → Historial: what the agent changed of itself from chat (M5); «Deshacer» reverts exactly one change.
+app.get('/api/agents/:id/changes', async (c) => {
+	const a = await ownAgent(c);
+	if (!a) return c.json({ error: 'Sólo el dueño ve los ajustes de su agente.' }, 403);
+	c.header('Cache-Control', 'private, no-store');
+	return c.json({ changes: await agentChanges.history(a.id) });
+});
+app.post('/api/agents/:id/changes/:change/undo', async (c) => {
+	const a = await ownAgent(c);
+	if (!a) return c.json({ error: 'Sólo el dueño deshace los ajustes de su agente.' }, 403);
+	try {
+		return c.json({ change: await agentChanges.undo(a.id, Number(c.req.param('change')), c.get('me').id) });
 	} catch (err) {
 		return fail(c, err);
 	}
@@ -1445,8 +1589,17 @@ app.get('/api/agents/:id/conversations', async (c) => {
 	const a = await agents.seeable(c.get('me'), Number(c.req.param('id')));
 	if (!a) return c.json({ error: 'No existe.' }, 404);
 	c.header('Cache-Control', 'private, no-store');
+	// The Trabajos table, paged or refreshed (shared/jobs.ts JobsPage): only with ?limit= or ?since=.
+	if (c.req.query('limit') !== undefined || c.req.query('since') !== undefined) {
+		try {
+			return c.json(await conversations.page(a.id, c.req.query()));
+		} catch (err) {
+			return fail(c, err);
+		}
+	}
 	return c.json({
-		conversations: await agents.conversations(a.id),
+		// ?job=<id>: the conversations of that trabajo (shared/jobs.ts).
+		conversations: await agents.conversations(a.id, { job: Number(c.req.query('job')) || null }),
 		profileResetPending: await agents.pendingProfileReset(a.id),
 	});
 });
@@ -1489,8 +1642,16 @@ app.get('/api/agents/:id/files', async (c) => {
 	const a = await agents.seeable(c.get('me'), Number(c.req.param('id')));
 	if (!a) return c.json({ error: 'No existe.' }, 404);
 	const limit = Math.min(50, Math.max(1, Number(c.req.query('limit')) || 12));
+	const type = c.req.query('type') || null;
+	if (type && !(FILE_TYPES as readonly string[]).includes(type))
+		return c.json({ error: 'Tipo de archivo inválido.' }, 400);
+	const before = c.req.query('before') ? Number(c.req.query('before')) : null;
+	if (before !== null && (!Number.isSafeInteger(before) || before <= 0))
+		return c.json({ error: 'Página inválida.' }, 400);
 	c.header('Cache-Control', 'private, no-store');
-	return c.json({ files: await tasks.recentArtifacts(a.id, limit) });
+	return c.json(
+		await tasks.artifactsPage(a.id, { limit, type: type as FileType | null, before, q: c.req.query('q') ?? null }),
+	);
 });
 app.delete('/api/agents/:id/conversations/:conversation', async (c) => {
 	const a = await usableAgent(c);
@@ -1832,6 +1993,11 @@ app.post('/api/whatsapp/cuby/link', async (c) => {
 app.delete('/api/whatsapp/cuby/link', async (c) => c.json(await cuby.unlink(c.get('me'))));
 // The photo of my groups «Agentes <me>».
 app.get('/api/whatsapp/group-photo', async (c) => c.json(await whatsapp.groupPhotoView(c.get('me'))));
+// The header's WhatsApp indicator: everyone gets the overall state, admins the bridge and each number.
+app.get('/api/whatsapp/status', async (c) => {
+	c.header('Cache-Control', 'private, no-store');
+	return c.json(await whatsappStatus.status(c.get('me')));
+});
 app.put('/api/whatsapp/group-photo', async (c) => {
 	try {
 		return c.json(await whatsapp.setGroupPhoto(c.get('me'), await c.req.json()));

@@ -169,6 +169,12 @@ function onBackend(raw) {
 			waiter?.(msg.result);
 			break;
 		}
+		case 'self_adjust_res': {
+			const waiter = adjustWaiters.get(msg.id);
+			adjustWaiters.delete(msg.id);
+			waiter?.(msg.result);
+			break;
+		}
 		case 'flow_res': {
 			const waiter = flowWaiters.get(msg.id);
 			flowWaiters.delete(msg.id);
@@ -929,6 +935,8 @@ const flowWaiters = new Map();
 let flowSeq = 0;
 const memoryWaiters = new Map();
 let memorySeq = 0;
+const adjustWaiters = new Map();
+let adjustSeq = 0;
 const jobWaiters = new Map();
 let jobSeq = 0;
 let credSeq = 0;
@@ -1085,6 +1093,34 @@ createServer((req, res) => {
 				res.end(JSON.stringify(r ?? { ok: false, error: 'Sin respuesta.' }));
 			});
 			send({ t: 'flow', id, op: flowOp[1], args });
+			return;
+		}
+		const selfOp = req.method === 'POST' && req.url?.match(/^\/self\/(show|role|add|edit|delete)$/);
+		if (selfOp) {
+			// agents-self (M5): its contract and schedules, changed by the server (recorded; its owner can undo).
+			if (body.length > 64000) {
+				res.statusCode = 413;
+				return res.end(JSON.stringify({ ok: false, error: 'Petición demasiado grande.' }));
+			}
+			let args = {};
+			try {
+				args = JSON.parse(body || '{}');
+			} catch {}
+			const id = ++adjustSeq;
+			const timer = setTimeout(() => {
+				adjustWaiters.delete(id);
+				res.end(
+					JSON.stringify({
+						ok: false,
+						error: 'La plataforma no respondió a tiempo; revisa con agents-self antes de repetirlo.',
+					}),
+				);
+			}, 25_000);
+			adjustWaiters.set(id, (r) => {
+				clearTimeout(timer);
+				res.end(JSON.stringify(r ?? { ok: false, error: 'Sin respuesta.' }));
+			});
+			send({ t: 'self_adjust', id, op: selfOp[1], args });
 			return;
 		}
 		const memoryOp = req.method === 'POST' && req.url?.match(/^\/memory\/(learn)$/);

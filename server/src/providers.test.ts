@@ -44,6 +44,7 @@ const waBridge = Bun.serve({
 		const groups = path.match(/^\/numbers\/(.+)\/groups$/);
 		if (groups && req.method === 'POST') {
 			const body = await req.json();
+			if (body.phones?.includes('524441239870')) return Response.json({ error: 'not on WhatsApp' }, { status: 400 });
 			const group = `g-${waGroups.length + 1}@g.us`;
 			waGroups.push({ jid: groups[1], group, ...body });
 			return Response.json({ jid: group });
@@ -453,9 +454,92 @@ run('explicit tabs are idempotent pi contexts; channels keep their default and m
 	const transcript = await conversations.transcript(a.id, tab.id);
 	expect(transcript.records.map((r) => r.task.id)).toEqual([second.id]);
 	expect(transcript.inputs.map((m) => m.text)).toEqual(['Sólo la otra conversación.']);
+	// Its trabajo on every record and message, and the chats list filtered to it (the Principal is none).
+	const job = { id: tab.id, ref: `#${tab.id}` };
+	expect([transcript.conversation.job, transcript.records[0].job, transcript.inputs[0].job]).toEqual([job, job, job]);
+	expect((await agents.conversations(a.id, { job: tab.id })).map((c) => c.id)).toEqual([tab.id]);
+	const principal = (await agents.conversations(a.id)).find((c) => c.is_default)!;
+	expect(principal.job).toBeNull();
+	// «Quién lo pidió»: its first message (null in the Principal).
+	expect(principal.requester).toBeNull();
+	expect((await agents.conversations(a.id, { job: tab.id }))[0].requester).toEqual({
+		kind: 'owner',
+		name: expect.any(String),
+	});
+	const cronJob = (await row<{ id: number }>(
+		'insert into conversations (agent_id, pi_session_id) values ($1, gen_random_uuid()::text) returning id',
+		[a.id],
+	))!.id;
+	await exec(
+		"insert into messages (agent_id, conversation_id, source, schedule_name, text) values ($1, $2, 'cron', $3, 'Hazlo')",
+		[a.id, cronJob, `agent:${a.id}:Resumen diario`],
+	);
+	expect((await agents.conversations(a.id, { job: cronJob }))[0].requester).toEqual({
+		kind: 'schedule',
+		name: 'Resumen diario',
+	});
+	expect(await agents.conversations(a.id, { job: principal.id })).toEqual([]);
 	await exec("update runs set status='done' where id=$1", [second.id]);
 });
 
+run(
+	'the Trabajos table pages with a stable keyset cursor over a sort and filters, and refreshes with since',
+	async () => {
+		const agents = await import('./agents'),
+			conversations = await import('./conversations');
+		const a = await agents.create(person, { name: 'Trabajos paginados', model: 'openai/gpt-6-sol' });
+		// 40 trabajos with many ties in the title (T0…T4), three origins, all changed an hour ago.
+		await exec(
+			`insert into conversations (agent_id, pi_session_id, title, origin, updated_at)
+		 select $1, gen_random_uuid()::text, 'T' || (i % 5), (array['web','cron','whatsapp'])[i % 3 + 1], now() - interval '1 hour'
+		 from generate_series(1, 40) i`,
+			[a.id],
+		);
+		const expected = (
+			await rows<{ id: number }>(
+				"select id from conversations where agent_id = $1 and not is_default and origin = 'web' order by lower(title), id",
+				[a.id],
+			)
+		).map((r) => r.id);
+		const seen: number[] = [];
+		let cursor: string | null = null,
+			pages = 0;
+		do {
+			const p: Awaited<ReturnType<typeof conversations.page>> = await conversations.page(a.id, {
+				limit: '4',
+				sort: 'title',
+				dir: 'asc',
+				origin: 'web',
+				...(cursor ? { cursor } : {}),
+			});
+			expect(p.total).toBe(expected.length);
+			expect(p.items.every((c) => c.origin === 'web' && c.requester?.kind === 'owner')).toBe(true);
+			seen.push(...p.items.map((c) => c.id));
+			cursor = p.next;
+			pages++;
+		} while (cursor && pages < 20);
+		expect(seen).toEqual(expected); // every one once, in order, across the ties
+		await expect(conversations.page(a.id, { limit: '4', sort: 'id', cursor: 'bm9wZQ' })).rejects.toThrow('cursor');
+		// Newest activity first, searching by #id.
+		const one = await conversations.page(a.id, { limit: '10', q: `#${expected[0]}` });
+		expect(one.items.map((c) => c.id)).toContain(expected[0]);
+		// since: only what changed after it (an edited one and a new one), with the same filters.
+		const at = (await conversations.page(a.id, { limit: '1' })).at;
+		await exec("update conversations set goal = 'Nuevo objetivo' where id = $1", [expected[1]]);
+		const fresh = (await row<{ id: number }>(
+			"insert into conversations (agent_id, pi_session_id, title, origin) values ($1, gen_random_uuid()::text, 'Nuevo', 'web') returning id",
+			[a.id],
+		))!.id;
+		await exec(
+			"insert into conversations (agent_id, pi_session_id, title, origin) values ($1, gen_random_uuid()::text, 'Otro', 'cron')",
+			[a.id],
+		);
+		const changed = await conversations.page(a.id, { since: at, origin: 'web', sort: 'id' });
+		expect(changed.items.map((c) => c.id).sort((x, y) => x - y)).toEqual([expected[1], fresh].sort((x, y) => x - y));
+		expect(changed.next).toBeNull();
+		expect(changed.total).toBe(expected.length + 1);
+	},
+);
 run(
 	'chat attachments are stored with their message, listed in the transcript and readable only through their agent',
 	async () => {
@@ -557,14 +641,46 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	await whatsapp.update(admin, pub.id, { groups: true });
 	expect((await whatsapp.groupNumber())?.id).toBe(pub.id);
 
-	// Agents of Ana's (Compras, Radar) and of Beto's (Ajeno); Compras is shared with Beto.
+	// Agents of Ana's (Compras, Radar) and of Beto's (Ajeno); Beto is a contact of Compras (sharing an agent
+	// gives no group: agents#30).
 	const compras = await agents.create(ana.id, { name: 'Compras', model: 'openai/gpt-6-sol' });
 	const radar = await agents.create(ana.id, { name: 'Radar', model: 'openai/gpt-6-sol' });
 	const ajeno = await agents.create(beto.id, { name: 'Ajeno', model: 'openai/gpt-6-sol' });
-	await exec('insert into agent_shares (agent_id, person_id) values ($1, $2)', [compras.id, beto.id]);
+	await exec("insert into agent_contacts (agent_id, name, phone) values ($1, 'Beto', '524445556666')", [compras.id]);
+	await exec('insert into agent_shares (agent_id, person_id) values ($1, $2)', [compras.id, beto.id]); // web (aliases)
 
 	// Who may write is the number's lists: a phone in neither is ignored, the block list refused.
 	const pubJid = [...waLinked.keys()].find((j) => j.startsWith('5214442220000'))!;
+
+	// The header's indicator: the agents' number down is «down» for everyone, pushed over the socket; details are
+	// for admins only, and the header shows only to who uses WhatsApp here.
+	const waStatus = await import('./whatsapp-status'),
+		hub = await import('./hub');
+	const pushed: any[] = [];
+	const watcher = hub.join(beto as any, (d) => pushed.push(JSON.parse(d)));
+	try {
+		waLinked.set(pubJid, 'connecting');
+		const down = await waStatus.status(admin);
+		expect(down).toMatchObject({ overall: 'down', inUse: true, bridge: { configured: true, reachable: true } });
+		expect(down.numbers!.find((x) => x.id === pub.id)).toMatchObject({ groups: true, state: 'connecting' });
+		expect(pushed.at(-1)).toEqual({
+			t: 'whatsapp_status',
+			overall: 'down',
+			since: down.since,
+			checkedAt: down.checkedAt,
+			summary: expect.stringContaining('no está disponible'),
+		});
+		waLinked.set(pubJid, 'connected');
+		await waStatus.check();
+		const forBeto = await waStatus.status(beto);
+		expect(forBeto.overall).not.toBe('down');
+		expect(forBeto.inUse).toBe(false); // no phone, number nor agent contacts of his yet
+		expect(forBeto.numbers).toBeUndefined();
+		expect((await waStatus.status(admin)).numbers!.find((x) => x.id === pub.id)?.state).toBe('connected');
+	} finally {
+		hub.leave(watcher);
+		waLinked.set(pubJid, 'connected');
+	}
 	const msg = (phone: string, text: string, extra: Record<string, unknown> = {}) =>
 		whatsapp.event({ type: 'message', number: pubJid, id: `m-${Math.random()}`, phone, name: 'X', text, ...extra });
 	await expect(whatsapp.lists(beto, pub.id)).rejects.toThrow('no lo administras');
@@ -641,7 +757,7 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	).toEqual({
 		agent_id: compras.id,
 		person_id: beto.id,
-		sender: 'Beto (+524445556666), con quien tu dueño compartió este agente (no es tu dueño)',
+		sender: 'Beto (+524445556666), contacto de tu dueño en Agents (no es tu dueño)',
 		grp: String(betoInAna.id),
 	});
 	// The answer goes back into that group, under the agent's name.
@@ -1863,6 +1979,29 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	);
 	expect((await woken())!.n).toBe(0);
 
+	// Sharing an agent makes no WhatsApp group (agents#30); adding a person as its contact does, or says why not
+	// and saves nothing.
+	const agentContacts = await import('./agent-contacts');
+	const cris = await mk('Cris'),
+		dani = await mk('Dani');
+	await exec(
+		"insert into whatsapp_phones (number_id, phone, list, person_id) values ($1, '524441239876', 'allow', $2), ($1, '524441239870', 'allow', $3)",
+		[pub.id, cris.id, dani.id],
+	);
+	await agents.setShares((await agents.get(compras.id))!, [beto.id, cris.id, dani.id]);
+	await whatsapp.syncGroups();
+	const groupsOf = (phone: string) => made().filter(([, p]) => p === phone);
+	expect([...groupsOf('524441239876'), ...groupsOf('524441239870')]).toEqual([]);
+	await agentContacts.add(compras, { name: 'Cris', phone: '+52 444 123 9876' });
+	expect(groupsOf('524441239876')).toEqual([['Agentes Ana', '524441239876']]);
+	await expect(agentContacts.add(compras, { name: 'Dani', phone: '+52 444 123 9870' })).rejects.toMatchObject({
+		code: 'whatsapp_group',
+		message: expect.stringContaining('No se pudo crear el grupo de WhatsApp con Dani'),
+	});
+	expect(
+		await row("select 1 from agent_contacts where agent_id = $1 and phone = '524441239870'", [compras.id]),
+	).toBeNull();
+
 	// WhatsApp closed the session: the number shows unlinked.
 	await whatsapp.event({ type: 'logged_out', number: jid });
 	waLinked.delete(jid);
@@ -2044,6 +2183,53 @@ run('a turn its pi lost in a restart is taken up: not while it waits for the mod
 		expect((await tasks.events(runId)).filter((e) => e.kind === 'system')).toHaveLength(2);
 	} finally {
 		tasks.lostTurnClock.now = () => Date.now();
+		tasks.liveRuns.delete(runId);
+		await exec("update runs set status='done' where id=$1", [runId]);
+	}
+});
+run('an agent computer nobody uses turns off after the idle minutes, never while it is watched or driven', async () => {
+	const agents = await import('./agents'),
+		tasks = await import('./tasks'),
+		hub = await import('./hub'),
+		{ settings } = await import('./settings');
+	const a = await agents.create(person, { name: 'Computadora ociosa', model: 'openai/gpt-6-sol' }),
+		conv = (await agents.conversations(a.id))[0].id;
+	const runId = (await row<{ id: number }>(
+		`insert into runs(agent_id,person_id,conversation_id,workflow_id,model,status,state,kind) values($1,$2,$3,$4,$5,'running','browsing','browser') returning id`,
+		[a.id, person, conv, `idle-${a.id}`, a.model],
+	))!.id;
+	const l: any = {
+		ref: { id: runId, person_id: person, agent_id: a.id },
+		sup: { send() {}, close() {} },
+		chain: Promise.resolve(),
+		kind: 'browser',
+	};
+	const stopped: number[] = [];
+	const base = Date.now();
+	const at = (min: number) => (tasks.idleComputers.now = () => base + min * 60_000);
+	const stop = tasks.idleComputers.stop;
+	tasks.idleComputers.stop = async (id) => void stopped.push(id);
+	tasks.liveRuns.set(runId, l);
+	const viewer = hub.join({ id: person, name: 'Dueño', admin: false } as any, () => {});
+	try {
+		expect(settings().computerIdleMinutes).toBe(15);
+		at(0);
+		await tasks.stopIdleComputers(); // the count starts
+		hub.watch(viewer, a.id, person); // its owner has it open: kept on, the count restarts
+		at(30);
+		expect(await tasks.stopIdleComputers()).toEqual([]);
+		hub.unwatch(viewer, a.id);
+		at(44);
+		expect(await tasks.stopIdleComputers()).toEqual([]); // 14 minutes since
+		at(45);
+		expect(await tasks.stopIdleComputers()).toEqual([runId]);
+		expect((await tasks.events(runId)).find((e) => e.kind === 'system')?.data).toMatchObject({
+			message: expect.stringContaining('se apagó sola'),
+		});
+	} finally {
+		hub.leave(viewer);
+		tasks.idleComputers.stop = stop;
+		tasks.idleComputers.now = () => Date.now();
 		tasks.liveRuns.delete(runId);
 		await exec("update runs set status='done' where id=$1", [runId]);
 	}

@@ -201,8 +201,8 @@ export async function retire(agent: Agent) {
 }
 
 /** The agent's conversations, the current one first; each with how many runs it holds. */
-export function conversations(agentId: number) {
-	return listConversations(agentId);
+export function conversations(agentId: number, opts: { job?: number | null } = {}) {
+	return listConversations(agentId, opts);
 }
 
 /** Wipes the whole browser profile at the agent's next run (cookies, logins, storage). */
