@@ -1451,16 +1451,6 @@ app.post('/api/agents/:id/delegations/:did/stop', async (c) => {
 	}
 });
 
-app.put('/api/agents/:id/channels/whatsapp/contacts', async (c) => {
-	const a = await ownAgent(c);
-	if (!a) return c.json({ error: 'Sólo el dueño decide quién le escribe a su agente.' }, 403);
-	try {
-		await whatsapp.setContact(a.id, c.get('me'), await c.req.json());
-		return c.json(await channelsView(a.id, c.get('me')));
-	} catch (err) {
-		return fail(c, err);
-	}
-});
 // WhatsApp per agent, simplified (shared/agent-contacts.ts): its channel switch and its own contacts. Owner only.
 const contactsRoute =
 	(fn: (a: agents.Agent, c: Context<Env>, body: Record<string, unknown>) => Promise<unknown>) =>

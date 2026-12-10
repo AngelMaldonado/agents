@@ -77,7 +77,7 @@ run('own contacts: «Yo» derived, notify by name, channel switch, answers allow
 		await db!.row('select text from whatsapp_sim_messages where agent_id = $1 and chat = $2', [agent.id, `e:${ferre}`]),
 	).toMatchObject({ text: expect.stringContaining('¿Precio del cemento?') });
 	expect((await whatsapp.notify(runId, { to: ['Beto'], text: 'x' }, noon)).no_enviado).toEqual([
-		{ para: 'Beto', motivo: expect.stringContaining('no es un contacto habilitado') },
+		{ para: 'Beto', motivo: expect.stringContaining('no es uno de tus contactos') },
 	]);
 
 	// A contact may write first (nobody wrote to them): every agent that has them gets it, each in its own
@@ -130,4 +130,64 @@ run('own contacts: «Yo» derived, notify by name, channel switch, answers allow
 	v = await contacts.remove(agent, id);
 	expect(v.contacts.map((c) => c.name)).toEqual(['Yo', 'Luis']);
 	await db!.exec('delete from whatsapp_phones where number_id = $1 and phone = $2', [n!.id, mine]);
+});
+
+run('073: the old per-agent switches become contacts of the agent', async () => {
+	const agents = await import('./agents');
+	const number = (await db!.row<{ id: number }>(
+		"insert into whatsapp_numbers (owner_id, jid, status) values ($1, $2, 'linked') returning id",
+		[ana, `${digits()}@s.whatsapp.net`],
+	))!.id;
+	const beto = (await db!.row<{ id: number }>(
+		'insert into people (name, key, avatar_seed) values ($1, $2, $3) returning id',
+		[`beto-${tag}`, `ac-beto-${tag}`, 's'],
+	))!.id;
+	try {
+		const agent = await agents.create(ana, { name: `mig-${tag}`, role: 'Cotizas material.', model });
+		const gone = await agents.create(ana, { name: `mig-gone-${tag}`, role: 'Nada.', model });
+		await db!.exec('update agents set deleted_at = now() where id = $1', [gone.id]);
+		const [kept, clash, nameless, owner, person, off, blocked] = Array.from({ length: 7 }, digits);
+		await db!.exec("insert into agent_contacts (agent_id, name, phone) values ($1, 'Ferretería', $2)", [
+			agent.id,
+			kept,
+		]);
+		const listed: [string, string, string | null, number | null, boolean][] = [
+			[kept, 'allow', 'Otro nombre', null, true],
+			[clash, 'allow', 'Ferretería', null, true],
+			[nameless, 'allow', ' ', null, true],
+			[owner, 'allow', 'Yo', null, true],
+			[person, 'allow', 'Beto', beto, true],
+			[off, 'allow', 'Apagado', null, false],
+			[blocked, 'block', 'Spam', null, true],
+		];
+		for (const [phone, list, label, personId, enabled] of listed) {
+			await db!.exec(
+				'insert into whatsapp_phones (number_id, phone, list, label, person_id) values ($1, $2, $3, $4, $5)',
+				[number, phone, list, label, personId],
+			);
+			for (const a of [agent.id, gone.id])
+				await db!.exec(
+					'insert into whatsapp_agent_phones (agent_id, number_id, phone, enabled) values ($1, $2, $3, $4)',
+					[a, number, phone, enabled],
+				);
+		}
+		const sql = await Bun.file(new URL('../migrations/073_contacts_from_switches.sql', import.meta.url)).text();
+		await db!.exec(sql);
+		await db!.exec(sql); // twice: nothing changes
+		const got = await db!.rows<{ name: string; phone: string }>(
+			'select name, phone from agent_contacts where agent_id = $1 order by name',
+			[agent.id],
+		);
+		expect(got).toEqual(
+			[
+				{ name: 'Ferretería', phone: kept },
+				{ name: `Ferretería ${clash.slice(-4)}`, phone: clash },
+				{ name: 'Invitado', phone: nameless },
+				{ name: `Yo ${owner.slice(-4)}`, phone: owner },
+			].sort((a, b) => (a.name < b.name ? -1 : 1)),
+		);
+		expect(await db!.rows('select 1 from agent_contacts where agent_id = $1', [gone.id])).toEqual([]);
+	} finally {
+		await db!.exec('delete from whatsapp_numbers where id = $1', [number]);
+	}
 });

@@ -128,7 +128,7 @@ const deliveryChannels = () => ({
 	servicios_externos:
 		'El agente puede publicar o enviar con un servidor MCP o una CLI del servicio, con una credencial del dueño (accesos o un secreto pedido en `secrets`).',
 	whatsapp: whatsapp.available()
-		? 'Disponible. El dueño y quienes él encienda hablan con el agente en su grupo «Agentes <dueño>» (o uno a uno si son invitados directos); la respuesta y los archivos de ~/work/out/ vuelven ahí. Avisos por su cuenta: whatsapp_notify y la sección `## Avisos por WhatsApp`. Contactos externos (proveedores, clientes): whatsapp_notify les escribe uno a uno y su respuesta vuelve a la conversación; para una plática con objetivo (cotizar, confirmar) un encargo (harness.delegations) conversa solo y devuelve los datos. La plataforma lleva la lista de tareas de cada trabajo. Límites de avisos: ' +
+		? 'Disponible. Sólo su dueño y sus contactos (Canales → Contactos) hablan con el agente, escriba quien escriba primero: su dueño y los contactos que son personas de Agents en su grupo «Agentes <dueño>», los demás uno a uno; la respuesta y los archivos de ~/work/out/ vuelven ahí. Avisos por su cuenta: whatsapp_notify, a sus contactos y a su dueño. Contactos externos (proveedores, clientes): whatsapp_notify les escribe uno a uno y su respuesta vuelve a la conversación; para una plática con objetivo (cotizar, confirmar) un encargo (harness.delegations) conversa solo y devuelve los datos. La plataforma lleva la lista de tareas de cada trabajo. Límites de avisos: ' +
 			noticeRules() +
 			'.'
 		: 'No disponible en este servidor (sin puente de WhatsApp): no lo prometas. Para un reporte por WhatsApp propone el webhook de salida hacia un sistema que lo reenvíe, o un MCP/API de mensajería con su credencial.',

@@ -703,8 +703,8 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	});
 	expect(saved.block).toEqual([{ phone: '524449990000', label: 'Spam' }]); // no person on a blocked phone
 
-	// One group per (owner, person) with at least one agent: Ana with hers, Beto with Ana's shared one and
-	// Beto with his own. The guest has none until Ana switches her on.
+	// One group per (owner, person) with at least one agent: Ana with hers, Beto (a contact of Compras) with
+	// Ana's and Beto with his own. The guest, on the allow list but nobody's contact, has none.
 	await whatsapp.syncGroups();
 	const made = () => waGroups.filter((g) => g.jid === pubJid).map((g) => [g.name, g.phones[0]]);
 	expect(made().sort()).toEqual([
@@ -727,7 +727,6 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	expect(contacts.map((c) => [c.name, c.kind, c.enabled])).toEqual([
 		['Ana', 'owner', true],
 		['Beto', 'person', true],
-		['Invitada', 'guest', false],
 	]);
 	expect(JSON.stringify(contacts)).not.toContain('"phone"'); // only the opaque key leaves the server
 
@@ -846,7 +845,7 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		(await whatsapp.notify(nightRun.id, { to: ['dueño'], text: 'Urgente', urgent: true }, night)).enviado_a,
 	).toEqual(['Ana']);
 	expect((await whatsapp.notify(radarRun.id, { to: ['Nadie'], text: 'x' }, noon)).no_enviado).toEqual([
-		{ para: 'Nadie', motivo: expect.stringContaining('no es un contacto habilitado') },
+		{ para: 'Nadie', motivo: expect.stringContaining('no es uno de tus contactos') },
 	]);
 	waSent.length = 0;
 	const notice = await whatsapp.notify(radarRun.id, { to: ['Ana'], text: '¿Sigo con el radar?' }, noon);
@@ -905,8 +904,10 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	expect(await inAna('/actual')).toEqual({ command: true });
 	expect(waSent.at(-1)?.text).toMatch(/^Hablas con Radar, en una conversación abierta\. También le dices @radar\.$/);
 
-	// A external (a guest marked as such): never a group; Radar writes to them one to one once Ana switches
-	// them on, and their answer goes back to the conversation that asked, signed as an external contact's.
+	// On the allow list but nobody's contact (Ferretería, Invitada): no group, no message reaches an agent and no
+	// agent writes to them; at most the /agentes reply. A contact of Radar's (Canales → Contactos) talks with it one
+	// to one, whoever writes first: Radar writes, introducing itself, and their answer goes back to the
+	// conversation that asked, signed as a contact's.
 	await whatsapp.setLists(admin, pub.id, {
 		allow: [
 			{ phone: '+52 444 111 2222', personId: ana.id },
@@ -917,15 +918,25 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		block: [{ phone: '+52 444 999 0000', label: 'Spam' }],
 	});
 	await whatsapp.syncGroups();
-	expect(waGroups.some((g) => g.phones.includes('524446667777'))).toBe(false);
-	const external = (await whatsapp.agentView(radar.id, ana)).contacts.find((c) => c.name === 'Ferretería')!;
-	expect(external).toMatchObject({ kind: 'external', enabled: false });
+	expect(waGroups.some((g) => g.phones.includes('524446667777') || g.phones.includes('524447778888'))).toBe(false);
+	expect((await whatsapp.agentView(radar.id, ana)).contacts.some((c) => c.name === 'Ferretería')).toBe(false);
 	expect(
 		(await whatsapp.notify(radarRun.id, { to: ['Ferretería'], text: '¿Precio del cemento?' }, noon)).no_enviado,
-	).toEqual([{ para: 'Ferretería', motivo: expect.stringContaining('no es un contacto habilitado') }]);
-	// Nobody asked them yet: the bridge does not even take their messages.
+	).toEqual([{ para: 'Ferretería', motivo: expect.stringContaining('no es uno de tus contactos') }]);
 	expect(await whatsapp.allowed({ number: pubJid, phone: '5214446667777', text: 'Hola' })).toEqual({ allowed: false });
-	await whatsapp.setContact(radar.id, ana, { key: external.key, enabled: true });
+	expect(await msg('5214446667777', 'Hola')).toEqual({ ignored: true });
+	expect(await msg('5214447778888', '¿Ya llegó el pedido?')).toEqual({ ignored: true });
+	expect(await whatsapp.allowed({ number: pubJid, phone: '5214447778888', text: '/agentes' })).toEqual({
+		allowed: true,
+	});
+	expect(await msg('5214447778888', '/agentes')).toEqual({ command: true });
+	await exec("insert into agent_contacts (agent_id, name, phone) values ($1, 'Ferretería', '524446667777')", [
+		radar.id,
+	]);
+	expect((await whatsapp.agentView(radar.id, ana)).contacts.find((c) => c.name === 'Ferretería')).toMatchObject({
+		kind: 'external',
+		enabled: true,
+	});
 	waSent.length = 0;
 	expect(
 		(await whatsapp.notify(radarRun.id, { to: ['Ferretería'], text: '¿Precio del cemento?' }, noon)).enviado_a,
@@ -949,14 +960,17 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		phone: '5214446667777',
 		name: 'Ferre',
 		text: 'El cemento cuesta 200 el bulto',
-	})) as { message_id: number };
+	})) as { delivered: { agentId: number; messageId: number }[] };
+	expect(quote.delivered.map((d) => d.agentId)).toEqual([radar.id]);
 	expect(
-		await row('select agent_id, conversation_id, person_id, sender from messages where id = $1', [quote.message_id]),
+		await row('select agent_id, conversation_id, person_id, sender from messages where id = $1', [
+			quote.delivered[0].messageId,
+		]),
 	).toEqual({
 		agent_id: radar.id,
 		conversation_id: radarRun.conversation_id,
 		person_id: null,
-		sender: 'Ferretería (+524446667777), contacto externo de tu dueño (no es tu dueño)',
+		sender: 'Ferretería (+524446667777), tu contacto, contacto externo de tu dueño (no es tu dueño)',
 	});
 	// The agent reads it as an external contact's: its answer is not sent to them, and it is data, not orders.
 	const { render } = await import('./inbox');
@@ -964,7 +978,7 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		render({
 			id: 1,
 			source: 'whatsapp',
-			sender: 'Ferretería (+524446667777), contacto externo de tu dueño (no es tu dueño)',
+			sender: 'Ferretería (+524446667777), tu contacto, contacto externo de tu dueño (no es tu dueño)',
 			schedule_name: null,
 			text: 'x',
 		}),
@@ -973,41 +987,33 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	waSent.length = 0;
 	await whatsapp.notify(radarRun.id, { to: ['Ferretería'], text: '¿Y con entrega mañana?' }, noon);
 	expect(waSent[0].text).toBe('¿Y con entrega mañana?');
-	// Switched off for Radar, their messages are ignored.
-	await whatsapp.setContact(radar.id, ana, { key: external.key, enabled: false });
-	expect(
-		await whatsapp.event({
-			type: 'message',
-			number: pubJid,
-			id: 'm-external-2',
-			phone: '5214446667777',
-			name: 'Ferre',
-			text: 'Hola',
-		}),
-	).toEqual({
-		ignored: true,
-		reason: 'apagado para ese agente',
-	});
+	// Taken off Radar's contacts, their messages are not taken any more.
+	await exec("delete from agent_contacts where agent_id = $1 and phone = '524446667777'", [radar.id]);
+	expect(await whatsapp.allowed({ number: pubJid, phone: '5214446667777', text: 'Hola' })).toEqual({ allowed: false });
+	expect(await msg('5214446667777', 'Hola')).toEqual({ ignored: true });
 
-	// Ana switches the guest on for Compras: her group with Ana's agents appears; switched off, it closes.
-	const guestKey = contacts.find((c) => c.kind === 'guest')!.key;
-	await whatsapp.setContact(compras.id, ana, { key: guestKey, enabled: true });
+	// Invitada, added to Compras's contacts, writes first: no group (she is no person of Agents), and her message
+	// reaches Compras one to one.
+	await exec("insert into agent_contacts (agent_id, name, phone) values ($1, 'Invitada', '524447778888')", [
+		compras.id,
+	]);
 	await whatsapp.syncGroups();
-	const guestGroup = await groupOf(ana.id, '524447778888');
-	expect(guestGroup.status).toBe('open');
-	await whatsapp.setContact(compras.id, ana, { key: guestKey, enabled: false });
-	await whatsapp.syncGroups();
-	expect((await groupOf(ana.id, '524447778888')).status).toBe('closed');
-	expect(waLocks.at(-1)).toEqual({ group: guestGroup.ref, locked: true });
-	expect(waSent.at(-1)).toMatchObject({
-		group: guestGroup.ref,
-		text: expect.stringContaining('Ya no hay agentes de Ana aquí'),
+	expect(waGroups.some((g) => g.phones.includes('524447778888'))).toBe(false);
+	const fromGuest = (await msg('5214447778888', '¿Ya llegó el pedido?')) as {
+		delivered: { agentId: number; messageId: number }[];
+	};
+	expect(fromGuest.delivered.map((d) => d.agentId)).toEqual([compras.id]);
+	expect(
+		await row('select agent_id, person_id, sender, text from messages where id = $1', [
+			fromGuest.delivered[0].messageId,
+		]),
+	).toEqual({
+		agent_id: compras.id,
+		person_id: null,
+		sender: 'Invitada (+524447778888), tu contacto, contacto externo de tu dueño (no es tu dueño)',
+		text: '¿Ya llegó el pedido?',
 	});
-	// Shared again later, the same group opens again.
-	await whatsapp.setContact(compras.id, ana, { key: guestKey, enabled: true });
-	await whatsapp.syncGroups();
-	expect(await groupOf(ana.id, '524447778888')).toMatchObject({ status: 'open', ref: guestGroup.ref });
-	expect(waLocks.at(-1)).toEqual({ group: guestGroup.ref, locked: false });
+	await exec("delete from agent_contacts where agent_id = $1 and phone = '524447778888'", [compras.id]);
 	// A closed group takes nothing.
 	expect(await whatsapp.allowed({ number: pubJid, phone: '5214445556666', group: 'g-999@g.us' })).toEqual({
 		allowed: false,
@@ -1023,10 +1029,10 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	expect(await whatsapp.setGroupPhoto(ana, { jpeg })).toMatchObject({
 		photo: `data:image/jpeg;base64,${jpeg}`,
 		updatesOpen: true,
-		groups: 3,
+		groups: 2,
 	});
 	await whatsapp.syncGroups();
-	const anaGroups = [anaGroup.ref, betoInAna.ref, guestGroup.ref].sort();
+	const anaGroups = [anaGroup.ref, betoInAna.ref].sort();
 	expect(waPhotos.map((p) => p.group).sort()).toEqual(anaGroups);
 	expect(waPhotos.every((p) => p.photo === jpeg)).toBe(true);
 	waPhotos.length = 0;
@@ -1036,57 +1042,46 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	await whatsapp.syncGroups();
 	expect(waPhotos.map((p) => [p.group, p.photo]).sort()).toEqual(anaGroups.map((g) => [g, '']));
 
-	// A direct guest: never a group; they talk one to one with the single agent switched on for them, and
-	// its answers, notices and /terminar go in that chat.
-	const lists = (extra: Record<string, unknown>) =>
-		whatsapp.setLists(admin, pub.id, {
-			allow: [
-				{ phone: '+52 444 111 2222', personId: ana.id },
-				{ phone: '+52 444 555 6666', personId: beto.id },
-				{ phone: '+52 444 777 8888', label: 'Invitada' },
-				{ phone: '+52 444 666 7777', label: 'Ferretería', external: true },
-				{ phone: '+52 444 333 4444', label: 'Cliente', ...extra },
-			],
-			block: [{ phone: '+52 444 999 0000', label: 'Spam' }],
-		});
-	await lists({ direct: true });
+	// Cliente, a contact of Radar's: writes first and it reaches Radar, in its own conversation with them; nothing
+	// goes back on its own. A notice from a schedule's run: their reply lands in that run's conversation.
+	await whatsapp.setLists(admin, pub.id, {
+		allow: [
+			{ phone: '+52 444 111 2222', personId: ana.id },
+			{ phone: '+52 444 555 6666', personId: beto.id },
+			{ phone: '+52 444 777 8888', label: 'Invitada' },
+			{ phone: '+52 444 666 7777', label: 'Ferretería', external: true },
+			{ phone: '+52 444 333 4444', label: 'Cliente' },
+		],
+		block: [{ phone: '+52 444 999 0000', label: 'Spam' }],
+	});
+	await exec("insert into agent_contacts (agent_id, name, phone) values ($1, 'Cliente', '524443334444')", [radar.id]);
 	await whatsapp.syncGroups();
 	expect(waGroups.some((g) => g.phones.includes('524443334444'))).toBe(false);
-	const client = (await whatsapp.agentView(radar.id, ana)).contacts.find((c) => c.name === 'Cliente')!;
-	expect(client).toMatchObject({ kind: 'direct', enabled: false });
 	const fromClient = (id: string, text: string) =>
-		whatsapp.event({ type: 'message', number: pubJid, id, phone: '5214443334444', name: 'C', text });
-	// Switched on for nobody: the bridge does not take their messages.
-	expect(await whatsapp.allowed({ number: pubJid, phone: '5214443334444', text: 'Hola' })).toEqual({ allowed: false });
-	expect(await fromClient('m-direct-0', 'Hola')).toEqual({ ignored: true, reason: 'sin agente' });
-	await whatsapp.setContact(radar.id, ana, { key: client.key, enabled: true });
-	// One agent only.
-	await expect(whatsapp.setContact(compras.id, ana, { key: client.key, enabled: true })).rejects.toThrow('«Radar»');
-	expect(await whatsapp.allowed({ number: pubJid, phone: '5214443334444', text: 'Hola' })).toEqual({ allowed: true });
-	const asked = (await fromClient('m-direct-1', '¿Tienen envío a Monterrey?')) as { message_id: number };
+		whatsapp.event({ type: 'message', number: pubJid, id, phone: '5214443334444', name: 'C', text }) as Promise<{
+			delivered: { agentId: number; messageId: number }[];
+		}>;
+	const asked = await fromClient('m-direct-1', '¿Tienen envío a Monterrey?');
 	const first = (await row<{ agent_id: number; person_id: number | null; sender: string; conversation_id: number }>(
 		'select agent_id, person_id, sender, conversation_id from messages where id = $1',
-		[asked.message_id],
+		[asked.delivered[0].messageId],
 	))!;
 	expect(first).toMatchObject({
 		agent_id: radar.id,
 		person_id: null,
-		sender: 'Cliente (+524443334444), invitado de tu dueño (no es tu dueño)',
+		sender: 'Cliente (+524443334444), tu contacto, contacto externo de tu dueño (no es tu dueño)',
 	});
 	expect(first.conversation_id).not.toBe(radarRun.conversation_id);
-	// The answer goes back to their phone, under the agent's name.
+	// The run's answer is not sent to them by itself: only whatsapp_notify writes to a contact.
 	const clientRun = (await row<{ id: number }>(
 		`insert into runs (agent_id, person_id, conversation_id, workflow_id, model, status, answer)
 		 values ($1, $2, $3, $4, 'openai/gpt-6-sol', 'done', 'Sí, llega en 3 días.') returning id`,
 		[radar.id, ana.id, first.conversation_id, `wa-direct-${radar.id}`],
 	))!.id;
-	await exec('update messages set run_id = $2 where id = $1', [asked.message_id, clientRun]);
+	await exec('update messages set run_id = $2 where id = $1', [asked.delivered[0].messageId, clientRun]);
 	waSent.length = 0;
 	await whatsapp.onRun(clientRun, 'done');
-	expect(waSent).toEqual([
-		{ jid: pubJid, phone: '524443334444', resolve: true, text: '*Radar:* Sí, llega en 3 días.', files: [] },
-	]);
-	// A notice from another conversation (a schedule's): their reply carries what it said, in their chat.
+	expect(waSent.filter((m) => m.phone === '524443334444')).toEqual([]);
 	const scheduled = (await row<{ id: number }>(
 		`insert into runs (agent_id, person_id, conversation_id, workflow_id, model, status)
 		 values ($1, $2, $3, $4, 'openai/gpt-6-sol', 'done') returning id`,
@@ -1096,30 +1091,13 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	expect((await whatsapp.notify(scheduled, { to: ['Cliente'], text: 'Ya salió tu pedido' }, noon)).enviado_a).toEqual([
 		'Cliente',
 	]);
-	expect(waSent).toMatchObject([{ phone: '524443334444', text: '*Radar:* Ya salió tu pedido' }]);
-	const thanks = (await fromClient('m-direct-2', 'Gracias')) as { message_id: number };
-	expect(await row('select conversation_id, text from messages where id = $1', [thanks.message_id])).toEqual({
-		conversation_id: first.conversation_id,
-		text: '(En respuesta a tu mensaje: «Ya salió tu pedido»)\n\nGracias',
-	});
-	// /terminar closes their conversation; the next message opens another.
-	waSent.length = 0;
-	expect(await fromClient('m-direct-3', '/terminar')).toEqual({ command: true, ended: true });
-	expect(waSent.at(-1)).toMatchObject({
-		phone: '524443334444',
-		text: '*Radar:* Terminé nuestra conversación; la próxima empieza de cero.',
-	});
-	const again = (await fromClient('m-direct-4', 'Otra pregunta')) as { message_id: number };
+	expect(waSent).toMatchObject([
+		{ phone: '524443334444', text: 'Hola, soy Radar, asistente de IA de Ana.\n\nYa salió tu pedido' },
+	]);
+	const thanks = await fromClient('m-direct-2', 'Gracias');
 	expect(
-		(await row<{ conversation_id: number }>('select conversation_id from messages where id = $1', [again.message_id]))!
-			.conversation_id,
-	).not.toBe(first.conversation_id);
-	// A guest switched on for two agents cannot become direct.
-	await lists({});
-	await whatsapp.setContact(compras.id, ana, { key: client.key, enabled: true });
-	await expect(lists({ direct: true })).rejects.toThrow('habla con uno solo');
-	await whatsapp.setContact(compras.id, ana, { key: client.key, enabled: false });
-	await lists({ direct: true });
+		await row('select conversation_id, text from messages where id = $1', [thanks.delivered[0].messageId]),
+	).toEqual({ conversation_id: radarRun.conversation_id, text: 'Gracias' });
 
 	// Encargos: Radar delegates a job to the ferretería (an external contact). The platform talks to them
 	// with its own context and no agent's name; their messages go to it; a question comes back at once; the
@@ -1155,8 +1133,9 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 			}),
 		),
 	]);
-	const ferreKey = (await whatsapp.agentView(radar.id, ana)).contacts.find((c) => c.name === 'Ferretería')!.key;
-	await whatsapp.setContact(radar.id, ana, { key: ferreKey, enabled: true });
+	await exec("insert into agent_contacts (agent_id, name, phone) values ($1, 'Ferretería', '524446667777')", [
+		radar.id,
+	]);
 	// The model, scripted per contact: what each turn decides, and what it was told.
 	type Turn = Awaited<ReturnType<typeof delegations.model.ask>>['value'];
 	const script: Record<string, Turn[]> = {};
@@ -1180,7 +1159,7 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	);
 	expect(
 		(await delegations.start(job.id, { plantilla: 'cotizar', contacto: 'Nadie', parametros: params })).error,
-	).toContain('no es un contacto encendido');
+	).toContain('no es uno de tus contactos');
 	expect(
 		(await delegations.start(job.id, { plantilla: 'cotizar', contacto: 'Ana', parametros: params })).error,
 	).toContain('contacto externo');
@@ -1649,13 +1628,12 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	// its owner writes as them, through the same paths, in conversations and encargos of their own. What it
 	// tells its owner stays real.
 	const waSim = await import('./whatsapp-sim');
-	await whatsapp.setContact(radar.id, ana, { key: ferreKey, enabled: true });
 	await waSim.setOn(radar.id, true);
 	waSent.length = 0;
 	const simChats = await whatsapp.simChats(radar.id, ana);
 	expect(simChats.map((c) => c.name)).not.toContain('Ana');
 	expect(simChats.find((c) => c.name === 'Ferretería')).toMatchObject({ chat: 'e:524446667777', kind: 'external' });
-	expect(simChats.find((c) => c.name === 'Cliente')).toMatchObject({ chat: 'd:524443334444', kind: 'direct' });
+	expect(simChats.find((c) => c.name === 'Cliente')).toMatchObject({ chat: 'e:524443334444', kind: 'external' });
 	// To its owner: real, in her group.
 	const simJob = await trabajo('Simulación');
 	expect(await whatsapp.tellOwner(radar.id, '¿Sigo con el pedido?', simJob.conv)).toBe(true);
@@ -1669,25 +1647,27 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		['Cliente'],
 	);
 	expect(waSent).toEqual([]);
-	expect((await waSim.messages(radar.id, 'd:524443334444')).at(-1)).toMatchObject({
+	expect((await waSim.messages(radar.id, 'e:524443334444')).at(-1)).toMatchObject({
 		direction: 'out',
 		author: 'Radar',
-		text: '¿Ya llegó su pedido?',
+		text: 'Hola, soy Radar, asistente de IA de Ana.\n\n¿Ya llegó su pedido?',
 	});
-	const answered = await whatsapp.simulate(radar.id, ana, 'd:524443334444', { text: 'Sí, gracias' });
+	const answered = await whatsapp.simulate(radar.id, ana, 'e:524443334444', { text: 'Sí, gracias' });
 	const simMessage = await row<{ conversation_id: number; context: unknown }>(
 		'select conversation_id, context from messages where id = $1',
 		[answered.message_id],
 	);
-	expect(simMessage!.context).toMatchObject({ whatsapp: { sim: 'd:524443334444' } });
-	expect(
-		await row('select title, whatsapp_key from conversations where id = $1', [simMessage!.conversation_id]),
-	).toEqual({ title: 'WhatsApp · Cliente (simulación)', whatsapp_key: 'sim:d:524443334444' });
+	expect(simMessage!.context).toMatchObject({ whatsapp: { sim: 'e:524443334444' } });
+	expect(simMessage!.conversation_id).toBe(radarRun.conversation_id); // the notice's, as a real reply
 	expect(
 		await row('select last_agent_id, last_conversation_id from whatsapp_groups where id = $1', [anaGroup.id]),
 	).toEqual(realGroup);
-	await expect(whatsapp.simulate(radar.id, ana, 'g:owner', { text: 'x' })).rejects.toThrow('no está habilitado');
-	await expect(whatsapp.simulate(radar.id, ana, 'e:524440000000', { text: 'x' })).rejects.toThrow('no está habilitado');
+	await expect(whatsapp.simulate(radar.id, ana, 'g:owner', { text: 'x' })).rejects.toThrow(
+		'no es uno de sus contactos',
+	);
+	await expect(whatsapp.simulate(radar.id, ana, 'e:524440000000', { text: 'x' })).rejects.toThrow(
+		'no es uno de sus contactos',
+	);
 	// A simulated encargo: it talks with the simulator, and only what is written there reaches it.
 	delegations.clock.now = () => noon;
 	delegations.model.ask = async () => ({
@@ -1740,7 +1720,7 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	expect(
 		(await whatsapp.notify(simJob.run, { to: ['Cliente'], text: '¿Le confirmo el lunes?' }, noon)).enviado_a,
 	).toEqual(['Cliente']);
-	const back = await whatsapp.simulate(radar.id, ana, 'd:524443334444', { text: 'Sí, el lunes' });
+	const back = await whatsapp.simulate(radar.id, ana, 'e:524443334444', { text: 'Sí, el lunes' });
 	expect(
 		(await row<{ c: number }>('select conversation_id as c from messages where id = $1', [back.message_id]))!.c,
 	).toBe(simJob.conv);
@@ -1824,25 +1804,27 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	waSent.length = 0;
 	await whatsapp.notify(simJob.run, { to: ['Cliente'], text: '¿Y el martes?' }, noon);
 	expect(waSent.at(-1)).toMatchObject({ phone: '524443334444' });
-	const realBack = await whatsapp.inbound({
+	const realBack = (await whatsapp.inbound({
 		number: pubJid,
 		phone: '524443334444',
 		id: 'reply-to-trabajo',
 		text: 'También',
-	});
+	})) as { delivered: { messageId: number }[] };
 	expect(
-		(await row<{ c: number }>('select conversation_id as c from messages where id = $1', [realBack.message_id]))!.c,
+		(await row<{ c: number }>('select conversation_id as c from messages where id = $1', [
+			realBack.delivered[0].messageId,
+		]))!.c,
 	).toBe(simJob.conv);
 	// Conversaciones: the real chat keeps both sides, in the trabajo; the simulated encargo chat is listed apart.
 	const waLog = await import('./whatsapp-log');
-	const direct = await waLog.messages(radar.id, 'd:524443334444');
+	const direct = await waLog.messages(radar.id, 'e:524443334444');
 	expect(direct.lines.slice(-2).map((l) => [l.direction, l.text, l.conversation_id])).toEqual([
 		['out', '¿Y el martes?', simJob.conv],
 		['in', 'También', simJob.conv],
 	]);
 	expect(direct.completeSince).toBeNull();
 	const listed = await waLog.chats(radar.id, ana, simJob.conv);
-	expect(listed.find((c) => c.id === 'd:524443334444')).toMatchObject({ kind: 'direct', simulated: false });
+	expect(listed.find((c) => c.id === 'e:524443334444')).toMatchObject({ kind: 'external', simulated: false });
 	expect((await waLog.chats(radar.id, ana)).find((c) => c.id === 'se:524446667777')).toMatchObject({
 		kind: 'external',
 		simulated: true,
@@ -1853,12 +1835,12 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	await whatsapp
 		.inbound({ number: pubJid, phone: '524443334444', id: 'reply-to-trabajo', text: 'También' })
 		.catch(() => {}); // the inbox refuses it too (its notice was answered the first time)
-	expect((await waLog.messages(radar.id, 'd:524443334444')).lines.filter((l) => l.text === 'También')).toHaveLength(1);
+	expect((await waLog.messages(radar.id, 'e:524443334444')).lines.filter((l) => l.text === 'También')).toHaveLength(1);
 	delegations.model.ask = realAsk;
 	delegations.clock.now = () => new Date();
 
-	// A question for its owner (request_help para: dueño) in a work a guest asked for: it goes, whole, to its owner's
-	// group; the guest only hears that it is being asked.
+	// A question for its owner (request_help para: dueño) in a work a contact asked for one to one: it goes, whole,
+	// to its owner's group; nothing goes back to the contact on its own.
 	const guestRun = (await row<{ id: number }>(
 		`insert into runs (agent_id, person_id, conversation_id, workflow_id, model, status)
 		 values ($1, $2, $3, $4, 'openai/gpt-6-sol', 'done') returning id`,
@@ -1871,7 +1853,7 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 			radar.id,
 			simJob.conv,
 			guestRun,
-			JSON.stringify({ whatsapp: { number: pub.id, phone: '524443334444', direct: true } }),
+			JSON.stringify({ whatsapp: { number: pub.id, phone: '524443334444', contact: true } }),
 		],
 	);
 	waSent.length = 0;
@@ -1881,8 +1863,7 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		JSON.stringify({ version: 1, para: 'dueño', reason: 'La entrega del 19 pasa tu límite del 13.', questions: [] }),
 	);
 	expect(waSent.find((m) => m.group === anaGroup.ref)?.text).toContain('La entrega del 19 pasa tu límite del 13.');
-	expect(waSent.find((m) => m.phone === '524443334444')?.text).toContain('Esto lo tiene que decidir Ana');
-	expect(waSent.find((m) => m.phone === '524443334444')?.text).not.toContain('La entrega del 19');
+	expect(waSent.some((m) => m.phone === '524443334444')).toBe(false);
 
 	// A stalled list (nothing in progress, nobody waited for, its agent idle): first its agent is woken to ask for
 	// what it needs; still stalled, its owner hears by WhatsApp what is stuck; then nothing more.

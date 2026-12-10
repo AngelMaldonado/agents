@@ -276,32 +276,36 @@ run('the company number: link a phone, get a group «Agentes …» with your age
 	});
 	expect(sent.at(-1)).toMatchObject({ threadId: thread, text: expect.stringContaining('1. Cuby Compras') });
 
-	// A external on the company number: Cuby Compras writes to them one to one in a thread of its own (open
-	// 7 days), and their answer in that thread goes back to the conversation that asked.
-	await db!.exec('update agents set role = $2 where id = $1', [
-		a.id,
-		'# Compras\n\n## Avisos por WhatsApp\nCotiza con proveedores.',
-	]);
+	// Its own contacts only (agents#30, 10-dic): a contact who is not a person of Agents is written one to one. The
+	// agent writes first to the Ferretería in a thread of its own (open 7 days), and their answer in that thread goes
+	// back to the conversation that asked.
+	// Phones of this run only: an earlier run's agents keep theirs.
+	const seven = () => String(Math.floor(Math.random() * 1e7)).padStart(7, '1');
+	const ferre = `52444${seven()}`,
+		client = `52445${seven()}`,
+		vecino = `52446${seven()}`;
 	await whatsapp.setLists(me, number, {
 		allow: [
 			{ phone: '+52 444 222 3333', personId: ana },
-			{ phone: '+52 444 888 9999', label: 'Ferretería', external: true },
+			{ phone: `+${vecino}`, label: 'Vecino' },
 		],
 	});
-	const ferre = (await whatsapp.agentView(a.id, anaP)).contacts.find((c) => c.kind === 'external')!;
-	await whatsapp.setContact(a.id, anaP, { key: ferre.key, enabled: true });
+	await db!.exec("insert into agent_contacts (agent_id, name, phone) values ($1, 'Ferretería', $2)", [a.id, ferre]);
 	const asking = (await db!.row<{ id: number }>(
 		`insert into runs (agent_id, person_id, conversation_id, workflow_id, model, status)
 		 values ($1, $2, $3, $4, 'openai/gpt-6-sol', 'running') returning id`,
 		[a.id, ana, msg!.conversation_id, `cuby-quote-${a.id}`],
 	))!.id;
 	const noon = new Date('2026-11-02T18:00:00Z');
+	expect((await whatsapp.notify(asking, { to: ['Vecino'], text: 'Hola' }, noon)).no_enviado).toEqual([
+		{ para: 'Vecino', motivo: expect.stringContaining('no es uno de tus contactos') },
+	]);
 	expect((await whatsapp.notify(asking, { to: ['Ferretería'], text: '¿Precio del cemento?' }, noon)).enviado_a).toEqual(
 		['Ferretería'],
 	);
 	const opened = sent.at(-1)!;
 	expect(opened).toMatchObject({
-		to: '+524448889999',
+		to: `+${ferre}`,
 		thread: { title: 'Cuby Compras', expectsReplyHours: 168 },
 		text: expect.stringMatching(/^Hola, soy Cuby Compras, asistente de IA de ana-.*\n\n¿Precio del cemento\?$/),
 	});
@@ -310,76 +314,45 @@ run('the company number: link a phone, get a group «Agentes …» with your age
 		[a.id],
 	))!.thread_id;
 	expect(quoteThread).toMatch(/^thr-/);
-	await cuby.handle({
-		id: 4,
-		event: 'message.received',
-		mode: 'test',
-		data: {
-			messageId: crypto.randomUUID(),
-			from: '+5214448889999',
-			threadId: quoteThread,
-			kind: 'text',
-			text: '200 el bulto',
-			fromName: 'Ferre',
-		},
-	});
+	const from = (phone: string, text: string, threadId?: string) =>
+		cuby.handle({
+			id: 4,
+			event: 'message.received',
+			mode: 'test',
+			data: {
+				messageId: crypto.randomUUID(),
+				from: `+${phone.slice(0, 2)}1${phone.slice(2)}`,
+				threadId,
+				kind: 'text',
+				text,
+				fromName: 'X',
+			},
+		});
+	await from(ferre, '200 el bulto', quoteThread);
 	expect(
 		await db!.row('select conversation_id, sender from messages where agent_id = $1 order by id desc limit 1', [a.id]),
 	).toEqual({
 		conversation_id: msg!.conversation_id,
-		sender: 'Ferretería (+524448889999), contacto externo de tu dueño (no es tu dueño)',
+		sender: `Ferretería (+${ferre}), tu contacto, contacto externo de tu dueño (no es tu dueño)`,
 	});
 	// The next one goes in the same thread, without introducing the agent again.
 	await whatsapp.notify(asking, { to: ['Ferretería'], text: '¿Y con entrega mañana?' }, noon);
 	expect(sent.at(-1)).toMatchObject({ threadId: quoteThread, text: '¿Y con entrega mañana?' });
 
-	// A direct guest on the company number writes first, in the general chat; the agent answers in a thread
-	// of its own titled with its name, and what follows goes in that thread.
+	// A contact writes first, in the general chat: it reaches the agent, signed as theirs.
 	await db!.exec("update runs set status = 'done' where id = $1", [asking]);
-	await whatsapp.setLists(me, number, {
-		allow: [
-			{ phone: '+52 444 222 3333', personId: ana },
-			{ phone: '+52 444 888 9999', label: 'Ferretería', external: true },
-			{ phone: '+52 444 777 6666', label: 'Cliente', direct: true },
-		],
+	await db!.exec("insert into agent_contacts (agent_id, name, phone) values ($1, 'Cliente', $2)", [a.id, client]);
+	await from(client, '¿Tienen envío?');
+	expect(await db!.row('select sender from messages where agent_id = $1 order by id desc limit 1', [a.id])).toEqual({
+		sender: `Cliente (+${client}), tu contacto, contacto externo de tu dueño (no es tu dueño)`,
 	});
-	const client = (await whatsapp.agentView(a.id, anaP)).contacts.find((c) => c.kind === 'direct')!;
-	await whatsapp.setContact(a.id, anaP, { key: client.key, enabled: true });
-	const fromClient = (text: string, threadId?: string) =>
-		cuby.handle({
-			id: 5,
-			event: 'message.received',
-			mode: 'test',
-			data: { messageId: crypto.randomUUID(), from: '+5214447776666', threadId, kind: 'text', text, fromName: 'C' },
-		});
-	await fromClient('¿Tienen envío?');
-	const question = (await db!.row<{ id: number; conversation_id: number; sender: string }>(
-		'select id, conversation_id, sender from messages where agent_id = $1 order by id desc limit 1',
-		[a.id],
-	))!;
-	expect(question.sender).toBe('Cliente (+524447776666), invitado de tu dueño (no es tu dueño)');
-	const clientRun = (await db!.row<{ id: number }>(
-		`insert into runs (agent_id, person_id, conversation_id, workflow_id, model, status, answer)
-		 values ($1, $2, $3, $4, 'openai/gpt-6-sol', 'done', 'Sí, a todo el país.') returning id`,
-		[a.id, ana, question.conversation_id, `cuby-direct-${a.id}`],
-	))!.id;
-	await db!.exec('update messages set run_id = $2 where id = $1', [question.id, clientRun]);
-	await whatsapp.onRun(clientRun, 'done');
-	expect(sent.at(-1)).toMatchObject({
-		to: '+524447776666',
-		thread: { title: 'Cuby Compras', expectsReplyHours: 168 },
-		text: '*Cuby Compras:* Sí, a todo el país.',
-	});
-	const directThread = (await db!.row<{ thread_id: string }>(
-		'select thread_id from whatsapp_direct_chats where agent_id = $1',
-		[a.id],
-	))!.thread_id;
-	expect(directThread).toMatch(/^thr-/);
-	await fromClient('/ayuda', directThread);
-	expect(sent.at(-1)).toMatchObject({
-		threadId: directThread,
-		text: expect.stringContaining('Hablas con Cuby Compras'),
-	});
+	// On the number's allow list but nobody's contact: reaches nothing (only «/agentes» gets an answer).
+	const counted = (await db!.row<{ n: number }>('select count(*)::int as n from messages where agent_id = $1', [a.id]))!
+		.n;
+	await from(vecino, 'Hola, ¿me ayudas?');
+	expect((await db!.row<{ n: number }>('select count(*)::int as n from messages where agent_id = $1', [a.id]))!.n).toBe(
+		counted,
+	);
 
 	// Without agents of hers, the group closes with a line.
 	await db!.exec('update agents set deleted_at = now() where id = $1', [a.id]);

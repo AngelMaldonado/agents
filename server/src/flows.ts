@@ -473,7 +473,7 @@ export async function plan(
 				if (!who)
 					return {
 						ok: false,
-						error: `«${String(raw.persona)}» no es un contacto encendido para este agente (Canales → Quién le escribe por WhatsApp).`,
+						error: `«${String(raw.persona)}» no es uno de tus contactos (Canales → Contactos) ni tu dueño.`,
 					};
 				if (who.contact.kind === 'external')
 					return {

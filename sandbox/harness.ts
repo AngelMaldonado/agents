@@ -29,8 +29,7 @@ export const TOOLS = [
 	{
 		id: 'whatsapp_notify',
 		name: 'Avisar por WhatsApp',
-		description:
-			'Mandar un aviso por el WhatsApp del agente a contactos que el dueño habilitó en Canales, cuando el contrato lo dice (## Avisos por WhatsApp).',
+		description: 'Mandar un aviso por el WhatsApp del agente a sus contactos (Canales → Contactos) y a su dueño.',
 	},
 	{
 		id: 'delegations',

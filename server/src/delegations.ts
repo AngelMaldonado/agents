@@ -228,10 +228,10 @@ async function launch(
 	if (!target)
 		return {
 			ok: false,
-			error: `«${String(input.contacto ?? '')}» no es un contacto encendido para este agente (Canales → Quién le escribe por WhatsApp).`,
+			error: `«${String(input.contacto ?? '')}» no es uno de tus contactos (Canales → Contactos).`,
 		};
 	const c = target.contact;
-	if (c.kind !== 'external' && c.kind !== 'direct')
+	if (c.kind !== 'external')
 		return {
 			ok: false,
 			error: `Un encargo es con un contacto externo; ${c.name} habla contigo en su grupo «Agentes …». Escríbele con whatsapp_notify.`,

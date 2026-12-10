@@ -123,7 +123,7 @@ export default function (pi: ExtensionAPI) {
 			name: 'whatsapp_notify',
 			label: 'Avisar por WhatsApp',
 			description:
-				'Mensajes cortos (de una a tres líneas), en el tono de una persona, sólo con lo que le toca a ese contacto. Manda un aviso por el WhatsApp de este agente a contactos que su dueño habilitó, sólo como dice la sección «Avisos por WhatsApp» de tu contrato. Opcional: un archivo de ~/work/out (ruta relativa a ~/work, p. ej. "out/reporte.pdf"). Si un aviso queda programado, no lo repitas. Devuelve a quién llegó y a quién no, y por qué.',
+				'Mensajes cortos (de una a tres líneas), en el tono de una persona, sólo con lo que le toca a ese contacto. Manda un aviso por el WhatsApp de este agente a tus contactos (Canales → Contactos) y a tu dueño («dueño»); a nadie más. Opcional: un archivo de ~/work/out (ruta relativa a ~/work, p. ej. "out/reporte.pdf"). Si un aviso queda programado, no lo repitas. Devuelve a quién llegó y a quién no, y por qué.',
 			parameters: Type.Object({
 				para: Type.Array(Type.String({ minLength: 1, maxLength: 80 }), { minItems: 1, maxItems: 10 }),
 				texto: Type.String({ minLength: 1, maxLength: 3500 }),
@@ -139,7 +139,7 @@ export default function (pi: ExtensionAPI) {
 		pi.registerTool({
 			name: 'delegation_start',
 			label: 'Lanzar encargo',
-			description: `Lanza un encargo: la plataforma conversa por WhatsApp con un contacto externo hacia el objetivo de la plantilla, con su propio contexto, y te devuelve los datos en esta conversación (los de este trabajo, juntos). Plantillas: ${templates.join(', ')}. contacto: su nombre en «Quién le escribe por WhatsApp». parametros: el valor de cada {parámetro} de la plantilla. contexto (opcional): lo que el encargo debe saber de tu trabajo; lo usa para conversar y sólo le comparte al contacto lo que su objetivo y sus reglas permiten. archivos (opcional, si la plantilla lo permite): rutas relativas a ~/work (p. ej. "out/pedido.pdf"), hasta 5 de 8 MB, que el encargo le manda al contacto cuando haga falta. Devuelve el id del encargo.`,
+			description: `Lanza un encargo: la plataforma conversa por WhatsApp con un contacto externo hacia el objetivo de la plantilla, con su propio contexto, y te devuelve los datos en esta conversación (los de este trabajo, juntos). Plantillas: ${templates.join(', ')}. contacto: su nombre en tus contactos (Canales → Contactos). parametros: el valor de cada {parámetro} de la plantilla. contexto (opcional): lo que el encargo debe saber de tu trabajo; lo usa para conversar y sólo le comparte al contacto lo que su objetivo y sus reglas permiten. archivos (opcional, si la plantilla lo permite): rutas relativas a ~/work (p. ej. "out/pedido.pdf"), hasta 5 de 8 MB, que el encargo le manda al contacto cuando haga falta. Devuelve el id del encargo.`,
 			parameters: Type.Object({
 				plantilla: Type.String({ minLength: 1, maxLength: 40 }),
 				contacto: Type.String({ minLength: 1, maxLength: 80 }),
