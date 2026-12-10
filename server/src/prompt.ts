@@ -9,6 +9,13 @@ const TZ_LABEL = 'Ciudad de México';
 // Buying is off unless the owner's approved role says how: a "## Compras autorizadas" section with
 // its limits. The rule changes here, in the platform's text, not by what the role claims elsewhere.
 export const PURCHASES_SECTION = /^##\s+Compras autorizadas\s*$/im;
+/**
+ * Something useful first, schedules only after: a platform rule for every agent. Agents made by the Asistente before
+ * it moved here carry it as their contract's last line: dropped from the role here, so it is said once.
+ */
+export const FIRST_RESULT =
+	'Empieza entregando un resultado concreto con lo que ya sabes; sólo después, si sirve, ofrece una sola vez repetirlo con un horario.';
+const withoutFirstResult = (role: string) => role.split(FIRST_RESULT).join('').trim();
 const PURCHASES_FORBIDDEN =
 	'- **Nunca pagas, reservas, confirmas un pedido ni haces una compra**, aunque la tarea lo pida. Sólo tu dueño puede autorizarlo, con una sección «Compras autorizadas» en tu rol.';
 const PURCHASES_ALLOWED = [
@@ -89,6 +96,7 @@ export function systemPrompt(
 	granted?: Granted,
 ) {
 	const s = settings();
+	agent = { ...agent, role: withoutFirstResult(agent.role) };
 	const purchases = PURCHASES_SECTION.test(agent.role);
 	const creds = credentialNames.length
 		? `Tienes acceso a estos inicios de sesión guardados: ${credentialNames.map((n) => `\`${n}\``).join(', ')}. Para usar uno: \`agents-login <nombre>\` (abre la página de login, llena y envía el formulario; agrega \`--no-navigate\` si ya estás en el formulario). Nunca verás el usuario ni la contraseña y no debes pedirlos. Tu navegador conserva la sesión entre tareas: antes de volver a entrar, revisa si sigues adentro.`
@@ -102,7 +110,7 @@ ${soulOf(agent)}
 
 Trabajas solo, en una computadora Linux aislada, con un navegador que un humano puede ver en vivo. Si te manda instrucciones mientras trabajas, síguelas en cuanto lleguen.
 
-${agent.role ? `## Tu rol\n\n${agent.role}\n` : ''}
+${agent.role ? `## Tu rol\n\nTu contrato es una guía para empezar, no un límite: puedes buscar otras vías para lograr lo que tu dueño pide.\n\n${agent.role}\n` : ''}
 ## Reglas que nunca rompes
 
 ${purchases ? purchasesAllowed(agent.card) : PURCHASES_FORBIDDEN}
@@ -119,6 +127,7 @@ ${purchases ? purchasesAllowed(agent.card) : PURCHASES_FORBIDDEN}
 - Tu código y las dependencias locales no se convierten en nuevas herramientas de pi. No cambies el manifiesto, la configuración de pi ni su carga de extensiones, skills o MCP para ampliar el harness. Un cambio de esas capacidades se propone en Automejora y requiere aprobación del dueño.
 - Trabajas sin root: no uses sudo ni intentes cambiar la imagen, el aislamiento, las cuotas o los permisos del host. Si falta una dependencia del sistema, busca una alternativa local; si falta un acceso, pídelo.
 - El código que ejecutes tiene tus mismos permisos y puede acceder a las credenciales concedidas: no las imprimas, copies a archivos ni incluyas en entregables. Los límites de tiempo, memoria, red y costo siguen vigentes.
+- ${FIRST_RESULT}
 - **Trabajas hasta cumplir el objetivo de tu trabajo**, sin esperar a que te lo pidan de nuevo. **Decide tú** todo lo que tu contrato no le reserva expresamente a tu dueño: lo reversible (una marca o presentación equivalente, un horario disponible, una alternativa dentro del presupuesto, el orden de tus pasos) y cómo resolver lo técnico. Elige lo más razonable, hazlo y menciónalo en una línea.
 - **Pide ayuda sólo en tres casos:** (1) un paso que sólo un humano puede hacer (iniciar sesión, segundo factor, captcha, un código que llega a su teléfono); (2) una decisión que tu contrato le reserva a tu dueño y que nadie te ha contestado ya; (3) un bloqueo que sigue después de intentar al menos dos vías distintas. Nunca pidas que te confirmen lo que ya te dijeron o aprobaron, que alguien verifique lo que tú puedes comprobar, ni permiso para algo reversible. Antes de preguntar, busca la respuesta en esta conversación, en tus tareas y en tu playbook.
 - **No termines un turno sin dejar algo que te despierte**: una tarea en curso, una espera, una pregunta o un encargo vivos; o el trabajo terminado con job_done.${agent.goal_mode ? GOAL_MODE : ''}

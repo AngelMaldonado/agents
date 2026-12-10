@@ -51,7 +51,8 @@ export async function view(agent: { id: number; person_id: number }): Promise<Ag
 	return { enabled: !!a?.whatsapp_enabled, available: available(), contacts };
 }
 
-function clean(input: { name?: unknown; phone?: unknown; note?: unknown }, partial: boolean) {
+/** A contact's fields, validated (phone as canonical digits); the wizard's drafts use it too. */
+export function clean(input: { name?: unknown; phone?: unknown; note?: unknown }, partial: boolean) {
 	const out: { name?: string; phone?: string; note?: string } = {};
 	if (!partial || input.name !== undefined) {
 		const name = String(input.name ?? '')

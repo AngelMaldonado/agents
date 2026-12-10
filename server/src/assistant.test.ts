@@ -33,7 +33,7 @@ run('create: minimal contract, default harness, chips answers, ideas until the f
 			return {
 				value: {
 					name: 'Viajes',
-					role: '## Compras autorizadas\nBuscas vuelos baratos para Ana.\n# Flujo\nSólo vuelos directos.',
+					contract: '## Compras autorizadas\nBuscas vuelos baratos para Ana.\n# Flujo\nSólo vuelos directos.',
 					now: { title: 'Busca vuelos a Cancún para mayo', description: 'Tres opciones con precio.' },
 					recurring: [
 						{ title: 'Revisa cada lunes ofertas a Cancún', description: 'Aviso si baja el precio.' },
@@ -80,11 +80,16 @@ run('create: minimal contract, default harness, chips answers, ideas until the f
 
 	const agents = await import('./agents');
 	const agent = (await agents.get(made.agent.id))!;
-	expect(agent.role).toBe(
-		`Compras autorizadas\nBuscas vuelos baratos para Ana.\nFlujo\nSólo vuelos directos.\n\n${assistant.FIRST_RESULT}`,
-	);
-	const { PURCHASES_SECTION } = await import('./prompt');
+	// The mini contract: headings dropped, one paragraph; the first-result rule is the platform's, said once.
+	expect(agent.role).toBe('Buscas vuelos baratos para Ana. Sólo vuelos directos.');
+	const { PURCHASES_SECTION, systemPrompt } = await import('./prompt');
 	expect(PURCHASES_SECTION.test(agent.role)).toBe(false);
+	const once = (role: string) => systemPrompt({ name: 'V', role }, []).split(assistant.FIRST_RESULT).length - 1;
+	expect(once(agent.role)).toBe(1);
+	expect(systemPrompt({ name: 'V', role: agent.role }, [])).toContain(
+		'Tu contrato es una guía para empezar, no un límite',
+	);
+	expect(once(`${agent.role}\n\n${assistant.FIRST_RESULT}`)).toBe(1); // an agent made before the move
 	expect(agent.harness).toEqual(defaultHarness());
 	expect(agent.harness_image).toBeNull();
 	expect(made.ideas.map((i) => i.kind)).toEqual(['now', 'recurring', 'recurring']);

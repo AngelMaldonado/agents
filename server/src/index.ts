@@ -12,6 +12,7 @@ import * as accesses from './accesses';
 import { search } from './search';
 import * as designs from './designs';
 import * as assistant from './assistant';
+import * as assistantDrafts from './assistant-drafts';
 import * as agentChanges from './agent-changes';
 import * as apps from './apps';
 import * as agentContacts from './agent-contacts';
@@ -460,6 +461,61 @@ app.post('/api/assistant/agents', async (c) => {
 		return fail(c, err);
 	}
 });
+// The wizard (M11 + M12): the same prompt, questions and agent as above, kept as a draft in «Borradores» until
+// created (shared/assistant.ts, assistant-drafts.ts). Owner only: someone else's draft is a 404.
+const draftRoute =
+	(fn: (me: number, id: string, body: Record<string, unknown>) => Promise<unknown>, slow = false) =>
+	async (c: Context<Env>) => {
+		if (slow) noIdleTimeout(c);
+		c.header('Cache-Control', 'private, no-store');
+		try {
+			const body = c.req.method === 'GET' || c.req.method === 'DELETE' ? {} : await c.req.json().catch(() => ({}));
+			return c.json(await fn(c.get('me').id, c.req.param('id') ?? '', body ?? {}));
+		} catch (err) {
+			return fail(c, err, err instanceof assistantDrafts.NotFound ? 404 : 400);
+		}
+	};
+app.post(
+	'/api/assistant/drafts',
+	draftRoute((me, _id, b) => assistantDrafts.create(me, b)),
+);
+app.get(
+	'/api/assistant/drafts/:id',
+	draftRoute((me, id) => assistantDrafts.get(me, id)),
+);
+app.patch(
+	'/api/assistant/drafts/:id',
+	draftRoute((me, id, b) => assistantDrafts.patch(me, id, b)),
+);
+app.delete(
+	'/api/assistant/drafts/:id',
+	draftRoute(async (me, id) => {
+		await assistantDrafts.remove(me, id);
+		return { ok: true };
+	}),
+);
+app.post(
+	'/api/assistant/drafts/:id/questions',
+	draftRoute((me, id) => assistantDrafts.questions(me, id), true),
+);
+// «Afinar», when leaving «Detalles»; `/contract` is its older name, kept as an alias.
+// Body {regenerate?: true} («Regenerar») replaces an edited contract; `/contract` always regenerates.
+app.post(
+	'/api/assistant/drafts/:id/refine',
+	draftRoute((me, id, b) => assistantDrafts.refine(me, id, { regenerate: b.regenerate }), true),
+);
+app.post(
+	'/api/assistant/drafts/:id/contract',
+	draftRoute((me, id) => assistantDrafts.refine(me, id, { regenerate: true }), true),
+);
+app.post(
+	'/api/assistant/drafts/:id/secrets',
+	draftRoute((me, id, b) => assistantDrafts.saveSecret(me, id, b)),
+);
+app.post(
+	'/api/assistant/drafts/:id/create',
+	draftRoute((me, id) => assistantDrafts.createAgent(me, id), true),
+);
 // Its empty chat's idea cards (until the first message); tapping one sends its title as a normal message.
 app.get('/api/agents/:id/ideas', async (c) => {
 	const a = await usableAgent(c);
@@ -483,14 +539,13 @@ const automejoraGuard = async (c: Context<Env>, next: () => Promise<void>) => {
 };
 app.use('/api/designs/:id', automejoraGuard);
 app.use('/api/designs/:id/*', automejoraGuard);
+// All new agents are made with the Asistente's wizard (assistant-drafts.ts): the designer no longer opens a draft
+// nor approves one into a new agent. Its data stays; an approved design still initializes (below).
+const NEW_AGENTS_GONE = 'Los agentes nuevos se crean con el asistente.';
 app.post('/api/designs', async (c) => {
-	try {
-		const body = await c.req.json();
-		if (body?.agentId !== undefined || body?.revision !== undefined) return c.json({ error: AUTOMEJORA_GONE }, 410);
-		return c.json({ design: await designs.create(c.get('me').id, { model: body?.model }) });
-	} catch (err) {
-		return fail(c, err);
-	}
+	const body = await c.req.json().catch(() => null);
+	if (body?.agentId !== undefined || body?.revision !== undefined) return c.json({ error: AUTOMEJORA_GONE }, 410);
+	return c.json({ error: NEW_AGENTS_GONE }, 410);
 });
 app.get('/api/designs/:id', async (c) => {
 	try {
@@ -570,6 +625,13 @@ app.post('/api/designs/:id/validate', async (c) => {
 	}
 });
 app.post('/api/designs/:id/approve', async (c) => {
+	// A new agent's design not approved yet would create an agent: refused. An approved one only returns (retries).
+	if (
+		await row("select 1 from agent_designs where id = $1 and agent_id is null and status <> 'approved'", [
+			c.req.param('id'),
+		])
+	)
+		return c.json({ error: NEW_AGENTS_GONE }, 410);
 	try {
 		let design = await designs.approve(c.get('me').id, c.req.param('id'), (await c.req.json()).version);
 		if (!design.agent_id && !design.init_run_id && !design.last_error)
@@ -1570,7 +1632,7 @@ app.get('/api/sidebar', async (c) => {
 	return c.json({
 		pins: await pins.list(me.id),
 		conversations: await pins.recentConversations(me.id),
-		drafts: await designs.drafts(me.id),
+		drafts: await assistantDrafts.sidebar(me.id), // the wizard's only (SidebarDraft)
 	});
 });
 

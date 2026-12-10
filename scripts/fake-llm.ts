@@ -9,6 +9,9 @@
 //   [texto]       answers without tools or files    [lento]       ~20 s of work (to get messages mid-run)
 //   [proxy]       curls httpbin.org with $TEST_KEY (the egress proxy of API keys, #24)
 //   [self]        schedules itself with agents-self (BW-30 M5): a Friday 17:00 schedule, undoable
+//   Structured calls (the assistant's json_schema, BW-30 M11/M12) get canned JSON: always 3 questions; «afinar»
+//   (assistant_refine) names it «Agente de prueba», suggests gmail + googlesheets, and «[secreto]» in the prompt
+//   makes it also ask for FAKE_WEATHER_KEY.
 //   [adjunto]     reads the attachments in ~/work/in/
 //   [diag]        what the agent really has: tools pi offers (mcp__… too), key variables, CLI PATH, mcp.json
 //   "anota el número N"  writes N to ~/work/nota.txt
@@ -213,6 +216,90 @@ function sse(events: unknown[]) {
 	return events.map((e: any) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
 }
 
+// ---------- structured calls (json_schema, not streamed) ----------
+
+function structured(body: any) {
+	const asked = (Array.isArray(body.input) ? body.input : []).map((m: any) => String(m?.content ?? '')).join('\n');
+	const chips = (...labels: string[]) => labels.map((label, i) => ({ id: `o${i + 1}`, label }));
+	let value: unknown;
+	switch (body.text.format.name) {
+		case 'assistant_questions':
+			value = {
+				questions: [
+					{
+						id: 'q1',
+						title: '¿Cada cuánto?',
+						selectionMode: 'single',
+						options: chips('Diario', 'Semanal', 'Mensual'),
+						other: true,
+					},
+					{
+						id: 'q2',
+						title: '¿Dónde te aviso?',
+						selectionMode: 'multi',
+						options: chips('WhatsApp', 'Correo', 'Aquí en el chat'),
+						other: false,
+					},
+					{
+						id: 'q3',
+						title: '¿Qué tono?',
+						selectionMode: 'single',
+						options: chips('Breve', 'Detallado'),
+						other: false,
+					},
+				],
+			};
+			break;
+		case 'assistant_refine':
+			value = {
+				problemStatement:
+					'Necesito un agente de prueba que haga lo que pedí en el asistente de dev y me entregue un resultado claro.',
+				name: 'Agente de prueba',
+				contract:
+					'Haces lo que tu dueño pidió en el asistente de dev y le entregas un resultado breve y claro.\n\nAvísale por el canal que eligió; no inventes datos que no tengas.',
+				now: { title: 'Dame un primer resultado', description: 'Lo hago ahora con lo que ya sé.' },
+				recurring: [
+					{ title: 'Resumen cada lunes', description: 'Un resumen corto al empezar la semana.' },
+					{ title: 'Revisión cada viernes', description: 'Lo pendiente antes del fin de semana.' },
+				],
+				suggestions: [
+					{ slug: 'gmail', reason: 'Para leer los correos donde llega lo que revisa.' },
+					{ slug: 'googlesheets', reason: 'Para dejar el resultado en una hoja compartida.' },
+				],
+				secrets: /\[secreto\]/.test(asked)
+					? [
+							{
+								name: 'FAKE_WEATHER_KEY',
+								description: 'Tu API key del servicio del clima (falsa, de dev).',
+								domains: ['api.openweathermap.org'],
+							},
+						]
+					: [],
+			};
+			break;
+		default:
+			return Response.json({ error: `fake LLM: no canned answer for ${body.text.format.name}` }, { status: 400 });
+	}
+	const text = JSON.stringify(value);
+	return Response.json({
+		id: `resp_fake_${Date.now()}_${++seq}`,
+		object: 'response',
+		status: 'completed',
+		model: body.model,
+		output: [
+			{
+				type: 'message',
+				id: `msg_fake_${seq}`,
+				role: 'assistant',
+				status: 'completed',
+				content: [{ type: 'output_text', text, annotations: [] }],
+			},
+		],
+		output_text: text,
+		usage: { input_tokens: 600, output_tokens: 200, total_tokens: 800 },
+	});
+}
+
 // `just dev` runs it next to the real CLIProxyAPI (which keeps 8317), on FAKE_LLM_PORT.
 const PORT = Number(process.env.FAKE_LLM_PORT ?? 8317);
 let seq = 0;
@@ -232,6 +319,7 @@ Bun.serve({
 		if (path.startsWith('/hook-receiver')) return receiver(req, path);
 		if (!req.url.endsWith('/v1/responses')) return new Response('not here', { status: 404 });
 		const body = await req.json();
+		if (body.text?.format?.type === 'json_schema') return structured(body);
 		const input: any[] = Array.isArray(body.input) ? body.input : [];
 		const tools = (Array.isArray(body.tools) ? body.tools : []).map((t: any) =>
 			String(t?.name ?? t?.function?.name ?? '?'),

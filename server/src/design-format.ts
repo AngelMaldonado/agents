@@ -97,6 +97,40 @@ export const INIT_STEPS = [
 	{ id: 'browser', label: 'Abrir y comprobar Chrome' },
 	{ id: 'ready', label: 'Cerrar la comprobación y dejarlo listo' },
 ] as const;
+/** API keys of the owner's a model may ask for (names only; the owner types the value in a secure card). */
+export const SECRETS_SCHEMA = {
+	type: 'array',
+	maxItems: 4,
+	items: {
+		type: 'object',
+		additionalProperties: false,
+		required: ['name', 'description', 'domains'],
+		properties: {
+			name: { type: 'string' },
+			description: { type: 'string' },
+			domains: { type: 'array', maxItems: 5, items: { type: 'string' } },
+		},
+	},
+};
+/** Names only (env-var style), up to 4; a broken one is dropped. */
+export function cleanSecrets(raw: unknown): DesignReply['secrets'] {
+	return (Array.isArray(raw) ? raw : []).slice(0, 4).flatMap((x: any) =>
+		typeof x?.name === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(x.name.trim().toUpperCase())
+			? [
+					{
+						name: x.name.trim().toUpperCase(),
+						description: String(x.description ?? '')
+							.trim()
+							.slice(0, 300),
+						domains: (Array.isArray(x.domains) ? x.domains : [])
+							.map((d: unknown) => String(d).trim().toLowerCase())
+							.filter((d: string) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d))
+							.slice(0, 5),
+					},
+				]
+			: [],
+	);
+}
 export const REPLY_FORMAT = {
 	type: 'json_schema',
 	name: 'agent_contract',
@@ -122,20 +156,7 @@ export const REPLY_FORMAT = {
 			pensamiento: { type: 'string' },
 			questions: questionsSchema(DESIGN_QUESTIONS),
 			hallazgos: { type: 'array', maxItems: 6, items: { type: 'string' } },
-			secrets: {
-				type: 'array',
-				maxItems: 4,
-				items: {
-					type: 'object',
-					additionalProperties: false,
-					required: ['name', 'description', 'domains'],
-					properties: {
-						name: { type: 'string' },
-						description: { type: 'string' },
-						domains: { type: 'array', maxItems: 5, items: { type: 'string' } },
-					},
-				},
-			},
+			secrets: SECRETS_SCHEMA,
 			accesses: {
 				type: 'array',
 				maxItems: 12,
@@ -252,23 +273,7 @@ export function parseDesignReply(response: any, proposed = false): DesignReply {
 		hallazgos: (Array.isArray(r.hallazgos) ? r.hallazgos : [])
 			.filter((x: unknown): x is string => typeof x === 'string')
 			.slice(0, 6),
-		// Names only (env-var style); the owner types the value in a secure card.
-		secrets: (Array.isArray(r.secrets) ? r.secrets : []).slice(0, 4).flatMap((x: any) =>
-			typeof x?.name === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(x.name.trim().toUpperCase())
-				? [
-						{
-							name: x.name.trim().toUpperCase(),
-							description: String(x.description ?? '')
-								.trim()
-								.slice(0, 300),
-							domains: (Array.isArray(x.domains) ? x.domains : [])
-								.map((d: unknown) => String(d).trim().toLowerCase())
-								.filter((d: string) => /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d))
-								.slice(0, 5),
-						},
-					]
-				: [],
-		),
+		secrets: cleanSecrets(r.secrets),
 		accesses: (Array.isArray(r.accesses) ? r.accesses : []).slice(0, 12).flatMap((a: any) =>
 			['site', 'mcp', 'key'].includes(a?.kind) && typeof a?.name === 'string' && a.name.trim()
 				? [

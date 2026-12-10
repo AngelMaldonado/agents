@@ -160,9 +160,15 @@ export const HARNESS_CHECKS = [
 	'Sin red, secretos, aprendizajes reales ni llamadas GPT',
 ];
 
-type PersonAccess = { kind: AccessSuggestion['kind']; id: number; name: string; detail: string; agents: number[] };
+export type PersonAccess = {
+	kind: AccessSuggestion['kind'];
+	id: number;
+	name: string;
+	detail: string;
+	agents: number[];
+};
 /** The person's site logins, MCP servers and API keys: what the designer may suggest (names, never values). */
-async function personAccesses(personId: number): Promise<PersonAccess[]> {
+export async function personAccesses(personId: number): Promise<PersonAccess[]> {
 	const [sites, mcp, keys] = await Promise.all([vaultList(personId), listMcp(personId), listKeys(personId)]);
 	return [
 		...sites.map((c) => ({ kind: 'site' as const, id: c.id, name: c.name, detail: c.origin, agents: c.agents })),
@@ -1049,7 +1055,7 @@ export async function remove(personId: number, id: string) {
 }
 
 /** The owner grants one of the suggested accesses to the agent (the one being set up, or improved). */
-async function grantAccess(personId: number, access: PersonAccess, target: number) {
+export async function grantAccess(personId: number, access: PersonAccess, target: number) {
 	if (access.agents.includes(target)) return;
 	const agents = [...access.agents, target];
 	if (access.kind === 'site') await grantSite(personId, access.id, agents);

@@ -126,9 +126,12 @@ function checkModel(model: string) {
 	if (!settings().models.some((m) => m.id === model)) throw new Error('Ese modelo no está en el catálogo.');
 }
 
+/** A new agent's avatar seed (its pixel Character). */
+export const newSeed = () => randomBytes(6).toString('hex');
+
 export async function create(
 	personId: number,
-	input: { name: string; role?: string; model: string; harness?: Harness; image?: string },
+	input: { name: string; role?: string; model: string; harness?: Harness; image?: string; seed?: string },
 	on?: Exec,
 ) {
 	const name = String(input.name ?? '')
@@ -144,7 +147,7 @@ export async function create(
 				name,
 				String(input.role ?? ''),
 				input.model,
-				randomBytes(6).toString('hex'),
+				input.seed || newSeed(),
 				JSON.stringify(validateHarness(input.harness ?? defaultHarness())),
 				input.image ?? null,
 			],

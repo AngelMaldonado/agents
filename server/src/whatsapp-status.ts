@@ -129,6 +129,17 @@ export async function status(me: Person): Promise<WhatsAppStatus> {
 	return { ...forViewer(s, me.admin), inUse: await inUse(me) };
 }
 
+/** WhatsApp works here (the header's green check, `ok`): a new wizard draft starts with its channel on only then. */
+export async function healthy() {
+	if (!whatsapp.available()) return false;
+	try {
+		const s = snap && statusClock.now() - snap.checkedAt < STALE_MS ? snap : await check();
+		return s.overall === 'ok';
+	} catch {
+		return false;
+	}
+}
+
 let timer: ReturnType<typeof setInterval> | null = null;
 export function startWhatsAppStatus() {
 	timer ??= setInterval(
