@@ -1,0 +1,610 @@
+/* Frontend B's sections of the agent hub: Programado's tiles, Artefactos' chips, Apps' gallery. */
+
+/* Programado: one tile per schedule, like a phone's alarms. */
+.schedule-tiles {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+	gap: 0.75rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.schedule-tile {
+	position: relative;
+	display: flex;
+	min-width: 0;
+	flex-direction: column;
+	gap: 0.5rem;
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius) + 2px);
+	background: var(--card);
+	padding: 0.875rem 1rem 0.75rem;
+	transition: opacity 150ms;
+}
+.schedule-tile-gear {
+	position: absolute;
+	top: 0.5rem;
+	right: 0.5rem;
+	color: var(--muted-foreground);
+}
+.schedule-tile.is-paused .schedule-tile-body {
+	opacity: 0.55;
+}
+.schedule-tile-body {
+	display: grid;
+	padding-right: 2rem;
+	min-width: 0;
+	gap: 0.4rem;
+	border-radius: var(--radius);
+	text-align: left;
+	outline: none;
+}
+.schedule-tile-body {
+	cursor: pointer;
+}
+.schedule-tile-time {
+	font-size: 2.25rem;
+	font-weight: 600;
+	line-height: 1.05;
+	letter-spacing: -0.02em;
+	font-variant-numeric: tabular-nums;
+}
+.schedule-tile-time.is-phrase {
+	font-size: 1.25rem;
+	line-height: 1.25;
+}
+.schedule-days {
+	display: flex;
+	gap: 0.25rem;
+}
+/* A weekday: outlined when off, filled (and bold) when on; a button when the tile's rule lets it change. */
+.schedule-day {
+	display: inline-flex;
+	width: 1.75rem;
+	height: 1.75rem;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	font-size: 0.75rem;
+	font-weight: 500;
+	color: var(--muted-foreground);
+	outline: none;
+}
+.schedule-day.is-on {
+	border-color: var(--primary);
+	background: var(--primary);
+	color: var(--primary-foreground);
+	font-weight: 700;
+}
+button.schedule-day:not(:disabled):hover {
+	border-color: var(--primary);
+}
+button.schedule-day:focus-visible {
+	box-shadow: 0 0 0 2px var(--ring);
+}
+button.schedule-day:disabled {
+	cursor: progress;
+	opacity: 0.7;
+}
+.schedule-days {
+	cursor: default;
+}
+.schedule-days.is-refused {
+	animation: schedule-shake 360ms ease-in-out;
+}
+@keyframes schedule-shake {
+	20%,
+	60% {
+		transform: translateX(-4px);
+	}
+	40%,
+	80% {
+		transform: translateX(4px);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.schedule-days.is-refused {
+		animation: none;
+	}
+}
+.schedule-tile-label {
+	display: -webkit-box;
+	overflow: hidden;
+	-webkit-box-orient: vertical;
+	-webkit-line-clamp: 2;
+	font-size: 0.8125rem;
+	color: var(--foreground);
+	overflow-wrap: anywhere;
+}
+.schedule-tile-foot {
+	display: flex;
+	margin-top: auto;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+	border-top: 1px solid var(--border);
+	padding-top: 0.5rem;
+}
+
+/* Artefactos: title, search bar, category tiles (one hue per file type) and the list or grid. */
+[data-hue='pdf'] {
+	--hue: #e5484d;
+}
+[data-hue='docx'] {
+	--hue: #8e4ec6;
+}
+[data-hue='xlsx'] {
+	--hue: #30a46c;
+}
+[data-hue='pptx'] {
+	--hue: #f5a524;
+}
+[data-hue='image'] {
+	--hue: #e54666;
+}
+[data-hue='html'] {
+	--hue: #0090ff;
+}
+[data-hue='md'] {
+	--hue: #6e56cf;
+}
+[data-hue='csv'] {
+	--hue: #12a594;
+}
+[data-hue='other'] {
+	--hue: #8b8d98;
+}
+.artifacts-page {
+	display: grid;
+	min-width: 0;
+	gap: 1.25rem;
+}
+.artifacts-title {
+	margin: 0;
+}
+.artifacts-bar {
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: 0.5rem;
+}
+.artifacts-search {
+	display: flex;
+	min-width: 0;
+	flex: 1;
+	flex-direction: row;
+	align-items: center;
+	gap: 0.5rem;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	padding-inline: 0.875rem 0.25rem;
+	background: var(--card);
+}
+.artifacts-search:focus-within {
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 40%, transparent);
+}
+.artifacts-search input {
+	border: 0;
+	background: transparent !important;
+	box-shadow: none !important;
+	padding-inline: 0;
+}
+.artifacts-toggle {
+	display: flex;
+	gap: 0.125rem;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	padding: 0.125rem;
+}
+.artifact-tiles {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, 8rem);
+	gap: 0.75rem;
+}
+.artifact-tile {
+	display: grid;
+	min-width: 0;
+	gap: 0.375rem;
+	border-radius: calc(var(--radius) + 4px);
+	text-align: left;
+	outline: none;
+}
+.artifact-tile:disabled {
+	cursor: default;
+}
+/* Among others with files, an empty type steps back (its count still says 0). */
+.artifact-tiles.has-files .artifact-tile:disabled {
+	opacity: 0.45;
+}
+.artifact-tile-card {
+	position: relative;
+	display: block;
+	aspect-ratio: 16 / 9;
+	overflow: hidden;
+	border: 1px solid color-mix(in srgb, var(--hue) 22%, transparent);
+	border-radius: calc(var(--radius) + 4px);
+	/* The tint, and a faint dot grid fading in on the right. */
+	background:
+		radial-gradient(color-mix(in srgb, var(--hue) 35%, transparent) 1px, transparent 1.5px) right / 0.5rem 0.5rem,
+		color-mix(in srgb, var(--hue) 12%, var(--card));
+	transition:
+		transform 150ms,
+		box-shadow 150ms;
+}
+.artifact-tile-card::before {
+	position: absolute;
+	inset: 0;
+	content: '';
+	background: linear-gradient(to right, color-mix(in srgb, var(--hue) 12%, var(--card)) 45%, transparent);
+}
+.artifact-tile:not(:disabled):hover .artifact-tile-card {
+	transform: translateY(-1px);
+}
+.artifact-tile:focus-visible .artifact-tile-card {
+	box-shadow: 0 0 0 2px var(--ring);
+}
+.artifact-tile[aria-pressed='true'] .artifact-tile-card {
+	border-color: var(--hue);
+	box-shadow: 0 0 0 2px var(--hue);
+}
+.artifact-tile-icon {
+	position: absolute;
+	top: 0.625rem;
+	left: 0.625rem;
+	width: 1.25rem;
+	height: 1.25rem;
+	color: var(--hue);
+}
+.artifact-tile-check {
+	position: absolute;
+	top: 0.5rem;
+	right: 0.5rem;
+	display: inline-flex;
+	width: 1.25rem;
+	height: 1.25rem;
+	align-items: center;
+	justify-content: center;
+	/* A checkbox: an empty box on every tile that filters, checked on the selected one. */
+	border: 1.5px solid color-mix(in srgb, var(--hue) 55%, transparent);
+	border-radius: calc(var(--radius) - 4px);
+	background: color-mix(in srgb, var(--card) 70%, transparent);
+	color: #fff;
+}
+.artifact-tile:disabled .artifact-tile-check {
+	visibility: hidden;
+}
+.artifact-tile-check.is-on {
+	border-color: var(--hue);
+	background: var(--hue);
+}
+/* The selected tile: a soft overlay of its hue over the card. */
+.artifact-tile[aria-pressed='true'] .artifact-tile-card::after {
+	position: absolute;
+	inset: 0;
+	content: '';
+	background: color-mix(in srgb, var(--hue) 22%, transparent);
+	pointer-events: none;
+}
+/* «Quitar filtros»: shown only while something filters, in the destructive tokens (icon and text too). */
+.artifact-tile.is-clear {
+	--hue: var(--destructive);
+}
+.artifact-tile.is-clear .artifact-tile-card {
+	border-style: dashed;
+	border-color: color-mix(in srgb, var(--destructive) 60%, transparent);
+	background: color-mix(in srgb, var(--destructive) 10%, var(--card));
+}
+.artifact-tile.is-clear .artifact-tile-card::before {
+	display: none;
+}
+.artifact-tile.is-clear:hover .artifact-tile-card {
+	border-color: var(--destructive);
+	background: color-mix(in srgb, var(--destructive) 16%, var(--card));
+}
+.artifact-tile.is-clear .artifact-tile-name {
+	color: var(--destructive);
+	font-weight: 600;
+}
+.artifact-tile-check svg {
+	width: 0.75rem;
+	height: 0.75rem;
+}
+.artifact-tile-count {
+	position: absolute;
+	bottom: 0.5rem;
+	left: 0.625rem;
+	font-size: var(--text-sm, 0.875rem);
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+	color: var(--foreground);
+}
+.artifact-tile-name {
+	font-size: var(--text-xs, 0.75rem);
+	color: var(--muted-foreground);
+}
+.artifact-tile[aria-pressed='true'] .artifact-tile-name {
+	font-weight: 600;
+	color: var(--foreground);
+}
+.artifact-type-icon {
+	display: inline-flex;
+	width: 2rem;
+	height: 2rem;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	border-radius: var(--radius);
+	background: color-mix(in srgb, var(--hue) 14%, var(--card));
+	color: var(--hue);
+}
+.artifact-type-icon svg {
+	width: 1rem;
+	height: 1rem;
+}
+.artifact-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr));
+	gap: 0.75rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.artifact-card {
+	position: relative;
+	min-width: 0;
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius) + 2px);
+	background: var(--card);
+}
+.artifact-card-link {
+	display: grid;
+	min-width: 0;
+	gap: 0.25rem;
+	padding: 0.5rem 0.5rem 0.625rem;
+	text-decoration: none;
+	color: inherit;
+}
+.artifact-card-thumb {
+	display: flex;
+	aspect-ratio: 4 / 3;
+	margin-bottom: 0.25rem;
+	overflow: hidden;
+	align-items: center;
+	justify-content: center;
+	border-radius: var(--radius);
+	background: color-mix(in srgb, var(--hue) 12%, var(--card));
+	color: var(--hue);
+}
+.artifact-card-thumb svg {
+	width: 2rem;
+	height: 2rem;
+}
+.artifact-card-thumb img {
+	width: 100%;
+	height: 100%;
+	object-fit: cover;
+}
+.artifact-card-actions {
+	position: absolute;
+	top: 0.75rem;
+	right: 0.75rem;
+	border-radius: var(--radius);
+	background: color-mix(in srgb, var(--card) 85%, transparent);
+}
+.artifacts-empty {
+	display: grid;
+	justify-items: center;
+	gap: 0.375rem;
+	padding: 3rem 1rem;
+	text-align: center;
+}
+.artifacts-empty-icon {
+	width: 3rem;
+	height: 3rem;
+	margin-bottom: 0.5rem;
+	color: var(--muted-foreground);
+	stroke-width: 1.25;
+}
+
+/* Apps: one tile per app, its logo, its name and whether this agent has it. */
+.app-gallery {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+	gap: 0.75rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.app-tile {
+	display: flex;
+	min-width: 0;
+	flex-direction: column;
+	gap: 0.5rem;
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius) + 2px);
+	background: var(--card);
+	padding: 0.75rem;
+}
+.app-tile.is-off {
+	background: transparent;
+}
+.app-logo {
+	display: inline-flex;
+	width: 2.5rem;
+	height: 2.5rem;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	overflow: hidden;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	/* Always light: brand logos in dark colors (GitHub, Vercel…) stay legible in dark mode. */
+	background: #fff;
+}
+.app-logo img {
+	width: 1.75rem;
+	height: 1.75rem;
+	object-fit: contain;
+}
+
+/* Filter chips (Apps): rounded, with their count. */
+.artifact-chips {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+}
+.artifact-chip {
+	border-radius: 999px;
+}
+.artifact-chip-count {
+	font-variant-numeric: tabular-nums;
+	opacity: 0.7;
+}
+
+/* The schedule's message: a small markdown editor that grows with its text. */
+.markdown-mini {
+	overflow: hidden;
+	border: 1px solid var(--input);
+	border-radius: var(--radius);
+	background: color-mix(in srgb, var(--input) 20%, transparent);
+}
+.markdown-mini:focus-within {
+	border-color: var(--ring);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 30%, transparent);
+}
+.markdown-mini-foot {
+	display: flex;
+	justify-content: space-between;
+	border-top: 1px solid var(--border);
+	padding: 0.25rem 0.75rem;
+	font-size: var(--text-2xs, 0.6875rem);
+	font-weight: 400;
+	color: var(--muted-foreground);
+}
+.markdown-mini-meta {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5rem;
+}
+/* The Vim toggle: outlined when off; filled, bold and with a check when on. */
+.markdown-mini-vim {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius) - 4px);
+	padding: 0 0.375rem;
+	font: inherit;
+	color: var(--muted-foreground);
+}
+.markdown-mini-vim:hover {
+	color: var(--foreground);
+}
+.markdown-mini-vim:focus-visible {
+	outline: none;
+	box-shadow: 0 0 0 2px var(--ring);
+}
+.markdown-mini-vim[aria-pressed='true'] {
+	border-color: var(--primary);
+	background: color-mix(in srgb, var(--primary) 15%, transparent);
+	font-weight: 600;
+	color: var(--foreground);
+}
+
+/* The schedule form's message: stacked, its label centered above a full-width editor (the rest stay in rows). */
+.schedule-form .field.is-stacked {
+	grid-template-columns: minmax(0, 1fr);
+}
+.schedule-form .field.is-stacked > span:first-child {
+	text-align: center;
+}
+
+/* The mini editor's «/» menu: under the cursor, inside the editor's box. */
+.markdown-mini {
+	position: relative;
+}
+.slash-menu {
+	position: absolute;
+	z-index: 10;
+	display: grid;
+	width: min(22rem, calc(100% - 1rem));
+	max-height: 14rem;
+	margin: 0;
+	overflow-y: auto;
+	padding: 0.25rem;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--popover);
+	color: var(--popover-foreground);
+	box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
+	list-style: none;
+}
+.slash-item {
+	display: grid;
+	gap: 0.125rem;
+	border-radius: calc(var(--radius) - 2px);
+	padding: 0.375rem 0.5rem;
+	cursor: pointer;
+	font-size: var(--text-xs, 0.75rem);
+}
+.slash-item[aria-selected='true'] {
+	background: var(--accent);
+	color: var(--accent-foreground);
+}
+.slash-item-label {
+	font-family: var(--font-mono);
+	font-weight: 600;
+}
+.slash-item-description {
+	overflow: hidden;
+	color: var(--muted-foreground);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+/* Trabajos: the agent's trabajos as a sortable table; a row opens its trabajo. */
+.jobs-page {
+	display: grid;
+	min-width: 0;
+	gap: 1rem;
+}
+.jobs-table {
+	min-width: 0;
+	overflow-x: auto;
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius) + 2px);
+}
+.jobs-sort {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.25rem;
+	border-radius: calc(var(--radius) - 4px);
+	font: inherit;
+	white-space: nowrap;
+	outline: none;
+}
+.jobs-sort:focus-visible {
+	box-shadow: 0 0 0 2px var(--ring);
+}
+.jobs-sort svg {
+	width: 0.875rem;
+	height: 0.875rem;
+}
+.jobs-sort.is-on {
+	color: var(--foreground);
+	font-weight: 600;
+}
+.jobs-row {
+	cursor: pointer;
+}
+
+/* The end of an infinite list: «Cargando más…» (and its sentinel), an error with «Reintentar», or «Son todos». */
+.list-more {
+	display: flex;
+	min-height: 2.5rem;
+	align-items: center;
+	justify-content: center;
+	gap: 0.75rem;
+	text-align: center;
+}

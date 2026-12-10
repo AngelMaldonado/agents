@@ -1,18 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { AgentHandover } from '@/components/agent-handover';
 import { ExportAgent } from '@/components/agent-bundle';
-import { CalendarDays, Globe, KeyRound, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { ArrowLeft, BookMarked, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { SaveButton, useSaving } from '@/components/actions';
 import { BehaviorSection, ExperimentalSection } from '@/components/agent-behavior';
 import { api, isLive, type Agent, type PublicSettings } from './api';
-import { Channels } from './Channels';
-import { AgentSchedules } from './AgentSchedules';
-// The canvas library is heavy: loaded when the tab opens.
-import { AgentAccesses } from './AgentTools';
+import { AgentLessons } from '@/components/agent-lessons';
 import { ShareAgent } from './ShareAgent';
 import { AgentBrain } from '@/components/agent-brain';
 import { AgentFace } from '@/components/agent-face';
-import { keepOpenForVim } from '@/lib/vim-escape';
 import { Button } from '@/components/ui/button';
 import {
 	Dialog,
@@ -25,9 +21,13 @@ import {
 import { Input } from '@/components/ui/input';
 import { OptionSelect } from '@/components/option-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { SHARE_REQUEST, takeShareRequest } from '@/lib/sidebar-events';
+import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar';
 
+export type AgentSettingsTab = 'general' | 'aprendizajes' | 'avanzado';
+export const AGENT_SETTINGS_TABS: AgentSettingsTab[] = ['general', 'aprendizajes', 'avanzado'];
+
+/** Ajustes (#/agent/:id/ajustes[/<section>]): its own screen, sliding in over the agent, with its
+ * sections in a sidebar. «Volver» goes back to where it was opened from. */
 export function AgentSettings({
 	agent,
 	settings,
@@ -36,8 +36,9 @@ export function AgentSettings({
 	onProfileReset,
 	onChanged,
 	onDeleted,
-	iconOnly = false,
-	request,
+	tab: wanted,
+	backHref,
+	shareAt,
 }: {
 	agent: Agent;
 	settings: PublicSettings;
@@ -46,42 +47,26 @@ export function AgentSettings({
 	onProfileReset: (pending: boolean) => void;
 	onChanged: () => void;
 	onDeleted: () => void;
-	/** The chat view's bar: an icon instead of a labelled button. */
-	iconOnly?: boolean;
-	/** Opens it from elsewhere (the header's «Compartir»): a new value opens it at that section. */
-	request?: { section: 'share'; at: number } | null;
+	tab?: AgentSettingsTab;
+	/** Where «Volver» goes: the view Ajustes was opened from. */
+	backHref: string;
+	/** «Compartir» (the header's or the sidebar's): a new value shows General at its Compartir section. */
+	shareAt?: number | null;
 }) {
-	const [open, setOpen] = useState(false);
-	// «Compartir» from the sidebar's menu: taken here, once this button is on screen (on arriving at the
-	// hub, or right away if it already is), so it is never mistaken for a stale request.
-	const [fromSidebar, setFromSidebar] = useState<{ section: 'share'; at: number } | null>(null);
+	// Whoever it is shared with (an admin) only sees Avanzado.
+	const tabs = mine ? AGENT_SETTINGS_TABS : (['avanzado'] as AgentSettingsTab[]);
+	const tab = wanted && tabs.includes(wanted) ? wanted : tabs[0];
+	const [visited, setVisited] = useState(new Set([tab]));
+	useEffect(() => setVisited((v) => (v.has(tab) ? v : new Set([...v, tab]))), [tab]);
+	// The configuration above Compartir loads later and pushes it down: keep it in view until it
+	// stops moving (or two seconds pass).
 	useEffect(() => {
-		if (iconOnly || !mine) return;
-		const take = () => {
-			const at = takeShareRequest(agent.id);
-			if (at) setFromSidebar({ section: 'share', at });
-		};
-		take();
-		window.addEventListener(SHARE_REQUEST, take);
-		return () => window.removeEventListener(SHARE_REQUEST, take);
-	}, [agent.id, iconOnly, mine]);
-	const wanted = !fromSidebar || (request && request.at > fromSidebar.at) ? request : fromSidebar;
-	// Only a request made while this is on screen opens it: one left over from before (the hub's
-	// «Compartir», then a visit to a chat and back) must not reopen the dialog when this remounts.
-	const seen = useRef(request?.at ?? null);
-	useEffect(() => {
-		const request = wanted;
-		if (!request || request.at === seen.current) return;
-		seen.current = request.at;
-		setOpen(true);
-		setTab('general');
-		// The dialog mounts its content after opening, and the configuration above the section loads
-		// later and pushes it down: keep it in view until it stops moving (or two seconds pass).
+		if (!shareAt) return;
 		let tries = 0,
 			still = 0,
 			last = NaN;
 		const timer = setInterval(() => {
-			const section = document.querySelector<HTMLElement>('.agent-settings-dialog [aria-label="Compartir"]');
+			const section = document.querySelector<HTMLElement>('.agent-settings-page [aria-label="Compartir"]');
 			if (section) {
 				section.scrollIntoView({ block: 'start' });
 				const top = Math.round(section.getBoundingClientRect().top);
@@ -91,140 +76,82 @@ export function AgentSettings({
 			if (still >= 4 || ++tries > 40) clearInterval(timer);
 		}, 50);
 		return () => clearInterval(timer);
-	}, [wanted]);
-	const [tab, setTab] = useState('general');
-	const [visited, setVisited] = useState(new Set(['general']));
-	const changeTab = (value: string) => {
-		setTab(value);
-		setVisited((tabs) => new Set([...tabs, value]));
+	}, [shareAt]);
+	const LABEL: Record<AgentSettingsTab, { label: string; icon: typeof Settings2 }> = {
+		general: { label: 'General', icon: Settings2 },
+		aprendizajes: { label: 'Aprendizajes', icon: BookMarked },
+		avanzado: { label: 'Avanzado', icon: SlidersHorizontal },
 	};
 	return (
-		<Dialog
-			open={open}
-			onOpenChange={(value) => {
-				setOpen(value);
-				if (!value) {
-					setTab('general');
-					setVisited(new Set(['general']));
-				}
-			}}
-		>
-			<DialogTrigger asChild>
-				<Button
-					variant={iconOnly ? 'ghost' : 'outline'}
-					size={iconOnly ? 'icon-sm' : 'sm'}
-					aria-label="Configuración del agente"
-					title="Configuración del agente"
-				>
-					<Settings2 />
-					{!iconOnly && <span className="agent-action-label">Configuración</span>}
-				</Button>
-			</DialogTrigger>
-			<DialogContent
-				onEscapeKeyDown={keepOpenForVim}
-				className="agent-settings-dialog app-settings flex h-[min(46rem,calc(100svh-2rem))] w-[calc(100vw-2rem)] max-w-5xl flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl"
-			>
-				<DialogHeader className="shrink-0 flex-row items-center gap-3 border-b px-5 py-4 pr-12 text-left">
-					{/* The agent's face, as tall as the title and its name. */}
-					<AgentFace agent={agent} size={44} still />
-					<div className="grid min-w-0 gap-1">
-						<DialogTitle>Configuración</DialogTitle>
-						<DialogDescription className="break-words">
-							{agent.name}
-							{!mine && ' · Sólo lectura'}
-						</DialogDescription>
-					</div>
-				</DialogHeader>
-				<Tabs
-					orientation="vertical"
-					value={tab}
-					onValueChange={changeTab}
-					className="agent-settings-tabs min-h-0 flex-1 gap-0"
-				>
-					<div className="agent-settings-nav">
-						<TabsList aria-label="Secciones de configuración" className="w-full items-stretch bg-transparent p-0">
-							<TabsTrigger value="general" aria-label="General">
-								<Settings2 />
-								<span>General</span>
-							</TabsTrigger>
-							{mine && (
-								<TabsTrigger value="accesses" aria-label="Accesos">
-									<KeyRound />
-									<span>Accesos</span>
-								</TabsTrigger>
-							)}
-							{mine && (
-								<TabsTrigger value="channels" aria-label="Canales">
-									<Globe />
-									<span>Canales</span>
-								</TabsTrigger>
-							)}
-							{mine && (
-								<TabsTrigger value="schedules" aria-label="Horarios">
-									<CalendarDays />
-									<span>Horarios</span>
-								</TabsTrigger>
-							)}
-							<TabsTrigger value="advanced" aria-label="Avanzado">
-								<SlidersHorizontal />
-								<span>Avanzado</span>
-							</TabsTrigger>
-						</TabsList>
-					</div>
-					<SettingsPanel value="general" active={tab}>
-						{mine && (
-							<section className="panel">
-								<h2>Agente</h2>
-								<EditAgent key={agent.config_revision} agent={agent} settings={settings} onSaved={onChanged} />
-							</section>
-						)}
-						{mine && <BehaviorSection agent={agent} onChanged={onChanged} />}
-						{mine && <ShareAgent agent={agent} onChanged={onChanged} />}
-					</SettingsPanel>
-					{mine && visited.has('accesses') && (
-						<SettingsPanel value="accesses" active={tab}>
-							<AgentAccesses
-								agent={agent}
-								onBrowser={() => {
-									setOpen(false);
-									onChanged();
-								}}
-							/>
-						</SettingsPanel>
-					)}
-					{mine && visited.has('channels') && (
-						<SettingsPanel value="channels" active={tab}>
-							<Channels agentId={agent.id} />
-						</SettingsPanel>
-					)}
-					{mine && visited.has('schedules') && (
-						<SettingsPanel value="schedules" active={tab}>
-							<AgentSchedules agentId={agent.id} />
-						</SettingsPanel>
-					)}
-					{visited.has('advanced') && (
-						<SettingsPanel value="advanced" active={tab}>
-							<AgentBrain agent={agent} settings={settings} mine={mine} onChanged={onChanged} />
-							{mine && <ExperimentalSection agent={agent} onChanged={onChanged} />}
-							{mine && <BrowserProfile agent={agent} pending={profileReset} onPending={onProfileReset} />}
-							{mine && <ExportAgent agent={agent} />}
-							{mine && <AgentHandover agent={agent} onTransferred={onDeleted} />}
-							{mine && <RetireAgent agent={agent} onDeleted={onDeleted} />}
-						</SettingsPanel>
-					)}
-				</Tabs>
-			</DialogContent>
-		</Dialog>
+		<div className="agent-settings-page app-settings">
+			<nav aria-label="Ajustes del agente" className="agent-settings-side">
+				<SidebarMenu className="mb-2 border-b pb-2">
+					<SidebarMenuItem>
+						<SidebarMenuButton asChild className="h-10">
+							<a href={backHref} title="Volver">
+								<ArrowLeft aria-hidden="true" className="text-muted-foreground" />
+								<AgentFace agent={agent} size={24} still />
+								<span className="font-medium">
+									<span className="sr-only">Volver a </span>
+									{agent.name}
+								</span>
+							</a>
+						</SidebarMenuButton>
+					</SidebarMenuItem>
+				</SidebarMenu>
+				<SidebarMenu className="gap-1">
+					{tabs.map((t) => {
+						const { label, icon: Icon } = LABEL[t];
+						return (
+							<SidebarMenuItem key={t}>
+								<SidebarMenuButton asChild isActive={t === tab} className="h-9">
+									<a href={`#/agent/${agent.id}/ajustes/${t}`} aria-current={t === tab ? 'page' : undefined}>
+										<Icon aria-hidden="true" strokeWidth={t === tab ? 2.25 : 1.75} />
+										<span>{label}</span>
+									</a>
+								</SidebarMenuButton>
+							</SidebarMenuItem>
+						);
+					})}
+				</SidebarMenu>
+				{!mine && <p className="mt-auto px-2 text-xs text-muted-foreground">Sólo lectura</p>}
+			</nav>
+			{mine && (
+				<SettingsPanel value="general" active={tab}>
+					<section className="panel">
+						<h2>Agente</h2>
+						<EditAgent key={agent.config_revision} agent={agent} settings={settings} onSaved={onChanged} />
+					</section>
+					<BehaviorSection agent={agent} onChanged={onChanged} />
+					<ShareAgent agent={agent} onChanged={onChanged} />
+				</SettingsPanel>
+			)}
+			{mine && visited.has('aprendizajes') && (
+				<SettingsPanel value="aprendizajes" active={tab}>
+					<AgentLessons agentId={agent.id} mine={mine} />
+				</SettingsPanel>
+			)}
+			{visited.has('avanzado') && (
+				<SettingsPanel value="avanzado" active={tab}>
+					<AgentBrain agent={agent} settings={settings} mine={mine} onChanged={onChanged} />
+					{mine && <ExperimentalSection agent={agent} onChanged={onChanged} />}
+					{mine && <BrowserProfile agent={agent} pending={profileReset} onPending={onProfileReset} />}
+					{mine && <ExportAgent agent={agent} />}
+					{mine && <AgentHandover agent={agent} onTransferred={onDeleted} />}
+					{mine && <RetireAgent agent={agent} onDeleted={onDeleted} />}
+				</SettingsPanel>
+			)}
+		</div>
 	);
 }
 
 function SettingsPanel({ value, active, children }: { value: string; active: string; children: ReactNode }) {
 	return (
-		<TabsContent value={value} forceMount hidden={active !== value} className="agent-settings-panel">
+		<div hidden={active !== value} className="agent-settings-panel">
 			<ScrollArea type="auto" className="agent-settings-scroll h-full min-w-0">
 				<div className="agent-settings-content">{children}</div>
 			</ScrollArea>
-		</TabsContent>
+		</div>
 	);
 }
 

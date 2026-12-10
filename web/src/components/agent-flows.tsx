@@ -200,8 +200,8 @@ export function AgentFlows({
 			) : (
 				<p className="muted">
 					Este agente todavía no tiene listas de tareas: las escribe cuando un trabajo tiene varios pasos. Para trabajos
-					que se repiten, pídele en Automejora una receta (por ejemplo, «el carrito de la semana: cotizar en el súper y
-					con la carnicería, armarlo y preguntarme si lo compro»).
+					que se repiten, pídele en el chat una receta (por ejemplo, «el carrito de la semana: cotizar en el súper y con
+					la carnicería, armarlo y preguntarme si lo compro»).
 				</p>
 			)}
 		</section>

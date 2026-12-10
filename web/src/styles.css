@@ -289,10 +289,74 @@
 	.agent-view:not(.is-improving) {
 		max-width: 120rem;
 	}
-	/* The hub (#/agent/:id) scrolls as a page; the chat and Automejora split the height they get. */
+	/* The hub (#/agent/:id) scrolls as a page; the chat splits the height it gets. */
 	.agent-view[data-view='hub'],
 	.agent-view[data-view='job'] {
 		@apply h-auto overflow-visible;
+	}
+	/* The main container (App.tsx): the gallery (or the designer) at the bottom; an agent slides in over
+	   it as a panel, and its Ajustes slides in over the agent (use-slide-phase.ts). */
+	.slide-stage {
+		@apply relative h-full min-h-0 overflow-hidden;
+	}
+	.slide-base {
+		@apply h-full min-h-0 overflow-y-auto;
+		container-type: inline-size;
+	}
+	.slide-panel {
+		@apply absolute inset-0 z-10 bg-background;
+	}
+	.slide-panel[data-phase='in'] {
+		animation: slide-panel-in 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+	}
+	.slide-panel[data-phase='out'] {
+		@apply shadow-2xl;
+		animation: slide-panel-out 220ms cubic-bezier(0.4, 0, 1, 1) both;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.slide-panel[data-phase] {
+			animation: none;
+		}
+	}
+
+	/* The agent's sidebar (agent-sidebar.tsx) beside its page; the page scrolls, the sidebar stays. */
+	.agent-frame {
+		@apply relative flex h-full min-h-0 flex-col md:flex-row;
+	}
+	.agent-frame-main {
+		@apply flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto;
+		container-type: inline-size;
+		/* Its layers (the stage's, the people's) stay under Ajustes when it slides in. */
+		isolation: isolate;
+	}
+	.agent-frame > .slide-panel {
+		@apply z-30;
+	}
+	.agent-sidebar {
+		@apply relative flex w-24 shrink-0 flex-col gap-1 overflow-x-hidden overflow-y-auto border-r bg-sidebar p-2 text-sidebar-foreground transition-[width] duration-200 ease-linear motion-reduce:transition-none;
+	}
+	.agent-sidebar[data-expanded='true'] {
+		@apply w-56;
+	}
+	.agent-topbar {
+		@apply flex shrink-0 items-center gap-2 border-b px-2 py-1;
+	}
+	/* Its sections other than the chat: a page that scrolls, centered. */
+	.agent-view[data-view='section'] {
+		@apply mx-auto h-auto max-w-5xl overflow-visible;
+	}
+	/* Ajustes: its sections in a sidebar, the one on screen scrolls beside it. */
+	.agent-settings-page {
+		@apply flex h-full min-h-0 flex-col md:flex-row;
+	}
+	.agent-settings-side {
+		@apply flex shrink-0 flex-col gap-1 border-b bg-sidebar p-2 text-sidebar-foreground md:w-56 md:border-r md:border-b-0;
+	}
+	.agent-settings-page .agent-settings-panel {
+		@apply flex-1;
+	}
+	.agent-settings-page .agent-settings-content {
+		@apply mx-auto max-w-4xl;
 	}
 	.agent-hub {
 		@apply mx-auto flex w-full flex-col gap-6;
@@ -530,13 +594,7 @@
 	.bundle-need-state {
 		@apply ml-auto shrink-0 text-2xs text-muted-foreground;
 	}
-	/* Development only: the bubble that plays the cards' states (components/dev-bubble). */
-	.dev-bubble {
-		@apply fixed right-5 bottom-5 z-50 flex size-11 items-center justify-center rounded-full border bg-card text-muted-foreground shadow-lg transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring;
-	}
-	.dev-bubble > svg {
-		@apply size-5;
-	}
+	/* Development only: the header's button that plays the cards' states (components/dev-bubble). */
 	.dev-bubble.is-on {
 		@apply border-warning text-warning;
 	}
@@ -787,7 +845,7 @@
 		@apply m-4;
 	}
 	.chats {
-		@apply grid min-h-0 min-w-0 flex-1 overflow-hidden bg-card md:grid-cols-[minmax(16rem,22rem)_minmax(0,1fr)];
+		@apply grid min-h-0 min-w-0 flex-1 overflow-hidden bg-card;
 	}
 	.chats-list {
 		@apply flex min-h-0 min-w-0 flex-col border-r max-md:border-r-0;
@@ -842,8 +900,87 @@
 	.encargo-avatar.is-sim {
 		@apply bg-warning-soft text-warning-on-soft;
 	}
+	/* The pane: an empty state under the open chat, which slides in over it (use-slide-phase). */
 	.chats-pane {
-		@apply flex min-h-0 min-w-0 flex-col;
+		@apply relative flex min-h-0 min-w-0 flex-col overflow-hidden;
+	}
+	.chats-pane-screen {
+		@apply flex flex-col;
+	}
+	/* The list as a narrow column: avatars (with their channel and a dot), names in tooltips. Toggling
+	   it, the column's width glides and the labels fade; everything stays mounted. */
+	.chats {
+		@apply md:grid-cols-[min(22rem,40%)_minmax(0,1fr)];
+		transition: grid-template-columns 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+	}
+	.chats[data-compact] {
+		@apply md:grid-cols-[4.5rem_minmax(0,1fr)];
+	}
+	.chats-list {
+		@apply overflow-hidden;
+	}
+	.chats-head-bar {
+		@apply flex min-w-0 items-center justify-end;
+	}
+	.chats-head-tools {
+		@apply mr-2 flex min-w-0 flex-1 items-center gap-2;
+	}
+	.chats-label {
+		transition:
+			opacity 160ms ease,
+			visibility 0s;
+	}
+	.chats[data-compact] .chats-label {
+		@apply invisible opacity-0;
+		transition:
+			opacity 120ms ease,
+			visibility 0s linear 120ms;
+	}
+	.chats[data-compact] .chats-head-tools {
+		@apply mr-0;
+	}
+	.chats-list-head,
+	.chats-row {
+		transition: padding 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+	}
+	/* Compact: the 2.5rem avatar and the 2rem toggle centered in the 4.5rem column. */
+	.chats[data-compact] .chats-list-head {
+		@apply px-5;
+	}
+	.chats[data-compact] .chats-row {
+		@apply px-4;
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.chats,
+		.chats-label,
+		.chats[data-compact] .chats-label,
+		.chats-list-head,
+		.chats-row {
+			transition: none;
+		}
+	}
+	.chats-dot {
+		@apply absolute -top-0.5 -right-0.5 size-2.5 rounded-full bg-primary ring-2 ring-card;
+	}
+	/* The trabajo the list is filtered by, removable. */
+	.chats-filter-chip {
+		@apply inline-flex max-w-full items-center gap-1.5 justify-self-start rounded-full border bg-muted px-2.5 py-0.5 text-xs font-medium;
+	}
+	.chats-filter-chip > svg {
+		@apply size-3.5 shrink-0 text-muted-foreground;
+	}
+	.chats-filter-chip > button {
+		@apply -mr-1 inline-flex size-5 items-center justify-center rounded-full text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring;
+	}
+	.chats-filter-chip > button > svg {
+		@apply size-3;
+	}
+	/* A message's trabajo, beside its time: clicked, the list filters by it. */
+	.chats-msg-job {
+		@apply mr-1.5 inline-flex items-center gap-0.5 rounded-sm px-1 font-medium tabular-nums underline-offset-2 outline-none hover:bg-muted hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring;
+	}
+	.chats-msg-job > svg {
+		@apply size-3;
 	}
 	/* The conversation with the agent, pinned on top; open, its chat and turn fill the right side. */
 	.chats-row-pinned {
@@ -868,7 +1005,7 @@
 	.encargo-avatar.is-agent {
 		@apply bg-primary text-primary-foreground;
 	}
-	.chats-pane > .chat-view {
+	.chats-pane-screen > .chat-view {
 		@apply min-h-0 flex-1;
 	}
 	.chats-pane-back {
@@ -1543,10 +1680,7 @@
 		@apply size-3.5;
 	}
 	.lessons-detail-actions {
-		@apply gap-2 sm:justify-between;
-	}
-	.lessons-detail-actions > :first-child {
-		@apply sm:mr-auto;
+		@apply gap-2;
 	}
 	.lessons-empty {
 		@apply flex flex-col items-center gap-2 rounded-card border border-dashed p-8 text-center text-muted-foreground;
@@ -1631,6 +1765,10 @@
 	.chat-view {
 		@apply relative flex min-h-0 min-w-0 flex-1;
 	}
+	/* The work's modal (the peek, clicked; sized in AgentView): its tabs, with its actions on the right. */
+	.work-dialog > .chat-work {
+		@apply min-h-0 flex-1;
+	}
 	/* The chat's work panel: the tabs across its width with the close button right after them; the
 	   browser with a little air; activity, terminal and answer edge to edge, square. */
 	.chat-work {
@@ -1688,15 +1826,17 @@
 		top: 10px;
 		right: 18px;
 	}
-	/* The hidden work panel's peek: a small browser, top right under the panel's reopen button. */
+	/* The work's peek (work-peek.tsx): a small live view in a layer of the agent's frame, over the chats
+	   list and the sliding screens, under Ajustes (z-30) and the modals; placed by its own style. */
 	.work-peek {
-		/* Under the reopen button, its right edge lined up with it. */
-		top: calc(19px + 1.75rem + 0.5rem);
-		right: 12px;
-		@apply absolute z-10 w-44 overflow-hidden rounded-card shadow-lg transition-shadow hover:ring-2 hover:ring-primary/50 has-[.work-peek-open:focus-visible]:ring-2 has-[.work-peek-open:focus-visible]:ring-ring;
+		@apply absolute z-20 block w-44 overflow-hidden rounded-card p-0 text-left shadow-lg outline-none transition-shadow hover:ring-2 hover:ring-primary/50 focus-visible:ring-2 focus-visible:ring-ring;
 	}
 	.work-peek-open {
-		@apply block w-full rounded-card text-left outline-none;
+		@apply block w-full;
+	}
+	/* Its insides (a live browser, the activity) never take the pointer: every click is the button's. */
+	.work-peek * {
+		pointer-events: none;
 	}
 	/* Dragged around the chat: no text selection, a grabbing hand while it moves. */
 	.work-peek {
@@ -1710,8 +1850,20 @@
 			left 260ms cubic-bezier(0.2, 0.8, 0.2, 1),
 			top 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
 	}
+	/* Where it can go (work-peek.tsx): soft outlines while it is hovered or dragged, the one it would
+	   land on (or sits on) a bit stronger. */
+	.work-peek-spots {
+		@apply pointer-events-none absolute inset-0 z-[19];
+	}
+	.work-peek-spot {
+		@apply absolute rounded-card border border-dashed border-muted-foreground/30 bg-muted/10 transition-colors;
+	}
+	.work-peek-spot[data-on] {
+		@apply border-primary/60 bg-primary/10;
+	}
 	@media (prefers-reduced-motion: reduce) {
-		.work-peek[data-snapping] {
+		.work-peek[data-snapping],
+		.work-peek-spot {
 			transition: none;
 		}
 	}
@@ -3286,5 +3438,34 @@ html[data-sidebar-resize='drag'] {
 	}
 	.stream-side .stream-stats {
 		justify-content: flex-start;
+	}
+}
+
+@keyframes slide-panel-in {
+	from {
+		transform: translateX(100%);
+	}
+	to {
+		transform: none;
+	}
+}
+@keyframes slide-panel-out {
+	from {
+		transform: none;
+	}
+	to {
+		transform: translateX(100%);
+	}
+}
+
+/* The header's WhatsApp state (components/whatsapp-status.tsx): the logo with a state mark, and its
+   short state beside it from md up. */
+@layer components {
+	.whatsapp-status {
+		@apply inline-flex items-center gap-1.5 rounded-md text-2xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring;
+	}
+	.whatsapp-status[data-health='degraded'],
+	.whatsapp-status[data-health='down'] {
+		@apply text-foreground;
 	}
 }

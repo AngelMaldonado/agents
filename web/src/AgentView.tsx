@@ -3,9 +3,9 @@
 //                          chats («Recientes») and its recent files;
 //   #/agent/:id/chat/:c    one chat as the protagonist, with the work (browser, activity, terminal,
 //                          answer) on the right when the chat has runs; its header lives in the app bar;
-//   #/agent/:id/improve    Automejora.
+//   #/agent/:id/trabajos   its trabajos, as a table (owner).
 // A file (#/agent/:id/artifact/…) opens in a drawer over whichever of the first two it came from.
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
 	ago,
 	api,
@@ -19,30 +19,30 @@ import {
 	type Task,
 	type TaskEvent,
 } from './api';
-import { AutomejoraLink } from '@/components/agent-header';
 import { Browser } from './Browser';
 import { onEvent, onTask, useConnected, useFrame, useTick, useWatch } from './live';
 import { directsTask } from './lib/work-access';
-import { AgentSettings } from './AgentSettings';
+import { AgentSettings, type AgentSettingsTab } from './AgentSettings';
+import { AgentApps } from './AgentTools';
+import { AgentVault } from '@/components/agent-vault';
+import { AgentSchedules } from './AgentSchedules';
+import { AgentJobsTable } from '@/components/agent-jobs-table';
+import { Channels } from './Channels';
+import { AgentFrame, AgentSidebar, type AgentSection } from '@/components/agent-sidebar';
+import { SHARE_REQUEST, takeShareRequest } from '@/lib/sidebar-events';
+import { useSlidePhase } from '@/lib/use-slide-phase';
 import {
-	BookMarked,
 	Bot,
-	Briefcase,
 	ChevronDown,
-	ChevronRight,
 	Compass,
 	Computer,
-	Files,
 	Globe,
 	Hand,
 	KeyRound,
 	ListChecks,
 	MessageSquareText,
-	MessagesSquare,
 	Monitor,
 	MonitorPlay,
-	PanelRightClose,
-	PanelRightOpen,
 	Pencil,
 	Plus,
 	Power,
@@ -50,9 +50,10 @@ import {
 	Square,
 	Terminal as TerminalIcon,
 	TriangleAlert,
+	X,
 	type LucideIcon,
 } from 'lucide-react';
-import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -68,8 +69,8 @@ import { WorkChat } from '@/components/work-chat';
 import { useWorkConversations } from '@/lib/use-work-conversations';
 import { ArtifactCards, ArtifactDrawer, ArtifactMarkdown, type ArtifactTarget } from '@/components/artifacts';
 import { IconButton } from '@/components/actions';
-import { HubStage, JobGallery, RecentFiles, StreamInfo, WorkFooter } from '@/components/agent-hub';
-import { AgentLessons } from '@/components/agent-lessons';
+import { HubStage, JobGallery, StreamInfo, WorkFooter } from '@/components/agent-hub';
+import { AgentArtifacts } from '@/components/agent-artifacts';
 import { JobHub, type JobTab } from '@/components/job-hub';
 import { AgentChats } from '@/components/agent-chats';
 import { Character } from '@/Character';
@@ -77,15 +78,32 @@ import { stateOf } from '@/Gallery';
 import { ConversationMenu } from '@/components/conversation-menu';
 import { HeaderSlot } from '@/components/header-slot';
 import { crewOf, usePeople } from '@/lib/use-people';
-import { useSlidePanel } from '@/lib/use-slide-panel';
 import { WorkPeek } from '@/components/work-peek';
-import { improveWith } from '@/lib/sidebar-events';
 import { McpRequests } from '@/components/mcp-requests';
 import { useComputerUpdate } from '@/components/computer-update';
 
 type Tab = 'browser' | 'desktop' | 'activity' | 'terminal' | 'answer';
 // 'browser' is the computer's focused view: its browser, terminal or desktop (Resource).
-type Mode = 'hub' | 'chat' | 'job' | 'browser' | 'improve' | 'whatsapp';
+// The sidebar's sections other than Chat (the hub and its chats) and Mensajes (its WhatsApp chats).
+export type PageSection = 'artefactos' | 'programado' | 'apps' | 'canales' | 'boveda' | 'trabajos' | 'ajustes';
+type Mode = 'hub' | 'chat' | 'job' | 'browser' | 'whatsapp' | PageSection;
+const LAST_CHAT = (agentId: number) => `agents:last-chat:${agentId}`;
+function readLastChat(agentId: number) {
+	try {
+		const v = localStorage.getItem(LAST_CHAT(agentId));
+		return v && /^\/(chat\/\d+|mensajes\/s?[gde]:\d{8,15})$/.test(v) ? v : null;
+	} catch {
+		return null;
+	}
+}
+function writeLastChat(agentId: number, suffix: string) {
+	try {
+		localStorage.setItem(LAST_CHAT(agentId), suffix);
+	} catch {
+		/* Private window or blocked storage: Chat opens the Principal next time. */
+	}
+}
+const PAGE_SECTIONS: PageSection[] = ['artefactos', 'programado', 'apps', 'canales', 'boveda', 'trabajos', 'ajustes'];
 const JOB_TAB_LABEL: Record<JobTab, string> = {
 	flujo: 'Flujo',
 	saga: 'Saga',
@@ -108,9 +126,6 @@ const TABS: Record<Tab, { label: string; icon: LucideIcon }> = {
 // xterm.js and noVNC load only when the owner opens their terminal or the desktop (#27).
 const LiveTerminal = lazy(() => import('@/components/agent-computer').then((m) => ({ default: m.LiveTerminal })));
 const Desktop = lazy(() => import('@/components/agent-computer').then((m) => ({ default: m.Desktop })));
-const AgentImprovement = lazy(() =>
-	import('./AgentImprovement').then((module) => ({ default: module.AgentImprovement })),
-);
 
 export function AgentView({
 	agent,
@@ -118,8 +133,6 @@ export function AgentView({
 	settings,
 	onBack,
 	onChanged,
-	improving = false,
-	designId,
 	chatId,
 	computer,
 	jobId,
@@ -130,14 +143,14 @@ export function AgentView({
 	whatsappChat,
 	onRoute,
 	artifact = null,
+	section,
+	settingsTab,
 }: {
 	agent: Agent;
 	me: Person;
 	settings: PublicSettings;
 	onBack: () => void;
 	onChanged: () => void;
-	improving?: boolean;
-	designId?: string;
 	chatId?: number;
 	/** #/agent/:id/browser: its browser, maximized. */
 	/** #/agent/:id/browser|terminal|desktop: that resource of its computer, as big as the page allows. */
@@ -152,7 +165,10 @@ export function AgentView({
 	/** #/agent/:id/whatsapp[/<chat>]: its Conversaciones, all of its WhatsApp chats. */
 	whatsapp?: boolean;
 	whatsappChat?: string;
-	/** Goes to another view of this agent: '' (hub), '/chat/<id>', '/job/<id>', '/browser', '/improve[/<draft>]'. */
+	/** #/agent/:id/artefactos|programado|apps|canales|boveda|trabajos|ajustes[/<tab>]: that section of its sidebar. */
+	section?: PageSection;
+	settingsTab?: AgentSettingsTab;
+	/** Goes to another view of this agent: '' (Chat), '/chat/<id>', '/job/<id>', '/browser', '/<section>'. */
 	onRoute: (suffix: string) => void;
 }) {
 	useTick(1000);
@@ -165,8 +181,8 @@ export function AgentView({
 
 	// The view under an open file is the one it was opened from.
 	const routed = {
-		mode: (improving
-			? 'improve'
+		mode: (section && section !== 'ajustes'
+			? section
 			: computer
 				? 'browser'
 				: chatId
@@ -175,37 +191,34 @@ export function AgentView({
 						? 'job'
 						: whatsapp
 							? 'whatsapp'
-							: 'hub') as Mode,
+							: // Chat (agents#30): its owner's chats with the agent and with people; others see its hub.
+								mine
+								? 'whatsapp'
+								: 'hub') as Mode,
 		chatId,
+		whatsappChat,
 		jobId,
 		resource: computer ?? 'browser',
 	};
+	// Ajustes slides in over the view it was opened from, like a file's drawer.
+	const settingsOpen = section === 'ajustes';
 	const lastView = useRef(routed);
-	if (!artifact) lastView.current = routed;
-	const { mode, chatId: openChat, resource, jobId: openJob } = artifact ? lastView.current : routed;
-	const suffixOf = (v: { mode: Mode; chatId?: number; jobId?: number; resource?: Resource }) =>
+	if (!artifact && !settingsOpen) lastView.current = routed;
+	const { mode, chatId: openChat, resource, jobId: openJob } = artifact || settingsOpen ? lastView.current : routed;
+	/** #/agent/:id itself: Chat, which reopens its owner's last chat (or the Principal). */
+	const chatHome = mine && !artifact && !section && !computer && !chatId && !jobId && !whatsapp;
+	const suffixOf = (v: { mode: Mode; chatId?: number; jobId?: number; resource?: Resource; whatsappChat?: string }) =>
 		v.mode === 'chat'
 			? `/chat/${v.chatId}`
 			: v.mode === 'job'
 				? `/job/${v.jobId}`
-				: v.mode === 'improve'
-					? '/improve'
-					: v.mode === 'browser'
-						? `/${v.resource ?? 'browser'}`
-						: v.mode === 'whatsapp'
-							? '/whatsapp'
+				: v.mode === 'browser'
+					? `/${v.resource ?? 'browser'}`
+					: v.mode === 'whatsapp'
+						? `/mensajes${v.whatsappChat ? `/${v.whatsappChat}` : ''}`
+						: PAGE_SECTIONS.includes(v.mode as PageSection)
+							? `/${v.mode}`
 							: '';
-
-	const [improvementVisited, setImprovementVisited] = useState(improving);
-	const [lastDraftId, setLastDraftId] = useState(designId);
-	const improvingNow = useRef(improving);
-	improvingNow.current = improving;
-	useEffect(() => {
-		if (improving) {
-			setImprovementVisited(true);
-			setLastDraftId(designId);
-		}
-	}, [improving, designId]);
 
 	const [conversations, setConversations] = useState<Conversation[]>([]);
 	const [conversationsLoaded, setConversationsLoaded] = useState(false);
@@ -215,7 +228,7 @@ export function AgentView({
 		conversations,
 		setConversations,
 		conversationsLoaded,
-		mode !== 'improve',
+		true,
 		mode === 'chat',
 	);
 	const [listVersion, setListVersion] = useState(0);
@@ -275,7 +288,7 @@ export function AgentView({
 	const agentTask = conversationState.agentTask;
 	const chatReady = mode === 'chat' && conversationState.selected === openChat;
 	const baseTask = mode === 'chat' ? (chatReady ? conversationState.currentTask : null) : agentTask;
-	const taskId = mode === 'improve' ? null : (baseTask?.id ?? null);
+	const taskId = baseTask?.id ?? null;
 	const [snapshot, setSnapshot] = useState<{
 		id: number;
 		data: BrowserSnapshot | null;
@@ -344,7 +357,7 @@ export function AgentView({
 		};
 	}, [taskId, refresh, agent.id]);
 
-	useWatch(agent.id, mode !== 'improve');
+	useWatch(agent.id, true);
 	const shownTask = task?.id === taskId ? task : baseTask;
 	const live = isLive(baseTask) && baseTask!.status !== 'queued';
 	const shot = snapshot?.id === taskId ? snapshot : null;
@@ -643,24 +656,20 @@ export function AgentView({
 	);
 
 	// ---------- header pieces ----------
-	const [settingsRequest, setSettingsRequest] = useState<{ section: 'share'; at: number } | null>(null);
-	const settingsButton = (iconOnly: boolean) =>
-		(mine || me.admin) && (
-			<AgentSettings
-				agent={{ ...agent, task: agentTask }}
-				settings={settings}
-				mine={mine}
-				profileReset={profileReset}
-				onProfileReset={setProfileReset}
-				onChanged={onChanged}
-				onDeleted={() => {
-					onChanged();
-					onBack();
-				}}
-				iconOnly={iconOnly}
-				request={iconOnly ? null : settingsRequest}
-			/>
-		);
+	// «Compartir» (the stream's or the app sidebar's menu): Ajustes, at its Compartir section.
+	const [shareAt, setShareAt] = useState<number | null>(null);
+	useEffect(() => {
+		if (!mine) return;
+		const take = () => {
+			const at = takeShareRequest(agent.id);
+			if (!at) return;
+			setShareAt(at);
+			onRoute('/ajustes/general');
+		};
+		take();
+		window.addEventListener(SHARE_REQUEST, take);
+		return () => window.removeEventListener(SHARE_REQUEST, take);
+	}, [agent.id, mine]);
 	const errors = actionError && (
 		<p role="alert" className="error agent-view-error">
 			{actionError}
@@ -669,24 +678,13 @@ export function AgentView({
 
 	// ---------- the chat view's layout ----------
 	const chatView = useRef<HTMLDivElement>(null);
-	const [compact, setCompact] = useState(false);
-	const [panelOpen, setPanelOpen] = useState(true);
-	useLayoutEffect(() => {
-		const element = chatView.current;
-		if (!element) return;
-		const measure = () => element.clientWidth && setCompact(element.clientWidth < 900);
-		measure();
-		const observer = new ResizeObserver(measure);
-		observer.observe(element);
-		return () => observer.disconnect();
-	}, [mode]);
-	// The work panel shows once the chat has runs (or the agent works for it right now).
+	// The chat's work (agents#30): a peek that is always there once the chat has runs (or the agent works
+	// for it right now); clicked, a modal with the work's tabs.
 	const hasWork = !!chat && (chat.runs > 0 || records.length > 0 || !!baseTask);
-	const showPanel = hasWork && panelOpen;
-	const slide = useSlidePanel(showPanel, () => setPanelOpen(false));
-	// The peek closed with its X stays closed until the work panel opens again (then closing the
-	// panel brings it back), another run starts or another chat opens.
-	const [peekClosed, setPeekClosed] = useState(false);
+	const [workOpen, setWorkOpen] = useState(false);
+	useEffect(() => setWorkOpen(false), [openChat]);
+	// The chats list's trabajo filter (a message's trabajo, clicked); opening a trabajo's chat sets it.
+	const [trabajoFilter, setTrabajoFilter] = useState<number | null>(null);
 	const peekEvents = task?.id === taskId ? events : [];
 	const browserStep = (e: TaskEvent) =>
 		e.kind === 'tool' && (e.data.name === 'browser' || /agent-browser/.test(e.data.summary ?? ''));
@@ -712,10 +710,6 @@ export function AgentView({
 		if (pickedTab.current === taskId || driving) return;
 		setTab(browserActive ? 'browser' : ranCommands ? 'terminal' : 'activity');
 	}, [taskId, browserActive, ranCommands, driving]);
-	useEffect(() => {
-		if (showPanel) setPeekClosed(false);
-	}, [showPanel]);
-	useEffect(() => setPeekClosed(false), [openChat, baseTask?.id]);
 	// ---------- the hub's stage: what the current work does now, with no tabs ----------
 	const frameNow = useFrame(agent.id);
 	const stageView: Tab = driving
@@ -780,7 +774,6 @@ export function AgentView({
 				setCreating(false);
 			}
 		});
-	const [hubTab, setHubTab] = useState<'jobs' | 'files' | 'memory'>('jobs');
 	const principal = conversations.find((c) => c.is_default);
 	/** The conversation with the agent, pinned on top of Conversaciones. */
 	const pinnedOf = (c: Conversation) => ({
@@ -791,589 +784,517 @@ export function AgentView({
 		live: !!c.live,
 		origin: c.origin,
 	});
+	// ---------- Chat: its owner's last chat, remembered in this browser ----------
+	/** In Chat's header: its computer; its owner's (its trabajos are a sidebar section). */
+	const chatTools = mine && computerMenu;
+	const replaceRoute = (suffix: string) => {
+		history.replaceState(null, '', `#/agent/${agent.id}${suffix}`);
+		dispatchEvent(new HashChangeEvent('hashchange'));
+	};
+	const shownSuffix = artifact || settingsOpen ? '' : suffixOf(routed);
+	useEffect(() => {
+		if (mine && /^\/(chat\/\d+|mensajes\/s?[gde]:\d{8,15})$/.test(shownSuffix)) writeLastChat(agent.id, shownSuffix);
+	}, [shownSuffix]);
+	useEffect(() => {
+		if (!chatHome || !conversationsLoaded) return;
+		const last = readLastChat(agent.id);
+		const id = last?.match(/^\/chat\/(\d+)$/)?.[1];
+		const ok = last && (id ? conversations.some((c) => c.id === Number(id) && !c.archived_at) : true);
+		const to = ok ? last : principal ? `/chat/${principal.id}` : null;
+		if (to) replaceRoute(to);
+	}, [chatHome, conversationsLoaded]);
 	const page = chatReady ? conversationState.pages[openChat!] : undefined;
 	const latest = page?.records?.[page.records.length - 1];
 	useEffect(() => {
-		// On a narrow screen the panel replaces the chat: start with the chat.
-		if (compact) setPanelOpen(false);
-	}, [compact, openChat]);
+		if (mode === 'chat' && chat && !chat.is_default) setTrabajoFilter(chat.id);
+	}, [mode, chat?.id]);
+	const filterJob = trabajoFilter ? conversations.find((c) => c.id === trabajoFilter) : undefined;
+
+	// ---------- the sidebar: its sections ----------
+	const isSection = PAGE_SECTIONS.includes(mode as PageSection);
+	const activeSection: AgentSection = isSection ? (mode as PageSection) : 'chat';
+	const sections: AgentSection[] = mine
+		? ['chat', 'artefactos', 'programado', 'apps', 'canales', 'boveda', 'trabajos', 'ajustes']
+		: ['chat', 'artefactos', ...(me.admin ? (['ajustes'] as const) : [])];
+	const ownerOnly = <p className="muted">Sólo su dueño ve esta sección.</p>;
+	const settingsSlide = useSlidePhase(settingsOpen);
+	// While it slides out, Ajustes keeps the section it showed.
+	const lastSettingsTab = useRef(settingsTab);
+	if (settingsOpen) lastSettingsTab.current = settingsTab;
 
 	return (
-		<div
-			className={`page agent-view${mode === 'improve' ? ' is-improving' : ''}`}
-			// A trabajo's Conversaciones is laid out as the agent's: edge to edge.
-			data-view={mode === 'job' && jobTab === 'conversaciones' && mine ? 'whatsapp' : mode}
-		>
-			{computerUpdate.dialog}
-			{mode === 'hub' && (
-				<div className="agent-hub">
-					<HubStage
-						backdrop={stageBackdrop}
-						surface={stageView === 'browser' || stageView === 'terminal' ? 'dark' : 'card'}
-						href={stageHref}
-						label={stageJob && !stageJob.is_default ? `Abrir el trabajo #${stageJob.id}` : 'Abrir el trabajo'}
-						view={TABS[stageView].label}
-						live={live || driving}
+		<AgentFrame
+			sidebar={
+				<AgentSidebar
+					agent={agent}
+					active={settingsOpen ? 'ajustes' : activeSection}
+					sections={sections}
+					chatState={liveAgent ? (liveAgent.status === 'blocked' ? 'waiting' : 'working') : undefined}
+				/>
+			}
+			overlay={
+				settingsSlide.shown &&
+				(mine || me.admin) && (
+					<div
+						className="slide-panel"
+						data-phase={settingsSlide.phase}
+						onAnimationEnd={settingsSlide.onAnimationEnd}
+						inert={!settingsOpen || undefined}
 					>
-						{stageBody}
-					</HubStage>
-					{errors}
-					{detailError && (
-						<div role="alert" className="error">
-							{detailError}{' '}
-							<Button size="sm" variant="outline" onClick={() => setRefresh((v) => v + 1)}>
-								Reintentar turno
-							</Button>
-						</div>
-					)}
-					<StreamInfo
-						agent={{ ...agent, task: agentTask }}
-						settings={settings}
-						mine={mine}
-						task={shownTask ?? null}
-						job={stageJob}
-						live={live || driving}
-						onBack={onBack}
-						people={crewOf(agent, people)}
-						onShare={mine ? () => setSettingsRequest({ section: 'share', at: Date.now() }) : undefined}
-						actions={
-							<>
-								{computerMenu}
-								{mine && <AutomejoraLink agentId={agent.id} designId={lastDraftId} />}
-								{settingsButton(false)}
-								<Button
-									size="sm"
-									className="stream-new-job"
-									onClick={newJob}
-									disabled={!canUse || creating}
-									aria-label="Nuevo trabajo"
-									title={
-										canUse ? 'Abrir un trabajo nuevo' : 'Sólo su dueño y quienes lo tienen compartido le dan trabajo.'
-									}
-								>
-									<Plus aria-hidden="true" />
-									<span className="agent-action-label">Nuevo trabajo</span>
-								</Button>
-							</>
-						}
-						workActions={workActions(false)}
-					/>
-					<Tabs value={hubTab} onValueChange={(v) => setHubTab(v as 'jobs' | 'files' | 'memory')} className="hub-tabs">
-						<div className="hub-tabs-bar">
-							<TabsList aria-label="Del agente">
-								<TabsTrigger value="jobs">
-									<Briefcase aria-hidden="true" />
-									Trabajos
-								</TabsTrigger>
-								<TabsTrigger value="files">
-									<Files aria-hidden="true" />
-									Artefactos
-								</TabsTrigger>
-								{mine && (
-									<TabsTrigger value="memory">
-										<BookMarked aria-hidden="true" />
-										Aprendizajes
-									</TabsTrigger>
-								)}
-							</TabsList>
-							{(mine || principal) && (
-								<a
-									href={`#/agent/${agent.id}${principal ? `/chat/${principal.id}` : '/whatsapp'}`}
-									className="job-eval hub-main-link"
-								>
-									<MessagesSquare className="size-3.5 shrink-0" aria-hidden="true" />
-									Conversaciones
-									<ChevronRight className="job-eval-arrow" aria-hidden="true" />
-								</a>
-							)}
-						</div>
-						<TabsContent value="jobs">
-							<JobGallery
-								agentId={agent.id}
-								conversations={conversations}
-								loading={listLoading}
-								error={listError}
-								onRetry={() => setListVersion((v) => v + 1)}
-								mine={mine}
-								onChanged={() => setListVersion((v) => v + 1)}
-							/>
-						</TabsContent>
-						<TabsContent value="files">
-							<RecentFiles agentId={agent.id} version={filesVersion} limit={48} />
-						</TabsContent>
-						{mine && (
-							<TabsContent value="memory">
-								<AgentLessons agentId={agent.id} mine={mine} />
-							</TabsContent>
-						)}
-					</Tabs>
-				</div>
-			)}
-			{mode === 'job' && (
-				<>
-					<HeaderSlot>
-						<nav aria-label="Ruta" className="flex min-w-0 items-center gap-1 text-sm">
-							<a href={`#/agent/${agent.id}`} className="breadcrumb-link">
-								{agent.name}
-							</a>
-							<span className="text-muted-foreground" aria-hidden="true">
-								/
-							</span>
-							{jobTab ? (
-								<>
-									<a href={`#/agent/${agent.id}/job/${openJob}`} className="breadcrumb-link">
-										Trabajo #{openJob}
-									</a>
-									<span className="text-muted-foreground" aria-hidden="true">
-										/
-									</span>
-									{jobTab === 'encargos' && jobItem ? (
-										<>
-											<a href={`#/agent/${agent.id}/job/${openJob}/encargos`} className="breadcrumb-link">
-												Encargos
-											</a>
-											<span className="text-muted-foreground" aria-hidden="true">
-												/
-											</span>
-											<span className="truncate">Encargo #{jobItem}</span>
-										</>
-									) : (
-										<span className="truncate">{JOB_TAB_LABEL[jobTab]}</span>
-									)}
-								</>
-							) : (
-								<span className="truncate">Trabajo #{openJob}</span>
-							)}
-						</nav>
-					</HeaderSlot>
-					{errors}
-					<div className={jobTab === 'conversaciones' && mine ? 'agent-chats-page' : 'agent-hub'}>
-						{jobOpen && jobTab === 'conversaciones' && mine ? (
-							<AgentChats
-								agentId={agent.id}
-								agentName={agent.name}
-								conversationId={jobOpen.id}
-								chat={jobChat}
-								onChat={(c) => onRoute(`/job/${jobOpen.id}/conversaciones${c ? `/${c}` : ''}`)}
-								pinned={pinnedOf(jobOpen)}
-							/>
-						) : jobOpen ? (
-							<JobHub
-								agentId={agent.id}
-								agentName={agent.name}
-								conversation={jobOpen}
-								mine={mine}
-								tab={jobTab}
-								item={jobItem}
-								onRoute={onRoute}
-								onChanged={() => setListVersion((v) => v + 1)}
-							/>
-						) : conversationsLoaded ? (
-							<p className="muted">
-								Ese trabajo no existe.{' '}
-								<a href={`#/agent/${agent.id}`} className="underline">
-									Volver a {agent.name}
-								</a>
-							</p>
-						) : (
-							<p role="status" className="muted small">
-								Cargando trabajo…
-							</p>
-						)}
-					</div>
-				</>
-			)}
-			{mode === 'whatsapp' && (
-				<>
-					<HeaderSlot>
-						<nav aria-label="Ruta" className="flex min-w-0 items-center gap-1 text-sm">
-							<a href={`#/agent/${agent.id}`} className="breadcrumb-link">
-								{agent.name}
-							</a>
-							<span className="text-muted-foreground" aria-hidden="true">
-								/
-							</span>
-							<span className="truncate">Conversaciones</span>
-						</nav>
-					</HeaderSlot>
-					{errors}
-					<div className="agent-chats-page">
-						{mine ? (
-							<AgentChats
-								agentId={agent.id}
-								agentName={agent.name}
-								chat={whatsappChat}
-								onChat={(c) => onRoute(`/whatsapp${c ? `/${c}` : ''}`)}
-								pinned={principal ? pinnedOf(principal) : undefined}
-							/>
-						) : (
-							<p className="muted">Sólo su dueño ve sus conversaciones de WhatsApp.</p>
-						)}
-					</div>
-				</>
-			)}
-			{mode === 'chat' && (
-				<>
-					<HeaderSlot>
-						<nav aria-label="Ruta" className="flex min-w-0 items-center gap-1 text-sm">
-							<a href={`#/agent/${agent.id}`} className="breadcrumb-link">
-								{agent.name}
-							</a>
-							<span className="text-muted-foreground" aria-hidden="true">
-								/
-							</span>
-							{/* A trabajo's conversation: under the trabajo it belongs to (the Principal is none). */}
-							{chat && !chat.is_default && (
-								<>
-									<a href={`#/agent/${agent.id}/job/${chat.id}`} className="breadcrumb-link shrink-0">
-										Trabajo #{chat.id}
-									</a>
-									<span className="text-muted-foreground" aria-hidden="true">
-										/
-									</span>
-								</>
-							)}
-							<ConversationMenu
-								agentId={agent.id}
-								conversation={chat}
-								conversations={conversations}
-								canManage={canUse}
-								onImprove={mine && chat ? () => improveWith(agent.id, { id: chat.id, title: chat.title }) : undefined}
-								onRename={async (title) => {
-									const { conversation } = await api<{ conversation: Conversation }>(
-										`/agents/${agent.id}/conversations/${chat!.id}`,
-										{ method: 'PATCH', body: { title } },
-									);
-									setConversations((cs) => cs.map((c) => (c.id === conversation.id ? conversation : c)));
-								}}
-								onArchive={(archived) =>
-									action(async () => {
-										// Closing leaves the chat first, so nothing here reopens it.
-										if (archived) onRoute('');
-										await conversationState.archive(chat!.id, archived);
-									})
-								}
-							/>
-						</nav>
-						<div className="ml-auto flex shrink-0 items-center gap-0.5" aria-label="Acciones del chat">
-							{/* Only the live run's controls, while there is one. */}
-							{workActions(true)}
-						</div>
-					</HeaderSlot>
-					{errors}
-					{(() => {
-						const view = (
-							<div ref={chatView} className="chat-view" data-panel={showPanel} data-compact={compact}>
-								{hasWork && !showPanel && !missingChat && !compact && (
-									// Where the panel's own close button was: open it again from the same spot.
-									<IconButton
-										icon={PanelRightOpen}
-										label="Mostrar el turno"
-										aria-expanded={false}
-										className="panel-reopen"
-										onClick={() => setPanelOpen(true)}
-									/>
-								)}
-								{hasWork && !showPanel && !missingChat && !peekClosed && (
-									// The work panel is hidden: a small live view, top right (or where it was dragged); it opens the
-									// panel. The browser when the work uses it; otherwise its latest activity.
-									<WorkPeek container={chatView} onOpen={() => setPanelOpen(true)} onClose={() => setPeekClosed(true)}>
-										{usingBrowser ? (
-											<Browser
-												compact
-												agentId={agent.id}
-												taskId={driving ? liveAgent!.id : taskId}
-												live={driving || live}
-												snapshot={shot?.data}
-												loading={shot?.loading}
-												error={shot?.error}
-											/>
-										) : (
-											<PeekActivity events={peekEvents} live={live} />
-										)}
-									</WorkPeek>
-								)}
-								{missingChat ? (
-									<div className="empty">
-										<p>Ese chat no existe o ya no es de este agente.</p>
-										<Button variant="outline" size="sm" className="mt-3" onClick={() => onRoute('')}>
-											Ver sus chats
-										</Button>
-									</div>
-								) : (
-									(() => {
-										const chatPane = (
-											<div className="chat-pane">
-												{chat && chatReady ? (
-													<WorkChat
-														key={chat.id}
-														agent={{ ...agent, mine: canUse }}
-														busyWith={busyWith}
-														directs={directs}
-														conversation={chat}
-														records={page?.records ?? []}
-														inputs={page?.inputs ?? []}
-														waitingForComputer={isLive(agentTask) && agentTask?.conversation_id !== chat.id}
-														task={latest?.task ?? null}
-														events={latest?.events ?? []}
-														files={latest?.artifacts ?? []}
-														historical={false}
-														footer={baseTask ? footer : undefined}
-														composerActions={
-															hasWork && (
-																<Button
-																	type="button"
-																	variant="outline"
-																	size="sm"
-																	aria-label={showPanel ? 'Ocultar el turno' : 'Mostrar el turno'}
-																	title={showPanel ? 'Ocultar el turno' : 'Mostrar el turno'}
-																	aria-expanded={showPanel}
-																	onClick={() => setPanelOpen((v) => !v)}
-																>
-																	<span className="work-toggle-icon" data-live={live || undefined}>
-																		<MonitorPlay aria-hidden="true" />
-																	</span>
-																	Turno
-																	{live && <span className="sr-only">(trabajando)</span>}
-																</Button>
-															)
-														}
-														active={mode === 'chat' && !artifact && (!compact || !showPanel)}
-														loading={!page?.records && !page?.error}
-														loadError={page?.error}
-														hasEarlier={page?.hasEarlier}
-														onLoadEarlier={() => conversationState.load(chat.id, true)}
-														onRefresh={() => conversationState.load(chat.id)}
-													/>
-												) : (
-													<p role="status" className="muted p-4">
-														Cargando chat…
-													</p>
-												)}
-											</div>
-										);
-										const workPane = (
-											<div className="chat-work">
-												{workPanels(
-													<IconButton
-														icon={PanelRightClose}
-														label="Ocultar el turno"
-														onClick={() => setPanelOpen(false)}
-													/>,
-												)}
-											</div>
-										);
-										if (!hasWork) return chatPane;
-										// Narrow: the panel replaces the chat. Wide: it slides in and out beside it.
-										if (compact) return showPanel ? workPane : chatPane;
-										return (
-											<ResizablePanelGroup
-												orientation="horizontal"
-												className="chat-split slide-split"
-												data-animating={slide.animating}
-											>
-												<ResizablePanel id="chat-conversation" minSize="22rem">
-													{chatPane}
-												</ResizablePanel>
-												<ResizableHandle
-													withHandle
-													className="work-resize-handle"
-													hidden={!showPanel}
-													disabled={!showPanel}
-													aria-label="Redimensionar chat y turno"
-												/>
-												<ResizablePanel
-													id="chat-work"
-													panelRef={slide.ref}
-													defaultSize="55%"
-													minSize="30%"
-													collapsible
-													collapsedSize={0}
-													onResize={slide.onResize}
-												>
-													<div className="h-full min-w-0" inert={!showPanel} aria-hidden={!showPanel}>
-														{workPane}
-													</div>
-												</ResizablePanel>
-											</ResizablePanelGroup>
-										);
-									})()
-								)}
-							</div>
-						);
-						// Its owner sees it among its WhatsApp chats (a trabajo's conversation, among the trabajo's); whoever
-						// it is shared with, alone.
-						if (!mine || !chat) return view;
-						const trabajo = chat.is_default ? undefined : chat.id;
-						return (
-							<div className="agent-chats-page">
-								<AgentChats
-									agentId={agent.id}
-									agentName={agent.name}
-									conversationId={trabajo}
-									onChat={(c) =>
-										onRoute(
-											trabajo ? `/job/${trabajo}/conversaciones${c ? `/${c}` : ''}` : `/whatsapp${c ? `/${c}` : ''}`,
-										)
-									}
-									pinned={pinnedOf(chat)}
-									pinnedOpen
-								>
-									{view}
-								</AgentChats>
-							</div>
-						);
-					})()}
-				</>
-			)}
-			{mode === 'browser' && (
-				<>
-					<HeaderSlot>
-						<nav aria-label="Ruta" className="flex min-w-0 items-center gap-1 text-sm">
-							<a href={`#/agent/${agent.id}`} className="breadcrumb-link">
-								{agent.name}
-							</a>
-							<span className="text-muted-foreground" aria-hidden="true">
-								/
-							</span>
-							{mine ? (
-								// Switches between the computer's browser, terminal and desktop, all focused.
-								<DropdownMenu
-									onOpenChange={(open) => {
-										if (open) void computerUpdate.refresh();
-									}}
-								>
-									<DropdownMenuTrigger asChild>
-										<Button
-											variant="ghost"
-											size="sm"
-											className={`gap-1.5 px-1.5 font-semibold${computerOn ? ' computer-on border' : ''}`}
-											aria-current="page"
-										>
-											{(() => {
-												const Icon = RESOURCES[resource].icon;
-												return <Icon aria-hidden="true" />;
-											})()}
-											{RESOURCES[resource].label}
-											{computerUpdate.mark}
-											<ChevronDown className="size-3.5 opacity-70" aria-hidden="true" />
-										</Button>
-									</DropdownMenuTrigger>
-									<DropdownMenuContent align="start" className="w-72">
-										{(Object.keys(RESOURCES) as Resource[]).map((r) => {
-											const { label, hint, icon: Icon } = RESOURCES[r];
-											return (
-												<DropdownMenuItem
-													key={r}
-													disabled={r === resource || !canOpen(r)}
-													onSelect={() => openComputer(r)}
-												>
-													<Icon aria-hidden="true" />
-													<span className="grid">
-														<span>{label}</span>
-														<span className="text-2xs text-muted-foreground">{hint}</span>
-													</span>
-												</DropdownMenuItem>
-											);
-										})}
-										{computerUpdate.menuItem}
-										{shutdownItem}
-									</DropdownMenuContent>
-								</DropdownMenu>
-							) : (
-								<span className="truncate px-1.5 font-semibold" aria-current="page">
-									{RESOURCES[resource].label}
-								</span>
-							)}
-						</nav>
-						<div className="ml-auto flex shrink-0 items-center gap-0.5" aria-label="Acciones de la computadora">
-							{workActions(true)}
-							{resource === 'browser' && canOpenBrowser && !browserOn && (
-								<IconButton icon={Globe} label="Abrir navegador" onClick={openBrowser} />
-							)}
-							{mine && <AutomejoraLink agentId={agent.id} designId={lastDraftId} iconOnly />}
-							{settingsButton(true)}
-						</div>
-					</HeaderSlot>
-					{errors}
-					{resource === 'browser' ? (
-						<div className="browser-focus">{browserPane}</div>
-					) : (
-						<div className="browser-focus flex-col">
-							{!mine ? (
-								<p className="muted">Sólo el dueño del agente usa su terminal y su escritorio.</p>
-							) : computerOn ? (
-								<Suspense fallback={null}>
-									{resource === 'terminal' ? (
-										<LiveTerminal fill agentId={agent.id} onClose={() => onRoute('')} />
-									) : (
-										<Desktop fill agentId={agent.id} />
-									)}
-								</Suspense>
-							) : (
-								<div className="grid place-items-center gap-3 py-16 text-center" role="status">
-									<p className="muted">
-										{liveAgent ? 'Encendiendo la computadora del agente…' : 'La computadora del agente está apagada.'}
-									</p>
-									{!liveAgent && (
-										<Button size="sm" onClick={() => openComputer(resource)}>
-											<Computer aria-hidden="true" />
-											Encender
-										</Button>
-									)}
-								</div>
-							)}
-						</div>
-					)}
-				</>
-			)}
-			{mode === 'improve' && (
-				// A focused chat, like a work chat: its header is the app bar's breadcrumb; the designer's own
-				// side panel holds the configuration it works on (contract, skills, tools, schedules).
-				<>
-					<HeaderSlot>
-						<nav aria-label="Ruta" className="flex min-w-0 items-center gap-1 text-sm">
-							<a href={`#/agent/${agent.id}`} className="breadcrumb-link">
-								{agent.name}
-							</a>
-							<span className="text-muted-foreground" aria-hidden="true">
-								/
-							</span>
-							<span className="truncate px-1.5 font-semibold" aria-current="page">
-								Automejora
-							</span>
-						</nav>
-					</HeaderSlot>
-					{errors}
-				</>
-			)}
-			<div className="agent-improvement" hidden={mode !== 'improve'} inert={mode !== 'improve'}>
-				{(improvementVisited || improving) && (
-					<Suspense
-						fallback={
-							<p role="status" className="muted py-4">
-								Cargando Automejora…
-							</p>
-						}
-					>
-						<AgentImprovement
+						<AgentSettings
 							agent={{ ...agent, task: agentTask }}
 							settings={settings}
 							mine={mine}
-							active={mode === 'improve'}
-							designId={mode === 'improve' ? designId : lastDraftId}
-							onDraft={(id) => {
-								setLastDraftId(id);
-								if (improvingNow.current) onRoute(`/improve/${id}`);
-							}}
-							onResetDraft={() => setLastDraftId(undefined)}
+							profileReset={profileReset}
+							onProfileReset={setProfileReset}
 							onChanged={onChanged}
+							onDeleted={() => {
+								onChanged();
+								onBack();
+							}}
+							tab={lastSettingsTab.current}
+							backHref={`#/agent/${agent.id}${suffixOf(lastView.current)}`}
+							shareAt={shareAt}
 						/>
-					</Suspense>
+					</div>
+				)
+			}
+		>
+			<div
+				className="page agent-view"
+				// A trabajo's Conversaciones is laid out as the agent's: edge to edge.
+				data-view={mode === 'job' && jobTab === 'conversaciones' && mine ? 'whatsapp' : isSection ? 'section' : mode}
+			>
+				{computerUpdate.dialog}
+				{mode === 'artefactos' && <AgentArtifacts agentId={agent.id} version={filesVersion} />}
+				{mode === 'programado' &&
+					(mine ? <AgentSchedules agentId={agent.id} skills={agent.harness?.skills} /> : ownerOnly)}
+				{mode === 'apps' && (mine ? <AgentApps agent={agent} onBrowser={onChanged} /> : ownerOnly)}
+				{mode === 'canales' && (mine ? <Channels agentId={agent.id} /> : ownerOnly)}
+				{mode === 'boveda' && (mine ? <AgentVault agent={agent} /> : ownerOnly)}
+				{mode === 'trabajos' && (mine ? <AgentJobsTable agentId={agent.id} /> : ownerOnly)}
+				{mode === 'hub' && (
+					<div className="agent-hub">
+						<HubStage
+							backdrop={stageBackdrop}
+							surface={stageView === 'browser' || stageView === 'terminal' ? 'dark' : 'card'}
+							href={stageHref}
+							label={stageJob && !stageJob.is_default ? `Abrir el trabajo #${stageJob.id}` : 'Abrir el trabajo'}
+							view={TABS[stageView].label}
+							live={live || driving}
+						>
+							{stageBody}
+						</HubStage>
+						{errors}
+						{detailError && (
+							<div role="alert" className="error">
+								{detailError}{' '}
+								<Button size="sm" variant="outline" onClick={() => setRefresh((v) => v + 1)}>
+									Reintentar turno
+								</Button>
+							</div>
+						)}
+						<StreamInfo
+							agent={{ ...agent, task: agentTask }}
+							settings={settings}
+							mine={mine}
+							task={shownTask ?? null}
+							job={stageJob}
+							live={live || driving}
+							onBack={onBack}
+							people={crewOf(agent, people)}
+							onShare={
+								mine
+									? () => {
+											setShareAt(Date.now());
+											onRoute('/ajustes/general');
+										}
+									: undefined
+							}
+							actions={
+								<>
+									{computerMenu}
+									<Button
+										size="sm"
+										className="stream-new-job"
+										onClick={newJob}
+										disabled={!canUse || creating}
+										aria-label="Nuevo trabajo"
+										title={
+											canUse ? 'Abrir un trabajo nuevo' : 'Sólo su dueño y quienes lo tienen compartido le dan trabajo.'
+										}
+									>
+										<Plus aria-hidden="true" />
+										<span className="agent-action-label">Nuevo trabajo</span>
+									</Button>
+								</>
+							}
+							workActions={workActions(false)}
+						/>
+						{/* Its trabajos stay here until they become cards in the chat (agents#30 M2). */}
+						<JobGallery
+							agentId={agent.id}
+							conversations={conversations}
+							loading={listLoading}
+							error={listError}
+							onRetry={() => setListVersion((v) => v + 1)}
+							mine={mine}
+							onChanged={() => setListVersion((v) => v + 1)}
+						/>
+					</div>
 				)}
+				{mode === 'job' && (
+					<>
+						<HeaderSlot>
+							<nav aria-label="Ruta" className="flex min-w-0 items-center gap-1 text-sm">
+								<a href={`#/agent/${agent.id}${mine ? '/trabajos' : ''}`} className="breadcrumb-link">
+									{agent.name}
+								</a>
+								<span className="text-muted-foreground" aria-hidden="true">
+									/
+								</span>
+								{jobTab ? (
+									<>
+										<a href={`#/agent/${agent.id}/job/${openJob}`} className="breadcrumb-link">
+											Trabajo #{openJob}
+										</a>
+										<span className="text-muted-foreground" aria-hidden="true">
+											/
+										</span>
+										{jobTab === 'encargos' && jobItem ? (
+											<>
+												<a href={`#/agent/${agent.id}/job/${openJob}/encargos`} className="breadcrumb-link">
+													Encargos
+												</a>
+												<span className="text-muted-foreground" aria-hidden="true">
+													/
+												</span>
+												<span className="truncate">Encargo #{jobItem}</span>
+											</>
+										) : (
+											<span className="truncate">{JOB_TAB_LABEL[jobTab]}</span>
+										)}
+									</>
+								) : (
+									<span className="truncate">Trabajo #{openJob}</span>
+								)}
+							</nav>
+						</HeaderSlot>
+						{errors}
+						<div className={jobTab === 'conversaciones' && mine ? 'agent-chats-page' : 'agent-hub'}>
+							{jobOpen && jobTab === 'conversaciones' && mine ? (
+								<AgentChats
+									agentId={agent.id}
+									agentName={agent.name}
+									conversationId={jobOpen.id}
+									chat={jobChat}
+									onChat={(c) => onRoute(`/job/${jobOpen.id}/conversaciones${c ? `/${c}` : ''}`)}
+									pinned={pinnedOf(jobOpen)}
+								/>
+							) : jobOpen ? (
+								<JobHub
+									agentId={agent.id}
+									agentName={agent.name}
+									conversation={jobOpen}
+									mine={mine}
+									tab={jobTab}
+									item={jobItem}
+									onRoute={onRoute}
+									onChanged={() => setListVersion((v) => v + 1)}
+								/>
+							) : conversationsLoaded ? (
+								<p className="muted">
+									Ese trabajo no existe.{' '}
+									<a href={`#/agent/${agent.id}`} className="underline">
+										Volver a {agent.name}
+									</a>
+								</p>
+							) : (
+								<p role="status" className="muted small">
+									Cargando trabajo…
+								</p>
+							)}
+						</div>
+					</>
+				)}
+				{(mode === 'whatsapp' || mode === 'chat') && (
+					<>
+						<HeaderSlot>
+							<nav aria-label="Ruta" className="flex min-w-0 items-center gap-1 text-sm">
+								<a href={`#/agent/${agent.id}${mine ? '/trabajos' : ''}`} className="breadcrumb-link">
+									{agent.name}
+								</a>
+								{mode === 'chat' && (
+									<>
+										<span className="text-muted-foreground" aria-hidden="true">
+											/
+										</span>
+										{/* A trabajo's conversation: under the trabajo it belongs to (the Principal is none). */}
+										{chat && !chat.is_default && (
+											<>
+												<a href={`#/agent/${agent.id}/job/${chat.id}`} className="breadcrumb-link shrink-0">
+													Trabajo #{chat.id}
+												</a>
+												<span className="text-muted-foreground" aria-hidden="true">
+													/
+												</span>
+											</>
+										)}
+										<ConversationMenu
+											agentId={agent.id}
+											conversation={chat}
+											conversations={conversations}
+											canManage={canUse}
+											onRename={async (title) => {
+												const { conversation } = await api<{ conversation: Conversation }>(
+													`/agents/${agent.id}/conversations/${chat!.id}`,
+													{ method: 'PATCH', body: { title } },
+												);
+												setConversations((cs) => cs.map((c) => (c.id === conversation.id ? conversation : c)));
+											}}
+											onArchive={(archived) =>
+												action(async () => {
+													// Closing leaves the chat first, so nothing here reopens it.
+													if (archived) onRoute('/mensajes');
+													await conversationState.archive(chat!.id, archived);
+												})
+											}
+										/>
+									</>
+								)}
+							</nav>
+							<div className="ml-auto flex shrink-0 items-center gap-0.5" aria-label="Acciones del chat">
+								{/* Only the live run's controls, while there is one. */}
+								{mode === 'chat' && workActions(true)}
+								{chatTools}
+							</div>
+						</HeaderSlot>
+						{errors}
+						{(() => {
+							const view = mode === 'chat' && (
+								<div ref={chatView} className="chat-view">
+									{hasWork && !missingChat && (
+										// A small live view, top right (or where it was dragged); it opens the work's modal. The
+										// browser when the work uses it; otherwise its latest activity.
+										<WorkPeek onOpen={() => setWorkOpen(true)}>
+											{usingBrowser ? (
+												<Browser
+													compact
+													agentId={agent.id}
+													taskId={driving ? liveAgent!.id : taskId}
+													live={driving || live}
+													snapshot={shot?.data}
+													loading={shot?.loading}
+													error={shot?.error}
+												/>
+											) : (
+												<PeekActivity events={peekEvents} live={live} />
+											)}
+										</WorkPeek>
+									)}
+									{missingChat ? (
+										<div className="empty">
+											<p>Ese chat no existe o ya no es de este agente.</p>
+											<Button variant="outline" size="sm" className="mt-3" onClick={() => onRoute('/mensajes')}>
+												Ver sus chats
+											</Button>
+										</div>
+									) : (
+										<div className="chat-pane">
+											{chat && chatReady ? (
+												<WorkChat
+													key={chat.id}
+													agent={{ ...agent, mine: canUse }}
+													busyWith={busyWith}
+													directs={directs}
+													conversation={chat}
+													records={page?.records ?? []}
+													inputs={page?.inputs ?? []}
+													waitingForComputer={isLive(agentTask) && agentTask?.conversation_id !== chat.id}
+													task={latest?.task ?? null}
+													events={latest?.events ?? []}
+													files={latest?.artifacts ?? []}
+													historical={false}
+													footer={baseTask ? footer : undefined}
+													composerActions={
+														hasWork && (
+															<Button
+																type="button"
+																variant="outline"
+																size="sm"
+																aria-haspopup="dialog"
+																title="Ver el turno"
+																onClick={() => setWorkOpen(true)}
+															>
+																<span className="work-toggle-icon" data-live={live || undefined}>
+																	<MonitorPlay aria-hidden="true" />
+																</span>
+																Turno
+																{live && <span className="sr-only">(trabajando)</span>}
+															</Button>
+														)
+													}
+													active={mode === 'chat' && !artifact && !workOpen}
+													loading={!page?.records && !page?.error}
+													loadError={page?.error}
+													hasEarlier={page?.hasEarlier}
+													onLoadEarlier={() => conversationState.load(chat.id, true)}
+													onRefresh={() => conversationState.load(chat.id)}
+												/>
+											) : (
+												<p role="status" className="muted p-4">
+													Cargando chat…
+												</p>
+											)}
+										</div>
+									)}
+									<Dialog open={workOpen && hasWork} onOpenChange={setWorkOpen}>
+										<DialogContent
+											showCloseButton={false}
+											className="work-dialog flex h-[min(56rem,calc(100svh-2rem))] w-[calc(100vw-2rem)] max-w-7xl flex-col gap-0 overflow-hidden p-0 sm:max-w-7xl"
+										>
+											<DialogTitle className="sr-only">Turno</DialogTitle>
+											<DialogDescription className="sr-only">
+												Lo que hace el agente en este chat: navegador, actividad, terminal y respuesta.
+											</DialogDescription>
+											<div className="chat-work">
+												{workPanels(
+													<>
+														{workActions(false)}
+														<IconButton icon={X} label="Cerrar" onClick={() => setWorkOpen(false)} />
+													</>,
+													true,
+												)}
+											</div>
+										</DialogContent>
+									</Dialog>
+								</div>
+							);
+							// Whoever it is shared with sees the chat alone; its owner, among all of its chats (with people
+							// on WhatsApp and with the agent), always the same list so an opened chat slides in over it.
+							if (!mine) return view || <p className="muted">Sólo su dueño ve sus conversaciones de WhatsApp.</p>;
+							const pinnedConversation = filterJob ?? principal;
+							return (
+								<div className="agent-chats-page">
+									<AgentChats
+										agentId={agent.id}
+										agentName={agent.name}
+										chat={mode === 'whatsapp' ? whatsappChat : undefined}
+										onChat={(c) => onRoute(`/mensajes${c ? `/${c}` : ''}`)}
+										pinned={pinnedConversation ? pinnedOf(pinnedConversation) : undefined}
+										pinnedOpen={mode === 'chat'}
+										trabajo={trabajoFilter}
+										onTrabajo={setTrabajoFilter}
+									>
+										{view}
+									</AgentChats>
+								</div>
+							);
+						})()}
+					</>
+				)}
+				{mode === 'browser' && (
+					<>
+						<HeaderSlot>
+							<nav aria-label="Ruta" className="flex min-w-0 items-center gap-1 text-sm">
+								<a href={`#/agent/${agent.id}${mine ? '/trabajos' : ''}`} className="breadcrumb-link">
+									{agent.name}
+								</a>
+								<span className="text-muted-foreground" aria-hidden="true">
+									/
+								</span>
+								{mine ? (
+									// Switches between the computer's browser, terminal and desktop, all focused.
+									<DropdownMenu
+										onOpenChange={(open) => {
+											if (open) void computerUpdate.refresh();
+										}}
+									>
+										<DropdownMenuTrigger asChild>
+											<Button
+												variant="ghost"
+												size="sm"
+												className={`gap-1.5 px-1.5 font-semibold${computerOn ? ' computer-on border' : ''}`}
+												aria-current="page"
+											>
+												{(() => {
+													const Icon = RESOURCES[resource].icon;
+													return <Icon aria-hidden="true" />;
+												})()}
+												{RESOURCES[resource].label}
+												{computerUpdate.mark}
+												<ChevronDown className="size-3.5 opacity-70" aria-hidden="true" />
+											</Button>
+										</DropdownMenuTrigger>
+										<DropdownMenuContent align="start" className="w-72">
+											{(Object.keys(RESOURCES) as Resource[]).map((r) => {
+												const { label, hint, icon: Icon } = RESOURCES[r];
+												return (
+													<DropdownMenuItem
+														key={r}
+														disabled={r === resource || !canOpen(r)}
+														onSelect={() => openComputer(r)}
+													>
+														<Icon aria-hidden="true" />
+														<span className="grid">
+															<span>{label}</span>
+															<span className="text-2xs text-muted-foreground">{hint}</span>
+														</span>
+													</DropdownMenuItem>
+												);
+											})}
+											{computerUpdate.menuItem}
+											{shutdownItem}
+										</DropdownMenuContent>
+									</DropdownMenu>
+								) : (
+									<span className="truncate px-1.5 font-semibold" aria-current="page">
+										{RESOURCES[resource].label}
+									</span>
+								)}
+							</nav>
+							<div className="ml-auto flex shrink-0 items-center gap-0.5" aria-label="Acciones de la computadora">
+								{workActions(true)}
+								{resource === 'browser' && canOpenBrowser && !browserOn && (
+									<IconButton icon={Globe} label="Abrir navegador" onClick={openBrowser} />
+								)}
+							</div>
+						</HeaderSlot>
+						{errors}
+						{resource === 'browser' ? (
+							<div className="browser-focus">{browserPane}</div>
+						) : (
+							<div className="browser-focus flex-col">
+								{!mine ? (
+									<p className="muted">Sólo el dueño del agente usa su terminal y su escritorio.</p>
+								) : computerOn ? (
+									<Suspense fallback={null}>
+										{resource === 'terminal' ? (
+											<LiveTerminal fill agentId={agent.id} onClose={() => onRoute('')} />
+										) : (
+											<Desktop fill agentId={agent.id} />
+										)}
+									</Suspense>
+								) : (
+									<div className="grid place-items-center gap-3 py-16 text-center" role="status">
+										<p className="muted">
+											{liveAgent ? 'Encendiendo la computadora del agente…' : 'La computadora del agente está apagada.'}
+										</p>
+										{!liveAgent && (
+											<Button size="sm" onClick={() => openComputer(resource)}>
+												<Computer aria-hidden="true" />
+												Encender
+											</Button>
+										)}
+									</div>
+								)}
+							</div>
+						)}
+					</>
+				)}
+				<ArtifactDrawer target={artifact} agentId={agent.id} onClose={() => onRoute(suffixOf(lastView.current))} />
 			</div>
-			<ArtifactDrawer target={artifact} agentId={agent.id} onClose={() => onRoute(suffixOf(lastView.current))} />
-		</div>
+		</AgentFrame>
 	);
 }
 

@@ -1,10 +1,10 @@
 // The app's frame: shadcn's Sidebar (variant inset, collapsible to icons; ⌘B toggles it) around the
-// page, with a header for the page's title and the live status. The sidebar itself: app-sidebar.tsx.
+// page, with a header for the page's title and WhatsApp's status. The sidebar itself: app-sidebar.tsx.
 import { useState, type ReactNode } from 'react';
 import type { Agent, Person } from '@/api';
-import { cn } from '@/lib/utils';
 import { AppSidebar } from '@/components/app-sidebar';
-import { Badge } from '@/components/ui/badge';
+import { DevBubble } from '@/components/dev-bubble';
+import { WhatsAppStatus } from '@/components/whatsapp-status';
 import { Separator } from '@/components/ui/separator';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
 import { useSidebarWidth } from '@/lib/sidebar-width';
@@ -17,7 +17,6 @@ const sidebarOpen = () => !/(?:^|;\s*)sidebar_state=false(?:;|$)/.test(document.
 export function AppShell({
 	me,
 	agents,
-	connected,
 	hash,
 	agentName,
 	onAgentsChanged,
@@ -27,7 +26,8 @@ export function AppShell({
 }: {
 	me: Person;
 	agents: Agent[];
-	connected: boolean;
+	/** Unused here: the avatars' badges follow the live feed themselves. */
+	connected?: boolean;
 	hash: string;
 	agentName?: string;
 	onAgentsChanged: () => void;
@@ -71,19 +71,9 @@ export function AppShell({
 					{/* A page's own bar (the chat view's breadcrumb and actions) replaces the title. */}
 					<div ref={setSlot} className="cuby-header-slot" />
 					<div className="flex shrink-0 items-center gap-3">
-						{import.meta.env.DEV && (
-							<Badge variant="outline" className="hidden sm:inline-flex">
-								Desarrollo
-							</Badge>
-						)}
-						<span role="status" className="flex items-center gap-1.5 text-2xs text-muted-foreground">
-							<span
-								className={cn('size-1.5 rounded-full', connected ? 'bg-success' : 'bg-warning')}
-								aria-hidden="true"
-							/>
-							<span className="hidden sm:inline">{connected ? 'En vivo' : 'Reconectando…'}</span>
-							<span className="sr-only sm:hidden">{connected ? 'En vivo' : 'Reconectando…'}</span>
-						</span>
+						<DevBubble />
+						{/* Live or not: the badges on the agents' avatars say it (agent-status-badge.tsx). */}
+						<WhatsAppStatus admin={me.admin} />
 					</div>
 				</header>
 				<div id="main-content" tabIndex={-1} className="cuby-main min-h-0 min-w-0 flex-1 overflow-y-auto outline-none">

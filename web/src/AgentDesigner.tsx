@@ -67,7 +67,7 @@ export function AgentDesigner({
 		if (active.current) return;
 		clear();
 		onResetDraft?.();
-		location.hash = agent ? `/agent/${agent.id}/improve` : '/new';
+		location.hash = agent ? `/agent/${agent.id}` : '/new';
 	};
 	useEffect(() => {
 		mounted.current = true;

@@ -7,7 +7,7 @@
 :root {
 	color-scheme: light;
 	--radius: 0.625rem;
-	--ui-scale: 1;
+	--ui-scale: 1.125; /* Like Asterion (apps/web/src/shared/estilos/cuby-tema.css): 18px base, everything in rem follows. */
 	--background: #fafbfc;
 	--foreground: #141a24;
 	--card: #ffffff;

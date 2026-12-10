@@ -157,6 +157,22 @@ function Panel({ onChanged }: { onChanged: () => void }) {
 					</label>
 					<label className="field">
 						<span>
+							Apagar la computadora tras inactividad (minutos, 0 = nunca){' '}
+							<span className="muted small block font-normal">
+								nunca a media tarea ni mientras alguien la ve en vivo
+							</span>
+						</span>
+						<Input
+							type="number"
+							min={0}
+							max={1440}
+							step={1}
+							value={draft.computerIdleMinutes ?? 15}
+							onChange={(e) => setDraft({ ...draft, computerIdleMinutes: Number(e.target.value) })}
+						/>
+					</label>
+					<label className="field">
+						<span>
 							Avisos por WhatsApp al día por persona{' '}
 							<span className="muted small block font-normal">de un mismo agente; 0: sin tope</span>
 						</span>

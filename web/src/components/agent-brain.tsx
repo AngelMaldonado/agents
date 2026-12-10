@@ -537,7 +537,7 @@ function SkillTree({
 									</li>
 								))
 							) : (
-								<li className="brain-node-empty">Ninguna todavía · en Automejora</li>
+								<li className="brain-node-empty">Ninguna todavía · pídesela en el chat</li>
 							)}
 						</ul>
 					</div>

@@ -376,12 +376,15 @@ export function McpSection({
 	access,
 	scope,
 	onLogin,
+	prefill,
 	children,
 }: {
 	agents: Agent[];
 	access: ReturnType<typeof useAccess>;
 	scope?: Agent;
 	onLogin?: (server: string) => void;
+	/** Opens «Agregar» with these fields (the Apps gallery's «Agregar» on an app not set up yet). */
+	prefill?: { name: string; description?: string; url?: string; nonce: number } | null;
 	children?: ReactNode;
 }) {
 	const { view, busy, act, save, saveState } = access;
@@ -430,6 +433,12 @@ export function McpSection({
 		);
 		setOpen(true);
 	};
+	useEffect(() => {
+		if (!prefill) return;
+		setEditing(null);
+		setForm({ ...empty, name: prefill.name, description: prefill.description ?? '', url: prefill.url ?? '' });
+		setOpen(true);
+	}, [prefill?.nonce]);
 	const test = async (m: AccessMcp) => {
 		const r = await api<{ tools: string[] }>(`/access/mcp/${m.id}/test`, { method: 'POST' });
 		return `${r.tools.length} herramientas: ${r.tools.join(', ') || '—'}`;

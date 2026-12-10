@@ -3,6 +3,7 @@
 // Sidebar (the same base assistant-ui's thread list uses); assistant-ui's ThreadList primitives list
 // one chat runtime's threads, not agents, so they stay in the agent view's conversation tabs.
 import { ComputerBusy, humanDriving } from '@/components/computer-busy';
+import { AgentStatusBadge } from '@/components/agent-status-badge';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
 	AtSign,
@@ -18,7 +19,6 @@ import {
 	MessageSquareText,
 	MoreHorizontal,
 	Pencil,
-	BrainCircuit,
 	Share2,
 	FilePen,
 	Moon,
@@ -40,7 +40,7 @@ import wordmarkUrl from '@/assets/cuby-agents-wordmark.png';
 import { useVersion } from '@/lib/use-version';
 import { ChatDialog } from '@/components/chat-dialog';
 import { SaveButton, useSaving } from '@/components/actions';
-import { SIDEBAR_CHANGED, improveWith, requestShare } from '@/lib/sidebar-events';
+import { SIDEBAR_CHANGED, requestShare } from '@/lib/sidebar-events';
 import { useTheme } from '@/lib/theme';
 import { cn } from '@/lib/utils';
 import {
@@ -131,24 +131,19 @@ function AgentMarks({ agent, me }: { agent: Agent; me: Person }) {
 			label: `Lo compartes con ${agent.shares.length} ${agent.shares.length === 1 ? 'persona' : 'personas'}`,
 		});
 	if (agent.managed) marks.push({ icon: BadgeCheck, label: 'Administrado: viene del catálogo del admin' });
-	if (!marks.length && !live) return null;
+	if (!marks.length && !(live && humanDriving(agent.task))) return null;
 	return (
 		<span className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">
-			{live &&
-				(humanDriving(agent.task) ? (
-					<ComputerBusy
-						label={
-							agent.task!.kind === 'browser'
-								? 'Su computadora está abierta para su dueño'
-								: 'Una persona tomó el control de su computadora'
-						}
-					/>
-				) : (
-					<Working
-						queued={agent.task!.status === 'queued'}
-						label={agent.task!.status === 'queued' ? 'Turno en cola' : 'Trabajando'}
-					/>
-				))}
+			{/* Working, waiting or queued: the badge on its avatar (AgentStatusBadge). */}
+			{live && humanDriving(agent.task) && (
+				<ComputerBusy
+					label={
+						agent.task!.kind === 'browser'
+							? 'Su computadora está abierta para su dueño'
+							: 'Una persona tomó el control de su computadora'
+					}
+				/>
+			)}
 			{marks.map(({ icon: Icon, label }) => (
 				<Tooltip key={label}>
 					<TooltipTrigger asChild>
@@ -174,25 +169,6 @@ function KindBadge({ kind }: { kind: 'agent' | 'conversation' }) {
 		>
 			<Icon className="size-2!" aria-hidden="true" />
 		</span>
-	);
-}
-
-function StatusDot({ agent }: { agent: Agent }) {
-	const t = agent.task;
-	if (!isLive(t)) return null;
-	const blocked = t!.status === 'blocked',
-		queued = t!.status === 'queued';
-	const label = blocked ? 'Necesita ayuda' : queued ? 'En cola' : 'Trabajando';
-	return (
-		<span
-			role="img"
-			aria-label={label}
-			title={label}
-			className={cn(
-				'absolute -right-0.5 -bottom-0.5 size-2 rounded-full ring-2 ring-sidebar',
-				blocked ? 'bg-warning' : queued ? 'bg-muted-foreground' : 'animate-pulse bg-success',
-			)}
-		/>
 	);
 }
 
@@ -347,7 +323,7 @@ function AgentItem({
 					<span className="relative flex shrink-0">
 						<AgentFace agent={agent} size={28} still />
 						{badge && <KindBadge kind="agent" />}
-						<StatusDot agent={agent} />
+						<AgentStatusBadge agent={agent} />
 					</span>
 					<span className="min-w-0 flex-1 truncate">
 						<Highlight text={agent.name} query={query} />
@@ -424,7 +400,6 @@ function ConversationItem({
 	onPin,
 	onRename,
 	onDelete,
-	onImprove,
 	onNavigate,
 	badge = false,
 }: {
@@ -436,8 +411,6 @@ function ConversationItem({
 	onPin: () => void;
 	onRename: () => void;
 	onDelete: () => void;
-	/** «Usar para mejorar»: only for the person's own agents (Automejora is the owner's). */
-	onImprove?: () => void;
 	onNavigate: () => void;
 	badge?: boolean;
 }) {
@@ -485,12 +458,6 @@ function ConversationItem({
 						{pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
 						{pinned ? 'Desfijar' : 'Fijar'}
 					</DropdownMenuItem>
-					{onImprove && (
-						<DropdownMenuItem onSelect={onImprove}>
-							<BrainCircuit aria-hidden="true" />
-							Usar para mejorar
-						</DropdownMenuItem>
-					)}
 					<DropdownMenuSeparator />
 					<DropdownMenuItem
 						variant="destructive"
@@ -630,7 +597,7 @@ function CollapsedAgent({ agent, active }: { agent: Agent; active: boolean }) {
 				<a href={`#/agent/${agent.id}`} aria-label={agent.name} aria-current={active ? 'page' : undefined}>
 					<span className="relative flex size-8 shrink-0 justify-center">
 						<AgentFace agent={agent} size={32} />
-						<StatusDot agent={agent} />
+						<AgentStatusBadge agent={agent} />
 					</span>
 				</a>
 			</SidebarMenuButton>
@@ -846,9 +813,6 @@ export function AppSidebar({
 	const pinnedChats = side.pins.flatMap((p) =>
 		p.kind === 'conversation' ? side.conversations.filter((c) => c.id === p.ref_id && chatMatches(c)) : [],
 	);
-	const recentChats = side.conversations
-		.filter((c) => !side.isPinned('conversation', c.id) && chatMatches(c))
-		.slice(0, 15);
 	const agentItem = (a: Agent, badge = false) => (
 		<AgentItem
 			key={a.id}
@@ -883,14 +847,6 @@ export function AppSidebar({
 			onPin={() => void side.toggle('conversation', c.id)}
 			onRename={() => setChatEdit({ chat: c, action: 'rename' })}
 			onDelete={() => setChatEdit({ chat: c, action: 'delete' })}
-			onImprove={
-				byId.get(c.agent_id)?.person_id === me.id
-					? () => {
-							close();
-							improveWith(c.agent_id, { id: c.id, title: c.title });
-						}
-					: undefined
-			}
 			onNavigate={close}
 		/>
 	);
@@ -1052,14 +1008,6 @@ export function AppSidebar({
 										/>
 									))}
 								</SidebarMenu>
-							</SidebarGroupContent>
-						</SidebarGroup>
-					)}
-					{recentChats.length > 0 && (
-						<SidebarGroup className="group-data-[collapsible=icon]:hidden">
-							<SidebarGroupLabel>Conversaciones</SidebarGroupLabel>
-							<SidebarGroupContent>
-								<SidebarMenu aria-label="Conversaciones recientes">{recentChats.map((c) => chatItem(c))}</SidebarMenu>
 							</SidebarGroupContent>
 						</SidebarGroup>
 					)}

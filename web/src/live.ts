@@ -6,6 +6,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { Task, TaskEvent } from './api';
 import type { ComputerUpdateJob } from '../../shared/computer-updates';
+import { WHATSAPP_STATUS_EVENT, type WhatsAppStatusPush } from '../../shared/whatsapp-status';
 
 export type Frame = {
 	taskId: number;
@@ -20,6 +21,7 @@ const frameSubs = new Map<number, Set<Listener>>();
 const taskSubs = new Set<(t: Task) => void>();
 const eventSubs = new Set<(taskId: number, e: TaskEvent) => void>();
 const computerUpdateSubs = new Set<(job: ComputerUpdateJob, personId: number) => void>();
+const whatsappStatusSubs = new Set<(s: WhatsAppStatusPush) => void>();
 let connected = false;
 const connSubs = new Set<Listener>();
 
@@ -63,6 +65,9 @@ export function connect() {
 				computerUpdateSubs.forEach((l) => l(m.job, m.personId));
 			} else if (m.t === 'monitor') {
 				monitorSubs.forEach((l) => l(m));
+			} else if (m.t === WHATSAPP_STATUS_EVENT) {
+				const { t: _t, ...status } = m;
+				whatsappStatusSubs.forEach((l) => l(status));
 			}
 		};
 		ws.onclose = () => {
@@ -141,6 +146,14 @@ export function onComputerUpdate(fn: (job: ComputerUpdateJob, personId: number) 
 	computerUpdateSubs.add(fn);
 	return () => {
 		computerUpdateSubs.delete(fn);
+	};
+}
+
+/** The header's WhatsApp indicator: every change of its state (admins also get the details). */
+export function onWhatsAppStatus(fn: (s: WhatsAppStatusPush) => void) {
+	whatsappStatusSubs.add(fn);
+	return () => {
+		whatsappStatusSubs.delete(fn);
 	};
 }
 

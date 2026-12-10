@@ -4,7 +4,6 @@
 import { ComputerBusy, humanDriving } from '@/components/computer-busy';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-	BrainCircuit,
 	GraduationCap,
 	BookMarked,
 	MoreHorizontal,
@@ -43,10 +42,8 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { ChatDialog } from '@/components/chat-dialog';
 import { LearnDialog } from '@/components/learn-dialog';
-import { DevBubble } from '@/components/dev-bubble';
 import { previewed, usePreview } from '@/lib/card-preview';
 import { Evaluating, JobStatusBadge, scoreClass } from '@/components/job-bar';
-import { improveWith } from '@/lib/sidebar-events';
 import { TaskMeter } from '@/components/task-meter';
 
 const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -219,7 +216,7 @@ export function StreamInfo({
 	onBack: () => void;
 	people: Pick<Person, 'id' | 'name'>[];
 	onShare?: () => void;
-	/** Computadora, Automejora, Configuración, Nuevo trabajo. */
+	/** Computadora, Nuevo trabajo. */
 	actions: ReactNode;
 	/** The live turn's: take or give back control, cancel. */
 	workActions: ReactNode;
@@ -328,7 +325,7 @@ export function JobGallery({
 	loading: boolean;
 	error: string;
 	onRetry: () => void;
-	/** The owner's agent: its trabajos can be used to improve it (Automejora). */
+	/** The owner's agent: its trabajos can teach it something (Aprender). */
 	mine: boolean;
 	/** A trabajo was renamed or deleted: reload the list. */
 	onChanged: () => void;
@@ -424,7 +421,6 @@ export function JobGallery({
 								className="job-card-menu"
 								onRename={() => setEdit({ chat: c, action: 'rename' })}
 								onDelete={() => setEdit({ chat: c, action: 'delete' })}
-								onImprove={mine ? () => improveWith(agentId, { id: c.id, title: c.title }) : undefined}
 								onLearn={mine ? () => setLearning(c) : undefined}
 							/>
 						</li>
@@ -437,7 +433,6 @@ export function JobGallery({
 					<ChevronDown aria-hidden="true" />
 				</Button>
 			)}
-			<DevBubble />
 			<LearnDialog
 				agentId={agentId}
 				job={learning && { id: learning.id, title: learning.goal || learning.title }}
@@ -459,20 +454,18 @@ export function JobGallery({
 	);
 }
 
-/** A chat's «…»: rename, use it to improve the agent (Automejora), teach it something (Aprender), delete. */
+/** A chat's «…»: rename, teach it something (Aprender), delete. */
 function ChatRowMenu({
 	chat,
 	className,
 	onRename,
 	onDelete,
-	onImprove,
 	onLearn,
 }: {
 	chat: Conversation;
 	className?: string;
 	onRename: () => void;
 	onDelete: () => void;
-	onImprove?: () => void;
 	/** Aprender: its owner teaches the agent something from this trabajo. */
 	onLearn?: () => void;
 }) {
@@ -494,12 +487,6 @@ function ChatRowMenu({
 					<Pencil aria-hidden="true" />
 					Renombrar
 				</DropdownMenuItem>
-				{onImprove && (
-					<DropdownMenuItem onSelect={onImprove}>
-						<BrainCircuit aria-hidden="true" />
-						Usar para mejorar
-					</DropdownMenuItem>
-				)}
 				{onLearn && (
 					<DropdownMenuItem onSelect={onLearn}>
 						<GraduationCap aria-hidden="true" />

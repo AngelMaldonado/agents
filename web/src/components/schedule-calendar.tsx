@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import FullCalendar from '@fullcalendar/react';
 import dayGridPlugin from '@fullcalendar/daygrid';
 import timeGridPlugin from '@fullcalendar/timegrid';
@@ -9,6 +9,7 @@ import esLocale from '@fullcalendar/core/locales/es';
 import type { DatesSetArg } from '@fullcalendar/core';
 import { DateTime } from 'luxon';
 import { CalendarDays, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
+import { cronPhrase, draftFromCron } from '@/lib/cron-human';
 import {
 	cronFromDraft,
 	expandSchedules,
@@ -21,7 +22,7 @@ import { Button } from '@/components/ui/button';
 import { SaveButton, useSaving } from '@/components/actions';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
+import { keepOpenForMiniEditor, MarkdownMini, type SlashItem } from '@/components/markdown-mini';
 import { OptionSelect } from '@/components/option-select';
 
 type Props = {
@@ -32,7 +33,10 @@ type Props = {
 	remove?: (schedule: Schedule) => Promise<string | null>;
 	/** A proposal (the designer's): only the agenda and each schedule's prompt, nothing to change. */
 	readOnly?: boolean;
-	height?: number;
+	/** 'auto': as tall as its content (the page scrolls, not the calendar). */
+	height?: number | 'auto';
+	/** Inside Programado's «Agenda» tab: no title or «Nuevo horario» of its own (the section has them). */
+	embedded?: boolean;
 };
 const when = (d: Date, timezone: string) =>
 	d.toLocaleString('es-MX', {
@@ -58,7 +62,16 @@ const days = [
 	{ id: 0, label: 'Domingo' },
 ];
 
-export function ScheduleCalendar({ schedules, timezone, add, toggle, remove, readOnly = false, height = 480 }: Props) {
+export function ScheduleCalendar({
+	schedules,
+	timezone,
+	add,
+	toggle,
+	remove,
+	readOnly = false,
+	height = 480,
+	embedded = false,
+}: Props) {
 	const calendar = useRef<FullCalendar>(null);
 	const container = useRef<HTMLDivElement>(null);
 	const [view, setView] = useState(() => (window.innerWidth < 768 ? 'listWeek' : 'timeGridWeek'));
@@ -122,7 +135,7 @@ export function ScheduleCalendar({ schedules, timezone, add, toggle, remove, rea
 	};
 	return (
 		<section className="schedule-calendar min-w-0" aria-label="Agenda de horarios">
-			<div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+			<div className={embedded ? 'hidden' : 'mb-3 flex flex-wrap items-start justify-between gap-3'}>
 				<div>
 					<h2 className="flex items-center gap-2">
 						<CalendarDays className="size-4 text-primary" aria-hidden="true" />
@@ -278,6 +291,7 @@ export function ScheduleCalendar({ schedules, timezone, add, toggle, remove, rea
 					className="sm:max-w-lg"
 					onEscapeKeyDown={(event) => {
 						if (creatingBusy) event.preventDefault();
+						keepOpenForMiniEditor(event);
 					}}
 					onPointerDownOutside={(event) => {
 						if (creatingBusy) event.preventDefault();
@@ -376,28 +390,48 @@ export function ScheduleCalendar({ schedules, timezone, add, toggle, remove, rea
 	);
 }
 
-function ScheduleForm({
+export function ScheduleForm({
 	date,
 	fromCalendar,
 	timezone,
 	add,
 	onDone,
 	onBusy,
+	initial,
+	actions,
+	commands,
 }: {
 	date: string;
 	fromCalendar: boolean;
 	timezone: string;
+	/** Saves the rule: a new schedule, or (with `initial`) the edited one. */
 	add: NonNullable<Props['add']>;
 	onDone: () => void;
 	onBusy: (value: boolean) => void;
+	/** Editing: the schedule's current rule and message. */
+	initial?: { cron: string; message: string };
+	/** Before «Cancelar» in the action row (editing: «Eliminar» and «Pausar»). */
+	actions?: ReactNode;
+	/** What «/» offers in the message (the agent's skills). */
+	commands?: SlashItem[];
 }) {
 	const selected = DateTime.fromISO(date, { zone: timezone });
-	const [frequency, setFrequency] = useState<ScheduleDraft['frequency']>(fromCalendar ? 'weekly' : 'weekdays');
-	const [time, setTime] = useState(date.includes('T') ? selected.toFormat('HH:mm') : '09:00');
-	const [weekdays, setWeekdays] = useState([selected.weekday % 7]);
-	const [monthDay, setMonthDay] = useState(selected.day);
-	const [custom, setCustom] = useState('0 9 * * 1-5');
-	const [message, setMessage] = useState('');
+	const draft = initial ? draftFromCron(initial.cron) : null;
+	const [frequency, setFrequency] = useState<ScheduleDraft['frequency']>(
+		draft?.frequency ?? (fromCalendar ? 'weekly' : 'weekdays'),
+	);
+	const [time, setTime] = useState(
+		draft && draft.frequency !== 'custom'
+			? `${String(draft.hour).padStart(2, '0')}:${String(draft.minute).padStart(2, '0')}`
+			: date.includes('T')
+				? selected.toFormat('HH:mm')
+				: '09:00',
+	);
+	const [weekdays, setWeekdays] = useState(draft?.days.length ? draft.days : [selected.weekday % 7]);
+	const [monthDay, setMonthDay] = useState(draft?.frequency === 'monthly' ? draft.dayOfMonth : selected.day);
+	const [custom, setCustom] = useState(draft?.cron || '0 9 * * 1-5');
+	const [message, setMessage] = useState(initial?.message ?? '');
+	const formRef = useRef<HTMLFormElement>(null);
 	const [busy, setBusy] = useState(false);
 	const saving = useSaving();
 	const [error, setError] = useState('');
@@ -409,9 +443,30 @@ function ScheduleForm({
 	} catch (err) {
 		validation = (err as Error).message;
 	}
+	// Vim's :q closes only without changes: a new one with a message, or an edited rule or message.
+	const dirty = initial ? cron !== initial.cron || message !== initial.message : !!message.trim();
+	// Editing, the message goes first (it is what the schedule does); creating, after when.
+	const messageField = (
+		<div className="field is-stacked">
+			<span>Mensaje</span>
+			<MarkdownMini
+				label="Mensaje del horario"
+				value={message}
+				onChange={setMessage}
+				disabled={busy}
+				maxLength={4000}
+				placeholder="Revisa novedades y prepara un resumen."
+				commands={commands}
+				onSave={() => formRef.current?.requestSubmit()}
+				onClose={onDone}
+				dirty={dirty}
+			/>
+		</div>
+	);
 	return (
 		<form
-			className="form"
+			ref={formRef}
+			className="form schedule-form"
 			onSubmit={async (event) => {
 				event.preventDefault();
 				if (busy || validation || !message.trim()) return;
@@ -436,6 +491,7 @@ function ScheduleForm({
 			}}
 		>
 			<fieldset disabled={busy} className="field-list min-w-0">
+				{initial && messageField}
 				<label className="field">
 					<span>Repetir</span>
 					<OptionSelect
@@ -516,18 +572,7 @@ function ScheduleForm({
 						/>
 					</label>
 				)}
-				<label className="field">
-					<span>Mensaje del horario</span>
-					<Textarea
-						aria-label="Mensaje del horario"
-						value={message}
-						onChange={(event) => setMessage(event.target.value)}
-						rows={4}
-						maxLength={4000}
-						placeholder="Revisa novedades y prepara un resumen."
-						required
-					/>
-				</label>
+				{!initial && messageField}
 			</fieldset>
 			{validation ? (
 				<p role="status" className="error text-xs">
@@ -535,7 +580,7 @@ function ScheduleForm({
 				</p>
 			) : (
 				<p className="text-2xs text-muted-foreground">
-					Regla resultante: <code>{cron}</code> · {zoneLabel(timezone)}
+					{cronPhrase(cron) || 'Regla avanzada'} · {zoneLabel(timezone)}
 				</p>
 			)}
 			{error && (
@@ -544,11 +589,12 @@ function ScheduleForm({
 				</p>
 			)}
 			<div className="flex flex-wrap justify-end gap-2">
+				{actions}
 				<Button type="button" variant="outline" disabled={busy} onClick={onDone}>
 					Cancelar
 				</Button>
 				<SaveButton state={saving.state} disabled={busy || !!validation || !message.trim()}>
-					Crear horario
+					{initial ? 'Guardar cambios' : 'Crear horario'}
 				</SaveButton>
 			</div>
 		</form>

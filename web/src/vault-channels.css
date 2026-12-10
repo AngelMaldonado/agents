@@ -1,0 +1,435 @@
+/* Frontend C's sections of the agent hub: Canales (flat sections with each channel's mark) and Bóveda (list + detail). */
+
+/* ---------- Canales ---------- */
+.channels > .channel-section {
+	padding: 1.5rem 0;
+	border: 0;
+	background: none;
+}
+.channels > .channel-section + .channel-section {
+	border-top: 1px solid var(--border);
+}
+.channels > .channel-section:first-of-type {
+	padding-top: 0.25rem;
+}
+.channel-head {
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: 0.625rem;
+	margin-bottom: 0.75rem;
+}
+.channel-head h2 {
+	margin: 0;
+}
+.channel-icon {
+	display: inline-flex;
+	width: 2em;
+	height: 2em;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius) + 2px);
+	background: var(--card);
+	color: var(--foreground);
+}
+.channel-icon > svg,
+.channel-icon > img {
+	width: 1.15em;
+	height: 1.15em;
+}
+.channel-sub {
+	margin-top: 1.5rem;
+}
+.channel-sub h3 {
+	margin: 0 0 0.5rem;
+}
+
+/* ---------- Bóveda ---------- */
+.vault-page {
+	display: flex;
+	min-width: 0;
+	flex-direction: column;
+	gap: 1rem;
+}
+.vault-head {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+}
+.vault-title {
+	margin: 0;
+}
+.vault-alert {
+	display: flex;
+	align-items: flex-start;
+	gap: 0.5rem;
+	border: 1px solid color-mix(in oklab, var(--warning) 40%, transparent);
+	border-radius: var(--radius);
+	background: var(--warning-soft);
+	color: var(--warning-on-soft);
+	padding: 0.625rem 0.75rem;
+	font-size: 0.875em;
+}
+.vault-alert > svg,
+.vault-alert svg {
+	width: 1em;
+	height: 1em;
+	flex-shrink: 0;
+	margin-top: 0.15em;
+}
+.vault-alert.is-block {
+	display: grid;
+	gap: 0.5rem;
+}
+
+.vault-split {
+	display: grid;
+	min-width: 0;
+	grid-template-columns: minmax(0, 1fr);
+	border-top: 1px solid var(--border);
+}
+@media (min-width: 48rem) {
+	.vault-split {
+		grid-template-columns: minmax(14rem, 20rem) minmax(0, 1fr);
+		min-height: 24rem;
+	}
+	.vault-list-col {
+		border-right: 1px solid var(--border);
+		padding-right: 1rem;
+	}
+	.vault-detail-col {
+		padding-left: 2rem;
+	}
+}
+.vault-list-col {
+	display: flex;
+	min-width: 0;
+	flex-direction: column;
+	gap: 0.75rem;
+	padding-top: 1rem;
+	padding-bottom: 1rem;
+}
+.vault-detail-col {
+	min-width: 0;
+	padding-top: 1.25rem;
+}
+@media (max-width: 47.99rem) {
+	.vault-detail-col {
+		border-top: 1px solid var(--border);
+	}
+}
+
+.vault-search {
+	position: relative;
+	display: block;
+}
+.vault-search > svg {
+	position: absolute;
+	top: 50%;
+	left: 0.75rem;
+	width: 1em;
+	height: 1em;
+	transform: translateY(-50%);
+	color: var(--muted-foreground);
+	pointer-events: none;
+}
+.vault-search input {
+	padding-left: 2.25rem;
+	border-radius: 999px;
+}
+
+.vault-list {
+	display: grid;
+	gap: 0.125rem;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.vault-row {
+	position: relative;
+	display: flex;
+	width: 100%;
+	min-width: 0;
+	align-items: center;
+	gap: 0.75rem;
+	border-radius: var(--radius);
+	padding: 0.5rem 0.625rem;
+	text-align: left;
+	outline: none;
+	transition: background-color 120ms;
+}
+.vault-row:hover {
+	background: var(--muted);
+}
+.vault-row:focus-visible {
+	box-shadow: 0 0 0 2px var(--ring);
+}
+/* Selected: tinted, a bar on its leading edge, and a bolder name (not by color alone). */
+.vault-row.is-selected {
+	background: var(--selected, var(--accent));
+}
+.vault-row.is-selected::before {
+	content: '';
+	position: absolute;
+	top: 0.5rem;
+	bottom: 0.5rem;
+	left: 0;
+	width: 3px;
+	border-radius: 999px;
+	background: var(--primary);
+}
+.vault-row.is-selected .vault-row-name {
+	font-weight: 600;
+}
+.vault-row-text {
+	display: grid;
+	min-width: 0;
+}
+.vault-row-name {
+	overflow: hidden;
+	font-size: 0.875em;
+	font-weight: 500;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.vault-row-sub {
+	overflow: hidden;
+	color: var(--muted-foreground);
+	font-size: 0.75em;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.vault-logo {
+	position: relative;
+	display: inline-flex;
+	width: 2.25em;
+	height: 2.25em;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius) + 2px);
+	background: var(--card);
+	color: var(--muted-foreground);
+}
+.vault-logo > img,
+.vault-logo > svg {
+	width: 60%;
+	height: 60%;
+	object-fit: contain;
+}
+.vault-logo.is-large {
+	width: 4rem;
+	height: 4rem;
+	border-radius: calc(var(--radius) + 6px);
+}
+.vault-logo-badge {
+	position: absolute;
+	right: -0.3em;
+	bottom: -0.3em;
+	display: inline-flex;
+	width: 1.15em;
+	height: 1.15em;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	background: var(--background);
+	color: var(--foreground);
+}
+.vault-logo-badge > svg {
+	width: 70%;
+	height: 70%;
+}
+.vault-logo.is-large .vault-logo-badge {
+	font-size: 1.25rem;
+}
+
+.vault-detail {
+	display: flex;
+	min-width: 0;
+	flex-direction: column;
+	gap: 1.25rem;
+}
+.vault-detail-head {
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: 1rem;
+}
+.vault-detail-name {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+.vault-detail-sub {
+	margin: 0.125rem 0 0;
+	color: var(--muted-foreground);
+	font-size: 0.875em;
+	overflow-wrap: anywhere;
+}
+.vault-fields {
+	display: grid;
+	border-top: 1px solid var(--border);
+}
+.vault-field {
+	display: flex;
+	min-width: 0;
+	align-items: center;
+	gap: 0.75rem;
+	border-bottom: 1px solid var(--border);
+	padding: 0.75rem 0;
+}
+.vault-field-label {
+	color: var(--muted-foreground);
+	font-size: 0.75em;
+}
+.vault-field-value {
+	margin-top: 0.125rem;
+	min-width: 0;
+	font-size: 0.875em;
+}
+.vault-field-actions {
+	display: flex;
+	flex-shrink: 0;
+	gap: 0.125rem;
+}
+.vault-mask {
+	letter-spacing: 0.15em;
+}
+.vault-meta {
+	margin: 0;
+	color: var(--muted-foreground);
+	font-size: 0.8125em;
+}
+.vault-remove {
+	align-self: flex-start;
+	margin-left: -0.5rem;
+}
+
+/* A logo or favicon sits on a light tile in both themes: dark brand marks (GitHub, Vercel) stay visible. */
+.vault-logo:has(> img) {
+	border-color: color-mix(in oklab, var(--border) 60%, transparent);
+	background: #fff;
+}
+.vault-empty {
+	display: grid;
+	gap: 1.25rem;
+	border-top: 1px solid var(--border);
+	padding-top: 1.5rem;
+}
+.vault-empty > p {
+	margin: 0;
+	color: var(--muted-foreground);
+}
+.vault-empty strong {
+	color: var(--foreground);
+	font-weight: 600;
+}
+.vault-cards {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+	gap: 1rem;
+}
+.vault-card {
+	display: grid;
+	align-content: start;
+	justify-items: start;
+	gap: 0.375rem;
+	min-width: 0;
+	border: 1px solid var(--border);
+	border-radius: calc(var(--radius) + 4px);
+	background: var(--card);
+	padding: 1.25rem;
+	text-align: left;
+	outline: none;
+	transition:
+		background-color 120ms,
+		border-color 120ms;
+}
+.vault-card:hover,
+.vault-card[data-state='open'] {
+	border-color: color-mix(in oklab, var(--foreground) 25%, var(--border));
+	background: var(--muted);
+}
+.vault-card:focus-visible {
+	box-shadow: 0 0 0 2px var(--ring);
+}
+.vault-card-icon {
+	display: inline-flex;
+	width: 2.75rem;
+	height: 2.75rem;
+	align-items: center;
+	justify-content: center;
+	margin-bottom: 0.5rem;
+	border-radius: calc(var(--radius) + 4px);
+	background: var(--muted);
+	color: var(--foreground);
+}
+.vault-card-icon > svg {
+	width: 1.25rem;
+	height: 1.25rem;
+}
+.vault-card-title {
+	font-weight: 600;
+}
+.vault-card-line {
+	color: var(--muted-foreground);
+	font-size: 0.875em;
+}
+
+/* Canales: what comes later, a heading with «Próximamente» and nothing to touch. */
+.channels > .channel-section.is-upcoming {
+	padding: 1rem 0;
+}
+.channel-section.is-upcoming .channel-head {
+	margin-bottom: 0;
+	opacity: 0.6;
+}
+
+/* No contacts yet: numbered steps (your number, then the first contact). */
+.channel-steps {
+	display: grid;
+	gap: 0;
+	margin: 0.5rem 0 0;
+	padding: 0;
+	list-style: none;
+	border-top: 1px solid var(--border);
+}
+.channel-step {
+	display: flex;
+	min-width: 0;
+	gap: 0.875rem;
+	border-bottom: 1px solid var(--border);
+	padding: 1rem 0;
+}
+.channel-step > div > p {
+	margin: 0;
+}
+.channel-step-title {
+	font-weight: 600;
+}
+.channel-step-mark {
+	display: inline-flex;
+	width: 1.75rem;
+	height: 1.75rem;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	color: var(--muted-foreground);
+	font-size: 0.8125rem;
+	font-weight: 600;
+}
+.channel-step.is-done .channel-step-mark {
+	border-color: var(--success);
+	background: var(--success-soft);
+	color: var(--success-on-soft);
+}
+.channel-step-mark > svg {
+	width: 0.875rem;
+	height: 0.875rem;
+}

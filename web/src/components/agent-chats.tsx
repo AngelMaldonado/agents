@@ -1,12 +1,18 @@
 // Conversaciones (Angel 11-nov-2026): the agent's WhatsApp chats with people, as WhatsApp shows them: its chats
 // on the left (the latest first, searchable), the one open on the right, the agent's lines on the right side.
 // Real chats are read-only; in a simulated one its owner writes as the contact, or lets the AI answer for them.
-// Pinned on top, the conversation with the agent itself: its Principal (all of its chats) or the trabajo's own (a
-// trabajo's chats); opened (#/agent/:id/chat/:c), the chat with the agent and its turn take the right side.
+// Pinned on top, the conversation with the agent itself: its Principal, or the trabajo's own while the list is
+// filtered by a trabajo (a message's trabajo, clicked); opened (#/agent/:id/chat/:c), the chat with the agent
+// slides in on the right. The list folds to a narrow column of avatars (remembered in this browser).
 // #/agent/:id/whatsapp[/<chat>] has all of them; #/agent/:id/job/:trabajo/conversaciones[/<chat>], a trabajo's.
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
 	ArrowLeft,
+	Briefcase,
+	ListFilter,
+	PanelLeftClose,
+	PanelLeftOpen,
+	X,
 	CheckCheck,
 	FlaskConical,
 	Handshake,
@@ -34,10 +40,17 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+	DropdownMenu,
+	DropdownMenuContent,
+	DropdownMenuRadioGroup,
+	DropdownMenuRadioItem,
+	DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { useSlidePhase } from '@/lib/use-slide-phase';
 import { Textarea } from '@/components/ui/textarea';
 import { ChannelBadge } from '@/components/channel-icon';
-import { OptionSelect } from '@/components/option-select';
 import { initials, useSimChats } from '@/components/whatsapp-simulator';
 
 type ChatRow = {
@@ -92,6 +105,16 @@ const fold = (s: string) =>
 		.replace(/\p{Diacritic}/gu, '')
 		.toLowerCase();
 
+const COMPACT = 'agents:chats-compact';
+const readCompact = () => {
+	try {
+		return localStorage.getItem(COMPACT) === '1';
+	} catch {
+		return false;
+	}
+};
+const FILTERS: Record<'all' | 'real' | 'sim', string> = { all: 'Todos', real: 'Reales', sim: 'Simulados' };
+
 export function AgentChats({
 	agentId,
 	agentName,
@@ -100,6 +123,8 @@ export function AgentChats({
 	onChat,
 	pinned,
 	pinnedOpen = false,
+	trabajo: trabajoFilter,
+	onTrabajo,
 	children,
 }: {
 	agentId: number;
@@ -112,26 +137,40 @@ export function AgentChats({
 	pinned?: { href: string; title: string; sub: string; principal: boolean; live?: boolean; origin?: string | null };
 	/** It is the one open: `children` (its chat and turn) take the right side. */
 	pinnedOpen?: boolean;
+	/** The trabajo the list is filtered by (a message's trabajo, clicked): held by the agent's page. */
+	trabajo?: number | null;
+	onTrabajo?: (trabajo: number | null) => void;
 	children?: ReactNode;
 }) {
 	const [chats, setChats] = useState<ChatRow[] | null>(null);
-	const [trabajos, setTrabajos] = useState<{ id: number; title: string; status: string }[]>([]);
-	// In all of its chats, one trabajo picked (a trabajo's page has its own).
+	// Without a page holding it, the filter lives here.
 	const [picked, setPicked] = useState<number | null>(null);
-	const trabajo = conversationId ?? picked ?? undefined;
+	const trabajo = conversationId ?? (onTrabajo ? trabajoFilter : picked) ?? undefined;
+	const pickTrabajo = (id: number | null) => {
+		setChats(null);
+		(onTrabajo ?? setPicked)(id);
+	};
 	const [error, setError] = useState('');
 	const [query, setQuery] = useState('');
 	const [filter, setFilter] = useState<'all' | 'real' | 'sim'>('all');
+	// The list, expanded or a narrow column of avatars; remembered in this browser.
+	const [compact, setCompact] = useState(readCompact);
+	const toggleCompact = () =>
+		setCompact((v) => {
+			try {
+				localStorage.setItem(COMPACT, v ? '0' : '1');
+			} catch {
+				/* blocked storage: it lasts for this page */
+			}
+			return !v;
+		});
 	useEffect(() => {
 		let gone = false;
 		const load = () =>
-			api<{ chats: ChatRow[]; trabajos: { id: number; title: string; status: string }[] }>(
-				`/agents/${agentId}/chats${trabajo ? `?conversation=${trabajo}` : ''}`,
-			)
+			api<{ chats: ChatRow[] }>(`/agents/${agentId}/chats${trabajo ? `?conversation=${trabajo}` : ''}`)
 				.then((r) => {
 					if (gone) return;
 					setChats(r.chats);
-					setTrabajos(r.trabajos);
 					setError('');
 				})
 				.catch((e) => !gone && setError((e as Error).message));
@@ -152,152 +191,225 @@ export function AgentChats({
 		);
 	}, [chats, query, filter]);
 	const open = pinnedOpen ? null : (chats?.find((c) => c.id === chat) ?? null);
+	// The open chat is a screen that slides in over the pane, and out on going back.
+	const paneOpen = !!(open || pinnedOpen);
+	const slide = useSlidePhase(paneOpen);
+	const lastPane = useRef<ReactNode>(null);
+	const pane = pinnedOpen ? (
+		<>
+			<button type="button" className="chats-pane-back" onClick={() => onChat(null)}>
+				<ArrowLeft aria-hidden="true" />
+				Chats
+			</button>
+			{children}
+		</>
+	) : open ? (
+		<ChatThread
+			key={open.id}
+			agentId={agentId}
+			agentName={agentName}
+			chat={open}
+			conversationId={trabajo}
+			onBack={() => onChat(null)}
+			onTrabajo={conversationId ? undefined : (id) => pickTrabajo(id)}
+		/>
+	) : null;
+	if (paneOpen) lastPane.current = pane;
+	/** A row's avatar; compact, the row is only this, with its name in a tooltip. Always wrapped (only
+	 * closed while expanded), so the row stays mounted and its label fades as the list narrows. */
+	const tip = (name: string, row: ReactNode) => (
+		<Tooltip {...(compact ? {} : { open: false })}>
+			<TooltipTrigger asChild>{row}</TooltipTrigger>
+			<TooltipContent side="right">{name}</TooltipContent>
+		</Tooltip>
+	);
+	const filterMenu = anySim && (
+		<DropdownMenu>
+			<DropdownMenuTrigger asChild>
+				<Button
+					variant="outline"
+					size={filter === 'all' ? 'icon' : 'default'}
+					className="shrink-0"
+					aria-label={`Filtrar chats: ${FILTERS[filter]}`}
+					title="Filtrar chats"
+				>
+					<ListFilter aria-hidden="true" />
+					{filter !== 'all' && <span>{FILTERS[filter]}</span>}
+				</Button>
+			</DropdownMenuTrigger>
+			<DropdownMenuContent align="end">
+				<DropdownMenuRadioGroup value={filter} onValueChange={(v) => setFilter(v as typeof filter)}>
+					{(Object.keys(FILTERS) as (keyof typeof FILTERS)[]).map((f) => (
+						<DropdownMenuRadioItem key={f} value={f}>
+							{FILTERS[f]}
+						</DropdownMenuRadioItem>
+					))}
+				</DropdownMenuRadioGroup>
+			</DropdownMenuContent>
+		</DropdownMenu>
+	);
+	const compactToggle = (
+		<Button
+			variant="ghost"
+			size="icon-sm"
+			className="shrink-0 text-muted-foreground"
+			aria-label={compact ? 'Expandir la lista de chats' : 'Compactar la lista de chats'}
+			title={compact ? 'Expandir la lista de chats' : 'Compactar la lista de chats'}
+			onClick={toggleCompact}
+		>
+			{compact ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
+		</Button>
+	);
+	const trabajoChip = !conversationId && trabajo && (
+		<span className="chats-filter-chip">
+			<Briefcase aria-hidden="true" />
+			{compact ? `#${trabajo}` : `Trabajo #${trabajo}`}
+			<button
+				type="button"
+				aria-label={`Quitar el filtro del trabajo #${trabajo}`}
+				title="Quitar el filtro"
+				onClick={() => pickTrabajo(null)}
+			>
+				<X aria-hidden="true" />
+			</button>
+		</span>
+	);
 	return (
-		<div className="chats" data-open={open || pinnedOpen ? '' : undefined}>
+		<div className="chats" data-open={paneOpen ? '' : undefined} data-compact={compact || undefined}>
 			<aside className="chats-list" aria-label="Chats">
 				<div className="chats-list-head">
-					<div className="relative">
-						<Search className="chats-search-icon" aria-hidden="true" />
-						<Input
-							value={query}
-							onChange={(e) => setQuery(e.target.value)}
-							placeholder="Buscar un chat o mensaje"
-							aria-label="Buscar un chat o mensaje"
-							className="pl-8"
-						/>
+					<div className="chats-head-bar">
+						{/* Search and filter fade out as the list narrows (they stay mounted for the animation). */}
+						<div className="chats-head-tools chats-label" inert={compact || undefined}>
+							<div className="relative min-w-0 flex-1">
+								<Search className="chats-search-icon" aria-hidden="true" />
+								<Input
+									value={query}
+									onChange={(e) => setQuery(e.target.value)}
+									placeholder="Buscar un chat o mensaje"
+									aria-label="Buscar un chat o mensaje"
+									className="pl-8"
+								/>
+							</div>
+							{filterMenu}
+						</div>
+						{compactToggle}
 					</div>
-					{!conversationId && trabajos.length > 0 && (
-						<OptionSelect
-							label="Trabajo"
-							value={picked ? String(picked) : 'all'}
-							onValueChange={(v) => {
-								setChats(null);
-								setPicked(v === 'all' ? null : Number(v));
-							}}
-							options={[
-								{ id: 'all', label: 'Todos los trabajos' },
-								...trabajos.map((t) => ({
-									id: String(t.id),
-									label: `#${t.id} · ${t.title}${t.status === 'open' ? '' : ' (terminado)'}`,
-								})),
-							]}
-						/>
-					)}
-					{anySim && (
-						<Tabs value={filter} onValueChange={(v) => setFilter(v as typeof filter)}>
-							<TabsList aria-label="Qué chats" className="w-full">
-								<TabsTrigger value="all">Todos</TabsTrigger>
-								<TabsTrigger value="real">Reales</TabsTrigger>
-								<TabsTrigger value="sim">Simulados</TabsTrigger>
-							</TabsList>
-						</Tabs>
-					)}
+					{trabajoChip}
 				</div>
 				{error && (
 					<p role="alert" className="error px-3">
 						{error}
 					</p>
 				)}
-				{pinned && !query.trim() && filter !== 'sim' && (
-					<a href={pinned.href} className="chats-row chats-row-pinned" aria-current={pinnedOpen ? 'true' : undefined}>
-						<span className="chats-avatar">
-							<span className="encargo-avatar is-agent" aria-hidden="true">
-								{initials(agentName)}
+				{pinned &&
+					!query.trim() &&
+					filter !== 'sim' &&
+					tip(
+						pinned.title,
+						<a
+							href={pinned.href}
+							className="chats-row chats-row-pinned"
+							aria-current={pinnedOpen ? 'true' : undefined}
+							aria-label={compact ? pinned.title : undefined}
+						>
+							<span className="chats-avatar">
+								<span className="encargo-avatar is-agent" aria-hidden="true">
+									{initials(agentName)}
+								</span>
+								<ChannelBadge origin={pinned.origin} />
+								{compact && pinned.live && <span className="chats-dot" aria-hidden="true" />}
 							</span>
-							<ChannelBadge origin={pinned.origin} />
-						</span>
-						<span className="min-w-0 flex-1">
-							<span className="chats-row-top">
-								<span className="chats-row-name">{pinned.title}</span>
-								{pinned.principal ? (
-									<Crown className="chats-row-crown" aria-label="Conversación principal" />
-								) : (
-									<Pin className="chats-row-pin" aria-label="Fijada" />
-								)}
-							</span>
-							<span className="chats-row-bottom">
-								<span className="chats-row-last">
-									{pinned.live && <LoaderCircle className="animate-spin" aria-label="Trabajando" />}
-									<span className="truncate">{pinned.sub}</span>
+							<span className="chats-label min-w-0 flex-1">
+								<span className="chats-row-top">
+									<span className="chats-row-name">{pinned.title}</span>
+									{pinned.principal ? (
+										<Crown className="chats-row-crown" aria-label="Conversación principal" />
+									) : (
+										<Pin className="chats-row-pin" aria-label="Fijada" />
+									)}
+								</span>
+								<span className="chats-row-bottom">
+									<span className="chats-row-last">
+										{pinned.live && <LoaderCircle className="animate-spin" aria-label="Trabajando" />}
+										<span className="truncate">{pinned.sub}</span>
+									</span>
 								</span>
 							</span>
-						</span>
-					</a>
-				)}
+						</a>,
+					)}
 				{!chats ? (
 					<p role="status" className="muted small px-3 py-2">
-						Cargando sus chats…
+						{compact ? '…' : 'Cargando sus chats…'}
 					</p>
 				) : !shown.length ? (
-					<p className="muted small px-3 py-2">
-						{chats.length
-							? 'Ningún chat coincide.'
-							: trabajo
-								? 'En este trabajo el agente no ha hablado por WhatsApp con nadie.'
-								: 'El agente todavía no ha hablado por WhatsApp con nadie.'}
-					</p>
+					!compact && (
+						<p className="muted small px-3 py-2">
+							{chats.length
+								? 'Ningún chat coincide.'
+								: trabajo
+									? 'En este trabajo el agente no ha hablado por WhatsApp con nadie.'
+									: 'El agente todavía no ha hablado por WhatsApp con nadie.'}
+						</p>
+					)
 				) : (
 					<ul className="chats-rows">
 						{shown.map((c) => (
 							<li key={c.id}>
-								<button
-									type="button"
-									className="chats-row"
-									aria-current={c.id === chat ? 'true' : undefined}
-									onClick={() => onChat(c.id)}
-								>
-									<span className="chats-avatar">
-										<span className={cn('encargo-avatar', c.simulated && 'is-sim')} aria-hidden="true">
-											{initials(c.name)}
-										</span>
-										<ChannelBadge origin="whatsapp" />
-									</span>
-									<span className="min-w-0 flex-1">
-										<span className="chats-row-top">
-											<span className="chats-row-name">{c.name}</span>
-											{c.last && <span className="chats-row-when">{when(c.last.at)}</span>}
-										</span>
-										<span className="chats-row-bottom">
-											<span className="chats-row-last">
-												{c.last?.direction === 'out' && <CheckCheck aria-label="El agente:" />}
-												<span className="truncate">
-													{c.last
-														? `${c.last.direction === 'in' && c.kind === 'group' && c.last.author !== c.name ? `${c.last.author}: ` : ''}${c.last.text}`
-														: 'Sin mensajes'}
-												</span>
+								{tip(
+									c.name,
+									<button
+										type="button"
+										className="chats-row"
+										aria-current={c.id === chat ? 'true' : undefined}
+										aria-label={compact ? c.name : undefined}
+										onClick={() => onChat(c.id)}
+									>
+										<span className="chats-avatar">
+											<span className={cn('encargo-avatar', c.simulated && 'is-sim')} aria-hidden="true">
+												{initials(c.name)}
 											</span>
-											{c.simulated && <FlaskConical className="chats-row-sim" aria-label="Simulado" />}
-											{c.active && <Handshake className="chats-row-encargo" aria-label="Encargo activo" />}
+											<ChannelBadge origin="whatsapp" />
+											{compact && c.active && <span className="chats-dot" aria-hidden="true" />}
 										</span>
-									</span>
-								</button>
+										<span className="chats-label min-w-0 flex-1">
+											<span className="chats-row-top">
+												<span className="chats-row-name">{c.name}</span>
+												{c.last && <span className="chats-row-when">{when(c.last.at)}</span>}
+											</span>
+											<span className="chats-row-bottom">
+												<span className="chats-row-last">
+													{c.last?.direction === 'out' && <CheckCheck aria-label="El agente:" />}
+													<span className="truncate">
+														{c.last
+															? `${c.last.direction === 'in' && c.kind === 'group' && c.last.author !== c.name ? `${c.last.author}: ` : ''}${c.last.text}`
+															: 'Sin mensajes'}
+													</span>
+												</span>
+												{c.simulated && <FlaskConical className="chats-row-sim" aria-label="Simulado" />}
+												{c.active && <Handshake className="chats-row-encargo" aria-label="Encargo activo" />}
+											</span>
+										</span>
+									</button>,
+								)}
 							</li>
 						))}
 					</ul>
 				)}
 			</aside>
 			<section className="chats-pane" aria-label={open ? `Chat con ${open.name}` : 'Chat'}>
-				{pinnedOpen ? (
-					<>
-						<button type="button" className="chats-pane-back" onClick={() => onChat(null)}>
-							<ArrowLeft aria-hidden="true" />
-							Chats
-						</button>
-						{children}
-					</>
-				) : open ? (
-					<ChatThread
-						key={open.id}
-						agentId={agentId}
-						agentName={agentName}
-						chat={open}
-						conversationId={trabajo}
-						onBack={() => onChat(null)}
-					/>
-				) : (
-					<div className="chats-empty">
-						<MessagesSquare aria-hidden="true" />
-						<p>{chat && chats ? 'Ese chat no está aquí.' : 'Elige un chat para verlo.'}</p>
+				<div className="chats-empty">
+					<MessagesSquare aria-hidden="true" />
+					<p>{chat && chats && !open ? 'Ese chat no está aquí.' : 'Elige un chat para verlo.'}</p>
+				</div>
+				{slide.shown && (
+					<div
+						className="slide-panel chats-pane-screen"
+						data-phase={slide.phase}
+						onAnimationEnd={slide.onAnimationEnd}
+						inert={!paneOpen || undefined}
+					>
+						{paneOpen ? pane : lastPane.current}
 					</div>
 				)}
 			</section>
@@ -311,12 +423,15 @@ function ChatThread({
 	chat,
 	conversationId,
 	onBack,
+	onTrabajo,
 }: {
 	agentId: number;
 	agentName: string;
 	chat: ChatRow;
 	conversationId?: number;
 	onBack: () => void;
+	/** A message's trabajo, clicked: the chats list filters by it. */
+	onTrabajo?: (trabajo: number) => void;
 }) {
 	const [lines, setLines] = useState<Line[]>([]);
 	const [loaded, setLoaded] = useState(false);
@@ -427,11 +542,6 @@ function ChatThread({
 										</span>
 									</p>
 								)}
-								{m.conversation_id && (!prev || prev.conversation_id !== m.conversation_id) && (
-									<p className="chats-context">
-										<a href={`#/agent/${agentId}/job/${m.conversation_id}`}>Trabajo #{m.conversation_id}</a>
-									</p>
-								)}
 								{m.delegation_id && (!prev || prev.delegation_id !== m.delegation_id) && (
 									<p className="chats-context">
 										<Handshake aria-hidden="true" />
@@ -465,6 +575,22 @@ function ChatThread({
 										<p className="break-words whitespace-pre-wrap">{m.text}</p>
 										{m.files?.length ? <p className="encargo-files">{m.files.join(', ')}</p> : null}
 										<p className="encargo-time">
+											{m.conversation_id &&
+												(onTrabajo ? (
+													<button
+														type="button"
+														className="chats-msg-job"
+														title={`Ver los chats del trabajo #${m.conversation_id}`}
+														aria-label={`Trabajo #${m.conversation_id}: ver sus chats`}
+														onClick={() => onTrabajo(m.conversation_id!)}
+													>
+														<Briefcase aria-hidden="true" />#{m.conversation_id}
+													</button>
+												) : (
+													<a className="chats-msg-job" href={`#/agent/${agentId}/job/${m.conversation_id}`}>
+														<Briefcase aria-hidden="true" />#{m.conversation_id}
+													</a>
+												))}
 											{m.backfilled && ours && <span title="Sólo se guardó su inicio">inicio · </span>}
 											{time(m.at)}
 										</p>

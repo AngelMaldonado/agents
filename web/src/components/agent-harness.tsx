@@ -177,7 +177,7 @@ export function AgentHarness({
 	const skills: Doc[] = (h?.skills ?? []).map((s) => ({
 		key: `skill:${s.name}`,
 		title: s.name,
-		hint: `${s.description} Se cambia en Automejora.`,
+		hint: `${s.description} Se cambia pidiéndoselo al agente en el chat.`,
 		text: s.instructions,
 	}));
 	return (
@@ -202,7 +202,7 @@ export function AgentHarness({
 							<h2 id="harness-title">Harness</h2>
 							<p className="mt-1 text-xs text-muted-foreground">
 								{h
-									? `Manifiesto v${h.version} · revisión ${current.config_revision}. Skills, MCP, herramientas y plugins se cambian en Automejora: se prueban y se aprueban antes de aplicarse.`
+									? `Manifiesto v${h.version} · revisión ${current.config_revision}. Skills, MCP, herramientas y plugins se piden al agente en el chat; tú apruebas cada instalación ahí.`
 									: 'Sin harness aprobado todavía.'}
 							</p>
 						</div>
@@ -374,10 +374,8 @@ function DocTiles({ docs, onOpen }: { docs: Doc[]; onOpen: (doc: Doc) => void })
 	);
 }
 
-/** The definition's revisions; restoring prepares a draft in Automejora (it must be tested and approved). */
+/** The definition's revisions, read only. */
 export function Revisions({
-	agent,
-	mine,
 	current,
 	revisions,
 }: {
@@ -386,56 +384,17 @@ export function Revisions({
 	current: number | undefined;
 	revisions?: { revision: number; name: string; model: string; created_at: number }[];
 }) {
-	const [restoring, setRestoring] = useState<number | null>(null);
-	const [error, setError] = useState('');
 	if (!revisions?.length) return null;
-	const restore = async (revision: number) => {
-		setRestoring(revision);
-		setError('');
-		try {
-			const r = await api<{ design: { id: string } }>('/designs', {
-				body: { agentId: agent.id, model: agent.model, revision },
-			});
-			location.hash = `/agent/${agent.id}/improve/${r.design.id}`;
-		} catch (e) {
-			setError((e as Error).message);
-		} finally {
-			setRestoring(null);
-		}
-	};
 	return (
 		<Category title="Revisiones">
-			<p className="text-xs text-muted-foreground">
-				Restaurar prepara un borrador en Automejora: debes probarlo y aprobarlo. No deshace archivos ni efectos externos
-				ni reinicia la conversación.
-			</p>
 			<ul className="grid gap-2 text-xs">
 				{revisions.map((r) => (
-					<li key={r.revision} className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-						<span className="min-w-0 break-words">
-							Revisión {r.revision} · {r.name} · {r.model}
-							{r.revision === current ? ' · Vigente' : ''}
-						</span>
-						{mine && r.revision !== current && (
-							<Button
-								type="button"
-								variant="outline"
-								size="xs"
-								disabled={restoring !== null}
-								onClick={() => void restore(r.revision)}
-								aria-label={`Preparar restauración revisión ${r.revision}`}
-							>
-								{restoring === r.revision ? 'Preparando…' : 'Restaurar'}
-							</Button>
-						)}
+					<li key={r.revision} className="min-w-0 break-words">
+						Revisión {r.revision} · {r.name} · {r.model}
+						{r.revision === current ? ' · Vigente' : ''}
 					</li>
 				))}
 			</ul>
-			{error && (
-				<p role="alert" className="error">
-					{error}
-				</p>
-			)}
 		</Category>
 	);
 }

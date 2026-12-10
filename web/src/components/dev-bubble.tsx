@@ -1,4 +1,4 @@
-// Development only: a bubble with what helps see the UI move. Today: the trabajo cards' animations
+// Development only: the app header's «Desarrollo» button, with what helps see the UI move. Today: the trabajo cards' animations
 // (lib/card-preview), played on the first card or on all, without touching data.
 import { FlaskConical, Play, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -19,16 +19,18 @@ export function DevBubble() {
 	return (
 		<Popover>
 			<PopoverTrigger asChild>
-				<button
-					type="button"
-					className={cn('dev-bubble', active(p) && 'is-on')}
+				<Button
+					variant="outline"
+					size="sm"
+					className={cn('dev-bubble hidden sm:inline-flex', active(p) && 'is-on')}
 					aria-label="Desarrollo: animaciones de las tarjetas"
-					title="Desarrollo"
+					title="Sólo en desarrollo"
 				>
 					<FlaskConical aria-hidden="true" />
-				</button>
+					Desarrollo
+				</Button>
 			</PopoverTrigger>
-			<PopoverContent side="top" align="end" className="w-72 text-sm">
+			<PopoverContent side="bottom" align="end" className="w-72 text-sm">
 				<p className="font-medium">Animaciones de tarjetas</p>
 				<p className="mt-0.5 text-2xs text-muted-foreground">Sólo en desarrollo; no cambia datos.</p>
 				<div className="mt-3 grid gap-2">

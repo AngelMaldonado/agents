@@ -117,8 +117,8 @@ export function AgentDelegations({
 						<InfoTip label="Qué es un encargo">
 							Una conversación por WhatsApp que el agente delega a la plataforma, con una plantilla de su contrato: la
 							plataforma habla con el contacto por su cuenta, sin el nombre del agente ni mensajes de sistema, y le
-							devuelve al agente lo que obtuvo. Las plantillas se agregan en Automejora; el contacto, en Canales → Quién
-							le escribe por WhatsApp (contacto externo).
+							devuelve al agente lo que obtuvo. Las plantillas se le piden al agente en el chat; el contacto, en Canales
+							→ Quién le escribe por WhatsApp (contacto externo).
 						</InfoTip>
 					</h2>
 					{error && (
@@ -166,7 +166,7 @@ export function AgentDelegations({
 						<p className="muted">
 							{conversationId
 								? 'En este trabajo no ha lanzado encargos.'
-								: 'Este agente no ha lanzado encargos. Para que pueda, pídele en Automejora una plantilla de encargo (por ejemplo, «cotizar con la carnicería») y enciende al contacto en Canales.'}
+								: 'Este agente no ha lanzado encargos. Para que pueda, pídele en el chat una plantilla de encargo (por ejemplo, «cotizar con la carnicería») y enciende al contacto en Canales.'}
 						</p>
 					)}
 				</section>

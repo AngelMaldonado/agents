@@ -1,5 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { JobTab } from '@/components/job-hub';
+import type { PageSection } from './AgentView';
+import type { AgentSettingsTab } from './AgentSettings';
 import { api, type Agent, type Person, type PublicSettings } from './api';
 import { connect, onTask, useConnected } from './live';
 import { Entry, Invite } from './Entry';
@@ -9,6 +11,8 @@ import { Toaster } from '@/components/ui/sonner';
 import { AppShell } from '@/components/app-shell';
 import { AppSettings, type SettingsTab } from '@/components/app-settings';
 import { Skeleton } from '@/components/ui/skeleton';
+import { useSlidePhase } from '@/lib/use-slide-phase';
+import { ErrorBoundary } from '@/components/error-boundary';
 
 // Keep the markdown renderer and detailed agent controls out of the initial gallery bundle.
 const AgentView = lazy(() => import('./AgentView').then((module) => ({ default: module.AgentView })));
@@ -26,21 +30,51 @@ function useHash() {
 const go = (path: string) => (location.hash = path);
 
 export function App() {
-	const hash = useHash();
+	const rawHash = useHash();
+	// The old pages are sections of Configuración now: their links (and #/settings/<tab>) open it over the
+	// route the person came from (an agent's Canales, say), or over the gallery on a direct load.
+	const settingsRoute = /^\/(settings(\/[a-z]+)?|monitor|admin)$/i;
+	const lastRoute = useRef<string | null>(null);
+	// Meanwhile the page under it stays the one they came from: an open agent does not slide out and back.
+	const hash = settingsRoute.test(rawHash) && lastRoute.current ? lastRoute.current : rawHash;
 	const [me, setMe] = useState<Person | null | undefined>(undefined);
 	const [pinIsSet, setPinIsSet] = useState(false);
 	const [settings, setSettings] = useState<PublicSettings | null>(null);
 	const [agents, setAgents] = useState<Agent[]>([]);
 	const connected = useConnected();
 	const [settingsTab, setSettingsTab] = useState<SettingsTab | null>(null);
-	// The old pages are sections of Configuración now: their links open it over the gallery.
+	// An agent opens as a panel that slides in over the gallery, inside the main container (agents#30).
+	const agentRoute = /^\/agent\/\d+(?:\/|$)/i.test(hash);
+	const agentSlide = useSlidePhase(agentRoute);
+	/** What the panel showed last: it stays on screen while it slides out. */
+	const lastPanel = useRef<ReactNode>(null);
 	useEffect(() => {
-		const tab = ({ '/settings': 'ai', '/monitor': 'monitor', '/admin': 'admin' } as const)[
-			hash as '/settings' | '/monitor' | '/admin'
-		];
+		if (!settingsRoute.test(rawHash)) lastRoute.current = rawHash;
+	}, [rawHash]);
+	useEffect(() => {
+		// #/settings/<tab> opens that tab (Canales links to #/settings/whatsapp).
+		const deep = rawHash.match(/^\/settings\/(ai|access|whatsapp|monitor|admin)$/i)?.[1]?.toLowerCase() as
+			SettingsTab | undefined;
+		const tab =
+			deep ??
+			({ '/settings': 'ai', '/monitor': 'monitor', '/admin': 'admin' } as const)[
+				rawHash as '/settings' | '/monitor' | '/admin'
+			];
 		if (!tab) return;
 		setSettingsTab(tab);
-		history.replaceState(null, '', '#/');
+		history.replaceState(null, '', `#${lastRoute.current ?? '/'}`);
+		dispatchEvent(new HashChangeEvent('hashchange'));
+	}, [rawHash]);
+
+	// An agent route nobody knows (an old link such as /improve, a typo) lands on that agent's chat.
+	useEffect(() => {
+		const known =
+			/^\/agent\/\d+(?:\/chat\/\d+|\/(browser|terminal|desktop)|\/job\/\d+(?:\/(flujo|saga|conversaciones|encargos)(?:\/(\d+|s?[gde]:\d{8,15}))?)?|\/(whatsapp|mensajes)(?:\/(s?[gde]:\d{8,15}))?|\/artifact\/\d+\/[^/]+|\/(artefactos|programado|apps|canales|boveda|trabajos)|\/ajustes(?:\/(general|aprendizajes|avanzado))?)?$/i;
+		const agent = hash.match(/^\/agent\/(\d+)\/(.+)$/i);
+		if (!agent || known.test(hash)) return;
+		// Canales was a tab of Ajustes before it became a section of its own.
+		const to = /^ajustes\/canales$/i.test(agent[2]) ? '/canales' : '';
+		history.replaceState(null, '', `#/agent/${agent[1]}${to}`);
 		dispatchEvent(new HashChangeEvent('hashchange'));
 	}, [hash]);
 
@@ -94,9 +128,15 @@ export function App() {
 
 	const designerMatch = hash.match(/^\/new(?:\/([\da-f-]+))?$/i);
 	const agentMatch = hash.match(
-		/^\/agent\/(\d+)(?:\/(improve)(?:\/([\da-f-]+))?|\/chat\/(\d+)|\/(browser|terminal|desktop)|\/job\/(\d+)(?:\/(flujo|saga|conversaciones|encargos)(?:\/(\d+|s?[gde]:\d{8,15}))?)?|\/(whatsapp)(?:\/(s?[gde]:\d{8,15}))?)?$/i,
+		/^\/agent\/(\d+)(?:\/chat\/(\d+)|\/(browser|terminal|desktop)|\/job\/(\d+)(?:\/(flujo|saga|conversaciones|encargos)(?:\/(\d+|s?[gde]:\d{8,15}))?)?|\/(whatsapp|mensajes)(?:\/(s?[gde]:\d{8,15}))?)?$/i,
 	);
 	const artifactMatch = hash.match(/^\/agent\/(\d+)\/artifact\/(\d+)\/([^/]+)$/i);
+	// The agent sidebar's sections (agents#30 M1); Ajustes takes its tab after it.
+	const sectionMatch = hash.match(
+		/^\/agent\/(\d+)\/(?:(artefactos|programado|apps|canales|boveda|trabajos)|(ajustes)(?:\/(general|aprendizajes|avanzado))?)$/i,
+	);
+	// Any other route of an agent lands on its chat (unknownAgentRoute, below).
+	const anyAgentMatch = hash.match(/^\/agent\/(\d+)(?:\/.*)?$/i);
 	let artifact = null;
 	if (artifactMatch) {
 		try {
@@ -105,12 +145,50 @@ export function App() {
 			/* Invalid URL stays an unavailable route. */
 		}
 	}
-	const agentId = Number(agentMatch?.[1] ?? artifactMatch?.[1]);
+	const agentId = Number(agentMatch?.[1] ?? artifactMatch?.[1] ?? sectionMatch?.[1] ?? anyAgentMatch?.[1]);
 	const agent = agents.find((a) => a.id === agentId);
 	const changed = async () => {
 		await loadMe();
 		await loadAgents();
 	};
+
+	const panel = agent ? (
+		<Suspense
+			fallback={
+				<div className="page" role="status">
+					Cargando agente…
+				</div>
+			}
+		>
+			<AgentView
+				key={agent.id}
+				agent={agent}
+				me={me}
+				settings={settings}
+				chatId={agentMatch?.[2] ? Number(agentMatch[2]) : undefined}
+				computer={agentMatch?.[3]?.toLowerCase() as 'browser' | 'terminal' | 'desktop' | undefined}
+				jobId={agentMatch?.[4] ? Number(agentMatch[4]) : undefined}
+				jobTab={agentMatch?.[5]?.toLowerCase() as JobTab | undefined}
+				jobItem={agentMatch?.[6] && /^\d+$/.test(agentMatch[6]) ? Number(agentMatch[6]) : undefined}
+				jobChat={agentMatch?.[6] && !/^\d+$/.test(agentMatch[6]) ? agentMatch[6].toLowerCase() : undefined}
+				whatsapp={!!agentMatch?.[7]}
+				whatsappChat={agentMatch?.[8]?.toLowerCase()}
+				artifact={artifact}
+				section={
+					(sectionMatch?.[2]?.toLowerCase() ?? (sectionMatch?.[3] ? 'ajustes' : undefined)) as PageSection | undefined
+				}
+				settingsTab={sectionMatch?.[4]?.toLowerCase() as AgentSettingsTab | undefined}
+				onRoute={(suffix) => go(`/agent/${agent.id}${suffix}`)}
+				onBack={() => go('/')}
+				onChanged={changed}
+			/>
+		</Suspense>
+	) : (
+		<div className="page">
+			<p className="muted">Ese agente no existe o no es tuyo.</p>
+		</div>
+	);
+	if (agentRoute) lastPanel.current = panel;
 
 	return (
 		<ComputerUpdatesProvider key={me.id} personId={me.id} imageRef={settings.sandboxImage} onChanged={loadAgents}>
@@ -140,70 +218,51 @@ export function App() {
 					pinIsSet={pinIsSet}
 					onChanged={changed}
 				/>
-				{designerMatch ? (
-					<Suspense
-						fallback={
-							<div className="page" role="status">
-								Cargando diseñador…
-							</div>
-						}
-					>
-						<AgentDesigner
-							settings={settings}
-							designId={designerMatch[1]}
-							onDraft={(id) => go(`/new/${id}`)}
-							onApplied={async (id) => {
-								await loadAgents();
-								go(`/agent/${id}`);
-							}}
-							onBack={() => {
-								void loadAgents();
-								go('/');
-							}}
-						/>
-					</Suspense>
-				) : agent ? (
-					<Suspense
-						fallback={
-							<div className="page" role="status">
-								Cargando agente…
-							</div>
-						}
-					>
-						<AgentView
-							key={agent.id}
-							agent={agent}
-							me={me}
-							settings={settings}
-							improving={!!agentMatch?.[2]}
-							designId={agentMatch?.[3]}
-							chatId={agentMatch?.[4] ? Number(agentMatch[4]) : undefined}
-							computer={agentMatch?.[5]?.toLowerCase() as 'browser' | 'terminal' | 'desktop' | undefined}
-							jobId={agentMatch?.[6] ? Number(agentMatch[6]) : undefined}
-							jobTab={agentMatch?.[7]?.toLowerCase() as JobTab | undefined}
-							jobItem={agentMatch?.[8] && /^\d+$/.test(agentMatch[8]) ? Number(agentMatch[8]) : undefined}
-							jobChat={agentMatch?.[8] && !/^\d+$/.test(agentMatch[8]) ? agentMatch[8].toLowerCase() : undefined}
-							whatsapp={!!agentMatch?.[9]}
-							whatsappChat={agentMatch?.[10]?.toLowerCase()}
-							artifact={artifact}
-							onRoute={(suffix) => go(`/agent/${agent.id}${suffix}`)}
-							onBack={() => go('/')}
-							onChanged={changed}
-						/>
-					</Suspense>
-				) : agentMatch || artifactMatch ? (
-					<div className="page">
-						<p className="muted">Ese agente no existe o no es tuyo.</p>
-					</div>
-				) : (
-					<Gallery
-						agents={agents}
-						me={me}
-						settings={settings}
-						onOpen={(id) => go(`/agent/${id}`)}
-						onChanged={loadAgents}
-					/>
-				)}
+				<div className="slide-stage">
+					{/* Under an open agent nothing renders, except while its panel slides in. */}
+					{(!agentRoute || agentSlide.phase === 'in') && (
+						<div className="slide-base" inert={agentRoute || undefined}>
+							{designerMatch ? (
+								<Suspense
+									fallback={
+										<div className="page" role="status">
+											Cargando diseñador…
+										</div>
+									}
+								>
+									<AgentDesigner
+										settings={settings}
+										designId={designerMatch[1]}
+										onDraft={(id) => go(`/new/${id}`)}
+										onApplied={async (id) => {
+											await loadAgents();
+											go(`/agent/${id}`);
+										}}
+										onBack={() => {
+											void loadAgents();
+											go('/');
+										}}
+									/>
+								</Suspense>
+							) : (
+								<Gallery
+									agents={agents}
+									me={me}
+									settings={settings}
+									onOpen={(id) => go(`/agent/${id}`)}
+									onChanged={loadAgents}
+								/>
+							)}
+						</div>
+					)}
+					{(agentRoute || (agentSlide.shown && !designerMatch)) && (
+						<div className="slide-panel" data-phase={agentSlide.phase} onAnimationEnd={agentSlide.onAnimationEnd}>
+							<ErrorBoundary resetKey={hash} label="Algo falló al mostrar este agente.">
+								{agentRoute ? panel : lastPanel.current}
+							</ErrorBoundary>
+						</div>
+					)}
+				</div>
 			</AppShell>
 		</ComputerUpdatesProvider>
 	);

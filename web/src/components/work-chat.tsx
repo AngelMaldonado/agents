@@ -75,7 +75,7 @@ type Props = {
 	directs?: (t: Task) => boolean;
 	/** Under the input (the chat view: who ran its work, for how long, at what cost), in place of the default hint. */
 	footer?: ReactNode;
-	/** Next to «Adjuntar» (the chat view: the button that opens the work panel, like Automejora's contract). */
+	/** Next to «Adjuntar» (the chat view: the button that opens the work's modal). */
 	composerActions?: ReactNode;
 };
 type ChatContext = {

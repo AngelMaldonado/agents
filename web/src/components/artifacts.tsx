@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Markdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import DOMPurify from 'dompurify';
-import { Copy, Download, FileText, Image, Table2 } from 'lucide-react';
+import { Code2, Copy, Download, Eye, FileText, Image, Table2 } from 'lucide-react';
 import { api, type Artifact } from '@/api';
 import { artifactFileUrl, artifactUrl, csvPreview, isolatedHtml, linkedArtifact } from '@/lib/artifacts';
 import { Button } from './ui/button';
@@ -137,7 +137,7 @@ export function ArtifactDrawer({
 			}}
 		>
 			<DialogContent
-				className="artifact-drawer inset-y-0 right-0 left-auto top-0 flex h-svh max-h-svh w-full max-w-full translate-x-0 translate-y-0 flex-col gap-0 overflow-hidden rounded-none p-0 sm:w-[min(90vw,64rem)] sm:max-w-none"
+				className="artifact-modal flex h-[min(85svh,calc(100svh-2rem))] w-[calc(100vw-2rem)] max-w-none flex-col gap-0 overflow-hidden p-0 sm:w-[min(90vw,90rem)] sm:max-w-none"
 				onOpenAutoFocus={() => {
 					opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 				}}
@@ -209,6 +209,7 @@ function withHeadStyles(raw: string) {
 	return styles + doc.body.innerHTML;
 }
 function PreviewContent({ preview: p }: { preview: Preview }) {
+	const [code, setCode] = useState(false);
 	const csv = useMemo(() => (p.kind === 'csv' && p.text !== null ? csvPreview(p.text) : null), [p]);
 	const html = useMemo(
 		() =>
@@ -262,16 +263,39 @@ function PreviewContent({ preview: p }: { preview: Preview }) {
 	if (p.kind === 'html' && html)
 		return (
 			<>
-				<p className="shrink-0 border-b px-4 py-2 text-2xs text-muted-foreground">
-					HTML estático sanitizado y aislado: sin scripts, formularios, navegación ni recursos externos.
-				</p>
-				<iframe
-					title={`Vista previa de ${p.name}`}
-					sandbox=""
-					referrerPolicy="no-referrer"
-					srcDoc={html}
-					className="min-h-0 w-full flex-1 border-0 bg-white"
-				/>
+				<div className="flex shrink-0 items-center gap-3 border-b px-4 py-2">
+					<p className="min-w-0 flex-1 text-2xs text-muted-foreground">
+						HTML aislado: sin scripts, formularios, navegación ni recursos externos.
+					</p>
+					<div className="flex shrink-0 gap-1" role="group" aria-label="Vista del HTML">
+						<Button
+							size="xs"
+							variant={code ? 'ghost' : 'secondary'}
+							aria-pressed={!code}
+							onClick={() => setCode(false)}
+						>
+							<Eye aria-hidden="true" />
+							Vista
+						</Button>
+						<Button size="xs" variant={code ? 'secondary' : 'ghost'} aria-pressed={code} onClick={() => setCode(true)}>
+							<Code2 aria-hidden="true" />
+							Código
+						</Button>
+					</div>
+				</div>
+				{code ? (
+					<ScrollArea type="auto" className="artifact-preview-scroll min-h-0 min-w-0 flex-1">
+						<pre className="p-5 font-mono text-xs whitespace-pre-wrap break-words">{p.text}</pre>
+					</ScrollArea>
+				) : (
+					<iframe
+						title={`Vista previa de ${p.name}`}
+						sandbox=""
+						referrerPolicy="no-referrer"
+						srcDoc={html}
+						className="min-h-0 w-full flex-1 border-0 bg-white"
+					/>
+				)}
 			</>
 		);
 	return (
