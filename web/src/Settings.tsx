@@ -256,11 +256,8 @@ function KeyRowForm({
 export function Vault({ agents, scope }: { agents: Agent[]; scope?: Agent }) {
 	const [creds, setCreds] = useState<Credential[]>([]);
 	const [uses, setUses] = useState<any[]>([]);
-	const empty = { name: '', loginUrl: '', username: '', password: '' };
-	const [form, setForm] = useState(empty);
 	const [adding, setAdding] = useState(false);
-	const saving = useSaving();
-	const [error, setError] = useState('');
+	const [initial, setInitial] = useState<{ name: string; loginUrl: string } | null>(null);
 	const load = () =>
 		api('/vault').then((r) => {
 			setCreds(r.credentials);
@@ -274,8 +271,7 @@ export function Vault({ agents, scope }: { agents: Agent[]; scope?: Agent }) {
 	const grant = async (c: Credential, next: number[]) =>
 		setCreds((await api(`/vault/${c.id}/grants`, { method: 'PUT', body: { agents: next } })).credentials);
 	const open = (c: Credential | null) => {
-		setError('');
-		setForm(c ? { ...empty, name: c.name, loginUrl: c.login_url } : empty);
+		setInitial(c ? { name: c.name, loginUrl: c.login_url } : null);
 		setAdding(true);
 	};
 	return (
@@ -369,85 +365,14 @@ export function Vault({ agents, scope }: { agents: Agent[]; scope?: Agent }) {
 					)}
 				</TableBody>
 			</Table>
-			<FormDialog
+			<VaultDialog
 				open={adding}
 				onOpenChange={setAdding}
-				title={creds.some((c) => c.name === form.name) ? `Reemplazar ${form.name}` : 'Agregar un acceso'}
-				description="Guardar con un nombre existente lo reemplaza; el usuario y la contraseña se vuelven a escribir."
-			>
-				<form
-					className="form"
-					onSubmit={async (e) => {
-						e.preventDefault();
-						setError('');
-						try {
-							await saving.run(
-								async () => {
-									let list: Credential[] = (await api('/vault', { body: form })).credentials;
-									// From an agent's settings, a new access is granted to that agent (and only to it).
-									const c = scope && list.find((x) => x.name.toLowerCase() === form.name.trim().toLowerCase());
-									if (c && !c.agents.includes(scope.id))
-										list = (
-											await api(`/vault/${c.id}/grants`, { method: 'PUT', body: { agents: [...c.agents, scope.id] } })
-										).credentials;
-									setCreds(list);
-								},
-								{ hold: true },
-							);
-							setAdding(false);
-						} catch (err) {
-							setError((err as Error).message);
-						}
-					}}
-				>
-					<div className="field-list">
-						<label className="field">
-							<span>Nombre del acceso</span>
-							<Input
-								placeholder="p. ej. proveedor"
-								value={form.name}
-								onChange={(e) => setForm({ ...form, name: e.target.value })}
-							/>
-						</label>
-						<label className="field">
-							<span>URL de inicio de sesión</span>
-							<Input
-								placeholder="https://sitio.com/login"
-								value={form.loginUrl}
-								onChange={(e) => setForm({ ...form, loginUrl: e.target.value })}
-							/>
-						</label>
-						<label className="field">
-							<span>Usuario</span>
-							<Input
-								value={form.username}
-								onChange={(e) => setForm({ ...form, username: e.target.value })}
-								autoComplete="off"
-							/>
-						</label>
-						<label className="field">
-							<span>Contraseña</span>
-							<Input
-								type="password"
-								value={form.password}
-								onChange={(e) => setForm({ ...form, password: e.target.value })}
-								autoComplete="new-password"
-							/>
-						</label>
-					</div>
-					{error && (
-						<p role="alert" className="error">
-							{error}
-						</p>
-					)}
-					<FormActions
-						submitLabel="Guardar acceso"
-						disabled={false}
-						state={saving.state}
-						onCancel={() => setAdding(false)}
-					/>
-				</form>
-			</FormDialog>
+				scope={scope}
+				names={creds.map((c) => c.name)}
+				initial={initial}
+				onSaved={setCreds}
+			/>
 			{!scope && (
 				<>
 					<h3>Últimos usos</h3>
@@ -455,6 +380,121 @@ export function Vault({ agents, scope }: { agents: Agent[]; scope?: Agent }) {
 				</>
 			)}
 		</section>
+	);
+}
+
+/**
+ * A site login in a dialog (Configuración → Accesos, and an agent's Apps → a connected site's gear): saving with
+ * an existing name replaces it, user and password written again (they are never shown). From an agent, a new one
+ * is granted to it alone.
+ */
+export function VaultDialog({
+	open,
+	onOpenChange,
+	scope,
+	names,
+	initial,
+	onSaved,
+}: {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	scope?: Agent;
+	/** The person's saved logins: one of these names is «Reemplazar». */
+	names: string[];
+	initial: { name: string; loginUrl: string } | null;
+	/** The person's logins after saving; the dialog closes. */
+	onSaved: (list: Credential[]) => void;
+}) {
+	const empty = { name: '', loginUrl: '', username: '', password: '' };
+	const [form, setForm] = useState({ ...empty, ...initial });
+	const saving = useSaving();
+	const [error, setError] = useState('');
+	// Each opening starts from its login (or empty).
+	useEffect(() => {
+		if (!open) return;
+		setForm({ ...empty, ...initial });
+		setError('');
+	}, [open]);
+	return (
+		<FormDialog
+			open={open}
+			onOpenChange={onOpenChange}
+			title={names.includes(form.name) ? `Reemplazar ${form.name}` : 'Agregar un acceso'}
+			description="Guardar con un nombre existente lo reemplaza; el usuario y la contraseña se vuelven a escribir."
+		>
+			<form
+				className="form"
+				onSubmit={async (e) => {
+					e.preventDefault();
+					setError('');
+					try {
+						await saving.run(
+							async () => {
+								let list: Credential[] = (await api('/vault', { body: form })).credentials;
+								// From an agent's settings, a new access is granted to that agent (and only to it).
+								const c = scope && list.find((x) => x.name.toLowerCase() === form.name.trim().toLowerCase());
+								if (c && !c.agents.includes(scope.id))
+									list = (
+										await api(`/vault/${c.id}/grants`, { method: 'PUT', body: { agents: [...c.agents, scope.id] } })
+									).credentials;
+								onSaved(list);
+							},
+							{ hold: true },
+						);
+						onOpenChange(false);
+					} catch (err) {
+						setError((err as Error).message);
+					}
+				}}
+			>
+				<div className="field-list">
+					<label className="field">
+						<span>Nombre del acceso</span>
+						<Input
+							placeholder="p. ej. proveedor"
+							value={form.name}
+							onChange={(e) => setForm({ ...form, name: e.target.value })}
+						/>
+					</label>
+					<label className="field">
+						<span>URL de inicio de sesión</span>
+						<Input
+							placeholder="https://sitio.com/login"
+							value={form.loginUrl}
+							onChange={(e) => setForm({ ...form, loginUrl: e.target.value })}
+						/>
+					</label>
+					<label className="field">
+						<span>Usuario</span>
+						<Input
+							value={form.username}
+							onChange={(e) => setForm({ ...form, username: e.target.value })}
+							autoComplete="off"
+						/>
+					</label>
+					<label className="field">
+						<span>Contraseña</span>
+						<Input
+							type="password"
+							value={form.password}
+							onChange={(e) => setForm({ ...form, password: e.target.value })}
+							autoComplete="new-password"
+						/>
+					</label>
+				</div>
+				{error && (
+					<p role="alert" className="error">
+						{error}
+					</p>
+				)}
+				<FormActions
+					submitLabel="Guardar acceso"
+					disabled={false}
+					state={saving.state}
+					onCancel={() => onOpenChange(false)}
+				/>
+			</form>
+		</FormDialog>
 	);
 }
 

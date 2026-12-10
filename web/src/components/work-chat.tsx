@@ -454,11 +454,23 @@ export function WorkChat(props: Props) {
 				: undefined,
 		[working, queued, newMessage],
 	);
-	const skills = agent.harness?.skills;
 	const agentMentions = useAgentMentions(agent.id);
 	const slash = useWorkCommands({
-		skills: useMemo(() => skills ?? [], [skills]),
+		agentId: agent.id,
+		harness: agent.harness,
 		onReload: useCallback(() => void reload(), [reload]),
+		// An MCP server's or a recipe's words where «/» was (the cursor, once the menu removed the typed /query).
+		onInsert: useCallback((text: string) => {
+			setTimeout(() => {
+				const composer = runtimeRef.current?.thread.composer;
+				if (!composer) return;
+				const now = composer.getState().text;
+				const input = document.activeElement instanceof HTMLTextAreaElement ? document.activeElement : null;
+				const at = input && input.value === now ? input.selectionStart : now.length;
+				const before = now.slice(0, at);
+				composer.setText(`${before && !/\s$/.test(before) ? `${before} ` : before}${text}${now.slice(at).trimStart()}`);
+			}, 0);
+		}, []),
 		// After the menu removed what was typed after /: the skill goes first, the rest of the text after it.
 		onSkill: useCallback((name: string) => {
 			setTimeout(() => {

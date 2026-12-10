@@ -149,9 +149,7 @@ export function KeysSection({
 	scope?: Agent;
 	children?: ReactNode;
 }) {
-	const { view, busy, act, save, saveState } = access;
-	const empty = { name: '', value: '', domains: '', exposeReal: false };
-	const [form, setForm] = useState(empty);
+	const { view, busy, act } = access;
 	const [open, setOpen] = useState(false);
 	const [editing, setEditing] = useState<AccessKey | null>(null);
 	// From an agent's Accesos: only what it uses, and a switch that grants or takes each one away.
@@ -165,7 +163,6 @@ export function KeysSection({
 		);
 	const start = (k: AccessKey | null) => {
 		setEditing(k);
-		setForm(k ? { name: k.name, value: '', domains: k.domains.join(', '), exposeReal: k.expose_real } : empty);
 		setOpen(true);
 	};
 	return (
@@ -279,98 +276,163 @@ export function KeysSection({
 				</TableBody>
 			</Table>
 			{children}
-			<FormDialog open={open} onOpenChange={setOpen} title={editing ? `Editar ${editing.name}` : 'Agregar una API Key'}>
-				<form
-					className="form"
-					onSubmit={async (e) => {
-						e.preventDefault();
-						const saved = await save(async () => {
-							const view = await api<AccessView>('/access/keys', { body: form });
-							// From an agent's settings, a new key is granted to that agent (and only to it).
-							const k = scope && view.keys.find((x) => x.name.toUpperCase() === form.name.trim().toUpperCase());
-							return k && !k.agents.includes(scope.id)
-								? api<AccessView>(`/access/keys/${k.id}/grants`, {
-										method: 'PUT',
-										body: { agents: [...k.agents, scope.id] },
-									})
-								: view;
-						});
-						if (saved) setOpen(false);
-					}}
-				>
-					<div className="field-list">
-						<Field label="Variable" hint="Así la ven las herramientas">
-							<Input
-								value={form.name}
-								disabled={!!editing}
-								onChange={(e) => setForm({ ...form, name: e.target.value.toUpperCase() })}
-								placeholder="GITHUB_TOKEN"
-								autoComplete="off"
-								spellCheck={false}
-							/>
-						</Field>
-						<Field label="Valor" hint={editing ? 'Vacío: conserva el guardado' : undefined}>
-							<Input
-								type="password"
-								value={form.value}
-								onChange={(e) => setForm({ ...form, value: e.target.value })}
-								placeholder={editing ? 'Sin cambios' : 'ghp_…'}
-								autoComplete="new-password"
-							/>
-						</Field>
-						<Field label="Dominios" hint="Separados por comas; *.ejemplo.com para subdominios">
-							<div className="grid gap-2">
-								<Input
-									value={form.domains}
-									onChange={(e) => setForm({ ...form, domains: e.target.value })}
-									placeholder="api.github.com, github.com"
-									spellCheck={false}
-								/>
-								<div className="flex flex-wrap gap-1">
-									{SUGGESTIONS.map((s) => (
-										<Button
-											key={s.label}
-											type="button"
-											size="sm"
-											variant="outline"
-											className="h-6 px-2 text-2xs"
-											onClick={() => setForm({ ...form, name: form.name || s.name, domains: s.domains })}
-										>
-											{s.label}
-										</Button>
-									))}
-								</div>
-							</div>
-						</Field>
-						<Field label="Valor real" hint="Para lo que no es HTTP">
-							<label className="chip">
-								<input
-									type="checkbox"
-									checked={form.exposeReal}
-									onChange={(e) => setForm({ ...form, exposeReal: e.target.checked })}
-								/>
-								<span className={form.exposeReal ? 'danger' : 'muted'}>Entregar el valor real (el agente lo lee)</span>
-							</label>
-						</Field>
-					</div>
-					{access.error && (
-						<p role="alert" className="error">
-							{access.error}
-						</p>
-					)}
-					<FormActions
-						submitLabel={editing ? 'Guardar cambios' : 'Guardar key'}
-						disabled={busy || !form.name.trim()}
-						state={saveState}
-						onCancel={() => setOpen(false)}
-					/>
-				</form>
-			</FormDialog>
+			<KeyDialog open={open} onOpenChange={setOpen} access={access} scope={scope} editing={editing} />
 		</section>
 	);
 }
 
 /** scope: as in KeysSection; onLogin signs the scoped agent in to an OAuth server it was granted. */
+
+/**
+ * The API Key form in a dialog (Configuración → Accesos, and an agent's Apps → a connected key's gear): a new
+ * key (from an agent, granted to it alone) or the `editing` one, whose value stays write-only (empty: kept).
+ */
+export function KeyDialog({
+	open,
+	onOpenChange,
+	access,
+	scope,
+	editing = null,
+	onSaved,
+}: {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	access: ReturnType<typeof useAccess>;
+	scope?: Agent;
+	editing?: AccessKey | null;
+	/** Saved (the access view already has it); the dialog closes. */
+	onSaved?: (name: string) => void;
+}) {
+	return (
+		<FormDialog
+			open={open}
+			onOpenChange={onOpenChange}
+			title={editing ? `Editar ${editing.name}` : 'Agregar una API Key'}
+		>
+			{open && (
+				<KeyForm
+					access={access}
+					scope={scope}
+					editing={editing}
+					onCancel={() => onOpenChange(false)}
+					onSaved={(name) => {
+						onOpenChange(false);
+						onSaved?.(name);
+					}}
+				/>
+			)}
+		</FormDialog>
+	);
+}
+
+function KeyForm({
+	access,
+	scope,
+	editing,
+	onCancel,
+	onSaved,
+}: {
+	access: ReturnType<typeof useAccess>;
+	scope?: Agent;
+	editing: AccessKey | null;
+	onCancel: () => void;
+	onSaved: (name: string) => void;
+}) {
+	const { busy, save, saveState } = access;
+	const [form, setForm] = useState(() =>
+		editing
+			? { name: editing.name, value: '', domains: editing.domains.join(', '), exposeReal: editing.expose_real }
+			: { name: '', value: '', domains: '', exposeReal: false },
+	);
+	return (
+		<form
+			className="form"
+			onSubmit={async (e) => {
+				e.preventDefault();
+				const saved = await save(async () => {
+					const view = await api<AccessView>('/access/keys', { body: form });
+					// From an agent's settings, a new key is granted to that agent (and only to it).
+					const k = scope && view.keys.find((x) => x.name.toUpperCase() === form.name.trim().toUpperCase());
+					return k && !k.agents.includes(scope.id)
+						? api<AccessView>(`/access/keys/${k.id}/grants`, {
+								method: 'PUT',
+								body: { agents: [...k.agents, scope.id] },
+							})
+						: view;
+				});
+				if (saved) onSaved(form.name.trim());
+			}}
+		>
+			<div className="field-list">
+				<Field label="Variable" hint="Así la ven las herramientas">
+					<Input
+						value={form.name}
+						disabled={!!editing}
+						onChange={(e) => setForm({ ...form, name: e.target.value.toUpperCase() })}
+						placeholder="GITHUB_TOKEN"
+						autoComplete="off"
+						spellCheck={false}
+					/>
+				</Field>
+				<Field label="Valor" hint={editing ? 'Vacío: conserva el guardado' : undefined}>
+					<Input
+						type="password"
+						value={form.value}
+						onChange={(e) => setForm({ ...form, value: e.target.value })}
+						placeholder={editing ? 'Sin cambios' : 'ghp_…'}
+						autoComplete="new-password"
+					/>
+				</Field>
+				<Field label="Dominios" hint="Separados por comas; *.ejemplo.com para subdominios">
+					<div className="grid gap-2">
+						<Input
+							value={form.domains}
+							onChange={(e) => setForm({ ...form, domains: e.target.value })}
+							placeholder="api.github.com, github.com"
+							spellCheck={false}
+						/>
+						<div className="flex flex-wrap gap-1">
+							{SUGGESTIONS.map((s) => (
+								<Button
+									key={s.label}
+									type="button"
+									size="sm"
+									variant="outline"
+									className="h-6 px-2 text-2xs"
+									onClick={() => setForm({ ...form, name: form.name || s.name, domains: s.domains })}
+								>
+									{s.label}
+								</Button>
+							))}
+						</div>
+					</div>
+				</Field>
+				<Field label="Valor real" hint="Para lo que no es HTTP">
+					<label className="chip">
+						<input
+							type="checkbox"
+							checked={form.exposeReal}
+							onChange={(e) => setForm({ ...form, exposeReal: e.target.checked })}
+						/>
+						<span className={form.exposeReal ? 'danger' : 'muted'}>Entregar el valor real (el agente lo lee)</span>
+					</label>
+				</Field>
+			</div>
+			{access.error && (
+				<p role="alert" className="error">
+					{access.error}
+				</p>
+			)}
+			<FormActions
+				submitLabel={editing ? 'Guardar cambios' : 'Guardar key'}
+				disabled={busy || !form.name.trim()}
+				state={saveState}
+				onCancel={onCancel}
+			/>
+		</form>
+	);
+}
+
 export function McpSection({
 	agents,
 	access,
@@ -387,23 +449,10 @@ export function McpSection({
 	prefill?: { name: string; description?: string; url?: string; nonce: number } | null;
 	children?: ReactNode;
 }) {
-	const { view, busy, act, save, saveState } = access;
-	const empty = {
-		name: '',
-		description: '',
-		transport: 'http' as 'http' | 'stdio',
-		url: '',
-		command: '',
-		args: '',
-		headers: [] as PairDraft[],
-		env: [] as PairDraft[],
-		domains: '',
-		oauth: false,
-		exposeReal: false,
-	};
-	const [form, setForm] = useState(empty);
+	const { view, busy, act } = access;
 	const [open, setOpen] = useState(false);
 	const [editing, setEditing] = useState<AccessMcp | null>(null);
+	const [initial, setInitial] = useState<McpInitial | null>(null);
 	const servers = scope ? (view?.mcp ?? []).filter((m) => m.agents.includes(scope.id)) : (view?.mcp ?? []);
 	const grantMcp = (m: AccessMcp, on: boolean) =>
 		act(() =>
@@ -414,39 +463,19 @@ export function McpSection({
 		);
 	const start = (m: AccessMcp | null) => {
 		setEditing(m);
-		setForm(
-			m
-				? {
-						name: m.name,
-						description: m.description,
-						transport: m.transport,
-						url: m.url ?? '',
-						command: m.command ?? '',
-						args: m.args.join(' '),
-						headers: draftPairs(m.headers),
-						env: draftPairs(m.env),
-						domains: m.transport === 'stdio' ? m.domains.join(', ') : '',
-						oauth: m.oauth,
-						exposeReal: m.expose_real,
-					}
-				: empty,
-		);
+		setInitial(null);
 		setOpen(true);
 	};
 	useEffect(() => {
 		if (!prefill) return;
 		setEditing(null);
-		setForm({ ...empty, name: prefill.name, description: prefill.description ?? '', url: prefill.url ?? '' });
+		setInitial(prefill);
 		setOpen(true);
 	}, [prefill?.nonce]);
 	const test = async (m: AccessMcp) => {
 		const r = await api<{ tools: string[] }>(`/access/mcp/${m.id}/test`, { method: 'POST' });
 		return `${r.tools.length} herramientas: ${r.tools.join(', ') || '—'}`;
 	};
-	const pairsOut = (list: PairDraft[]) =>
-		list
-			.filter((p) => p.name.trim())
-			.map((p) => ({ name: p.name.trim(), secret: p.secret, value: p.value || undefined }));
 	return (
 		<section className="panel">
 			<SectionHead
@@ -556,165 +585,301 @@ export function McpSection({
 				</TableBody>
 			</Table>
 			{children}
-			<FormDialog
+			<McpServerDialog
 				open={open}
 				onOpenChange={setOpen}
-				title={editing ? `Editar ${editing.name}` : 'Agregar un servidor MCP'}
-			>
-				<form
-					className="form"
-					onSubmit={async (e) => {
-						e.preventDefault();
-						const body = {
-							name: form.name.trim(),
-							description: form.description,
-							transport: form.transport,
-							url: form.url,
-							command: form.command,
-							args: form.args.split(/\s+/).filter(Boolean),
-							headers: pairsOut(form.headers),
-							env: pairsOut(form.env),
-							domains: form.domains,
-							oauth: form.oauth,
-							exposeReal: form.exposeReal,
-						};
-						const saved = await save(async () => {
-							const view = await api<AccessView>('/access/mcp', { body });
-							// From an agent's settings, a new server is granted to that agent (and only to it).
-							const m = scope && view.mcp.find((x) => x.name.toLowerCase() === body.name.toLowerCase());
-							return m && !m.agents.includes(scope.id)
-								? api<AccessView>(`/access/mcp/${m.id}/grants`, {
-										method: 'PUT',
-										body: { agents: [...m.agents, scope.id] },
-									})
-								: view;
-						});
-						if (saved) setOpen(false);
+				access={access}
+				scope={scope}
+				editing={editing}
+				initial={initial}
+			/>
+		</section>
+	);
+}
+
+type McpInitial = { name: string; description?: string; url?: string };
+
+/**
+ * The MCP server form in a dialog (Configuración → Accesos, and an agent's Apps → «Conectar MCP»): a new server
+ * (from an agent, granted to it alone) or the `editing` one. Each opening starts from its fields.
+ */
+export function McpServerDialog({
+	open,
+	onOpenChange,
+	access,
+	scope,
+	editing = null,
+	initial = null,
+	title,
+	submitLabel,
+	onSaved,
+}: {
+	open: boolean;
+	onOpenChange: (open: boolean) => void;
+	access: ReturnType<typeof useAccess>;
+	scope?: Agent;
+	editing?: AccessMcp | null;
+	/** A new server's first fields (an app's «Agregar»). */
+	initial?: McpInitial | null;
+	title?: string;
+	submitLabel?: string;
+	/** Saved (the access view already has it); the dialog closes. */
+	onSaved?: (name: string) => void;
+}) {
+	return (
+		<FormDialog
+			open={open}
+			onOpenChange={onOpenChange}
+			title={title ?? (editing ? `Editar ${editing.name}` : 'Agregar un servidor MCP')}
+		>
+			{open && (
+				<McpServerForm
+					access={access}
+					scope={scope}
+					editing={editing}
+					initial={initial}
+					submitLabel={submitLabel}
+					onCancel={() => onOpenChange(false)}
+					onSaved={(name) => {
+						onOpenChange(false);
+						onSaved?.(name);
 					}}
-				>
-					<div className="field-list">
-						<Field label="Nombre" hint="Minúsculas y guiones">
+				/>
+			)}
+		</FormDialog>
+	);
+}
+
+function McpServerForm({
+	access,
+	scope,
+	editing,
+	initial,
+	submitLabel,
+	onCancel,
+	onSaved,
+}: {
+	access: ReturnType<typeof useAccess>;
+	scope?: Agent;
+	editing: AccessMcp | null;
+	initial: McpInitial | null;
+	submitLabel?: string;
+	onCancel: () => void;
+	onSaved: (name: string) => void;
+}) {
+	const { busy, save, saveState } = access;
+	const empty = {
+		name: '',
+		description: '',
+		transport: 'http' as 'http' | 'stdio',
+		url: '',
+		command: '',
+		args: '',
+		headers: [] as PairDraft[],
+		env: [] as PairDraft[],
+		domains: '',
+		oauth: false,
+		exposeReal: false,
+	};
+	const [form, setForm] = useState(() =>
+		editing
+			? {
+					name: editing.name,
+					description: editing.description,
+					transport: editing.transport,
+					url: editing.url ?? '',
+					command: editing.command ?? '',
+					args: editing.args.join(' '),
+					headers: draftPairs(editing.headers),
+					env: draftPairs(editing.env),
+					domains: editing.transport === 'stdio' ? editing.domains.join(', ') : '',
+					oauth: editing.oauth,
+					exposeReal: editing.expose_real,
+				}
+			: { ...empty, name: initial?.name ?? '', description: initial?.description ?? '', url: initial?.url ?? '' },
+	);
+	// What is missing, said once it was submitted (the server checks the rest).
+	const [tried, setTried] = useState(false);
+	const problem = !form.name.trim()
+		? 'Escribe un nombre para el servidor.'
+		: form.transport === 'http' && !form.url.trim()
+			? 'Escribe la URL del servidor.'
+			: form.transport === 'stdio' && !form.command.trim()
+				? 'Escribe el comando que lo arranca.'
+				: '';
+	const pairsOut = (list: PairDraft[]) =>
+		list
+			.filter((p) => p.name.trim())
+			.map((p) => ({ name: p.name.trim(), secret: p.secret, value: p.value || undefined }));
+	return (
+		<form
+			className="form"
+			onSubmit={async (e) => {
+				e.preventDefault();
+				if (problem) return setTried(true);
+				const body = {
+					name: form.name.trim(),
+					description: form.description,
+					transport: form.transport,
+					url: form.url,
+					command: form.command,
+					args: form.args.split(/\s+/).filter(Boolean),
+					headers: pairsOut(form.headers),
+					env: pairsOut(form.env),
+					domains: form.domains,
+					oauth: form.oauth,
+					exposeReal: form.exposeReal,
+				};
+				const saved = await save(async () => {
+					const view = await api<AccessView>('/access/mcp', { body });
+					// From an agent's settings, a new server is granted to that agent (and only to it).
+					const m = scope && view.mcp.find((x) => x.name.toLowerCase() === body.name.toLowerCase());
+					return m && !m.agents.includes(scope.id)
+						? api<AccessView>(`/access/mcp/${m.id}/grants`, {
+								method: 'PUT',
+								body: { agents: [...m.agents, scope.id] },
+							})
+						: view;
+				});
+				if (saved) onSaved(body.name);
+			}}
+		>
+			<div className="field-list">
+				<Field label="Nombre" hint="Minúsculas y guiones">
+					<Input
+						value={form.name}
+						disabled={!!editing}
+						onChange={(e) => setForm({ ...form, name: e.target.value.toLowerCase() })}
+						placeholder="linear"
+						spellCheck={false}
+					/>
+				</Field>
+				<Field label="Descripción" hint="La lee el agente">
+					<Input
+						value={form.description}
+						onChange={(e) => setForm({ ...form, description: e.target.value })}
+						placeholder="Tickets del equipo"
+					/>
+				</Field>
+				<Field label="Tipo">
+					<div className="flex flex-wrap gap-3">
+						{(['http', 'stdio'] as const).map((t) => (
+							<label key={t} className="chip !mr-0">
+								<input
+									type="radio"
+									name="mcp-transport"
+									checked={form.transport === t}
+									onChange={() => setForm({ ...form, transport: t })}
+								/>
+								{t === 'http' ? 'Remoto (HTTP)' : 'Local (comando)'}
+							</label>
+						))}
+					</div>
+				</Field>
+				{form.transport === 'http' ? (
+					<>
+						<Field label="URL">
 							<Input
-								value={form.name}
-								disabled={!!editing}
-								onChange={(e) => setForm({ ...form, name: e.target.value.toLowerCase() })}
-								placeholder="linear"
+								value={form.url}
+								onChange={(e) => setForm({ ...form, url: e.target.value })}
+								placeholder="https://mcp.linear.app/mcp"
 								spellCheck={false}
 							/>
 						</Field>
-						<Field label="Descripción" hint="La lee el agente">
-							<Input
-								value={form.description}
-								onChange={(e) => setForm({ ...form, description: e.target.value })}
-								placeholder="Tickets del equipo"
+						<Field label="OAuth" hint="O un token, no ambos">
+							<label className="chip">
+								<input
+									type="checkbox"
+									checked={form.oauth}
+									onChange={(e) => setForm({ ...form, oauth: e.target.checked })}
+								/>
+								Cada agente inicia sesión en su navegador
+							</label>
+						</Field>
+						<Field label="Encabezados" hint="p. ej. Authorization">
+							<PairsEditor
+								label="encabezado"
+								pairs={form.headers}
+								onChange={(headers) => setForm({ ...form, headers })}
+								namePlaceholder="Authorization"
 							/>
 						</Field>
-						<Field label="Tipo">
-							<div className="flex flex-wrap gap-3">
-								{(['http', 'stdio'] as const).map((t) => (
-									<label key={t} className="chip !mr-0">
-										<input
-											type="radio"
-											name="mcp-transport"
-											checked={form.transport === t}
-											onChange={() => setForm({ ...form, transport: t })}
-										/>
-										{t === 'http' ? 'Remoto (HTTP)' : 'Local (comando)'}
-									</label>
-								))}
-							</div>
+					</>
+				) : (
+					<>
+						<Field label="Comando" hint="Sin ruta: npx, uvx…">
+							<Input
+								value={form.command}
+								onChange={(e) => setForm({ ...form, command: e.target.value })}
+								placeholder="npx"
+								spellCheck={false}
+							/>
 						</Field>
-						{form.transport === 'http' ? (
-							<>
-								<Field label="URL">
-									<Input
-										value={form.url}
-										onChange={(e) => setForm({ ...form, url: e.target.value })}
-										placeholder="https://mcp.linear.app/mcp"
-										spellCheck={false}
-									/>
-								</Field>
-								<Field label="OAuth" hint="O un token, no ambos">
-									<label className="chip">
-										<input
-											type="checkbox"
-											checked={form.oauth}
-											onChange={(e) => setForm({ ...form, oauth: e.target.checked })}
-										/>
-										Cada agente inicia sesión en su navegador
-									</label>
-								</Field>
-								<Field label="Encabezados" hint="p. ej. Authorization">
-									<PairsEditor
-										label="encabezado"
-										pairs={form.headers}
-										onChange={(headers) => setForm({ ...form, headers })}
-										namePlaceholder="Authorization"
-									/>
-								</Field>
-							</>
-						) : (
-							<>
-								<Field label="Comando" hint="Sin ruta: npx, uvx…">
-									<Input
-										value={form.command}
-										onChange={(e) => setForm({ ...form, command: e.target.value })}
-										placeholder="npx"
-										spellCheck={false}
-									/>
-								</Field>
-								<Field label="Argumentos" hint="Separados por espacios">
-									<Input
-										value={form.args}
-										onChange={(e) => setForm({ ...form, args: e.target.value })}
-										placeholder="-y @linear/mcp-server"
-										spellCheck={false}
-									/>
-								</Field>
-								<Field label="Variables">
-									<PairsEditor
-										label="variable"
-										pairs={form.env}
-										onChange={(env) => setForm({ ...form, env })}
-										namePlaceholder="LINEAR_API_KEY"
-									/>
-								</Field>
-								<Field label="Dominios" hint="A los que llama con sus secretos">
-									<Input
-										value={form.domains}
-										onChange={(e) => setForm({ ...form, domains: e.target.value })}
-										placeholder="api.linear.app"
-										spellCheck={false}
-									/>
-								</Field>
-								<Field label="Valor real" hint="Si no habla HTTP">
-									<label className="chip">
-										<input
-											type="checkbox"
-											checked={form.exposeReal}
-											onChange={(e) => setForm({ ...form, exposeReal: e.target.checked })}
-										/>
-										<span className={form.exposeReal ? 'danger' : 'muted'}>
-											Entregar los valores reales (el agente los lee)
-										</span>
-									</label>
-								</Field>
-							</>
-						)}
-					</div>
-					{access.error && (
-						<p role="alert" className="error">
-							{access.error}
-						</p>
-					)}
-					<FormActions
-						submitLabel={editing ? 'Guardar cambios' : 'Guardar servidor'}
-						state={saveState}
-						disabled={busy || !form.name.trim()}
-						onCancel={() => setOpen(false)}
+						<Field label="Argumentos" hint="Separados por espacios">
+							<Input
+								value={form.args}
+								onChange={(e) => setForm({ ...form, args: e.target.value })}
+								placeholder="-y @linear/mcp-server"
+								spellCheck={false}
+							/>
+						</Field>
+						<Field label="Variables">
+							<PairsEditor
+								label="variable"
+								pairs={form.env}
+								onChange={(env) => setForm({ ...form, env })}
+								namePlaceholder="LINEAR_API_KEY"
+							/>
+						</Field>
+						<Field label="Dominios" hint="A los que llama con sus secretos">
+							<Input
+								value={form.domains}
+								onChange={(e) => setForm({ ...form, domains: e.target.value })}
+								placeholder="api.linear.app"
+								spellCheck={false}
+							/>
+						</Field>
+						<Field label="Valor real" hint="Si no habla HTTP">
+							<label className="chip">
+								<input
+									type="checkbox"
+									checked={form.exposeReal}
+									onChange={(e) => setForm({ ...form, exposeReal: e.target.checked })}
+								/>
+								<span className={form.exposeReal ? 'danger' : 'muted'}>
+									Entregar los valores reales (el agente los lee)
+								</span>
+							</label>
+						</Field>
+					</>
+				)}
+			</div>
+			{editing && editing.transport === 'http' && !editing.oauth && (
+				<div className="flex justify-start">
+					<TestButton
+						run={async () => {
+							const r = await api<{ tools: string[] }>(`/access/mcp/${editing.id}/test`, { method: 'POST' });
+							return `${r.tools.length} herramientas: ${r.tools.join(', ') || '—'}`;
+						}}
 					/>
-				</form>
-			</FormDialog>
-		</section>
+				</div>
+			)}
+			{tried && problem && (
+				<p role="alert" className="error">
+					{problem}
+				</p>
+			)}
+			{access.error && (
+				<p role="alert" className="error">
+					{access.error}
+				</p>
+			)}
+			<FormActions
+				submitLabel={submitLabel ?? (editing ? 'Guardar cambios' : 'Guardar servidor')}
+				state={saveState}
+				disabled={busy}
+				onCancel={onCancel}
+			/>
+		</form>
 	);
 }

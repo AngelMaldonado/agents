@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { api } from '@/api';
 import { REPAIR_LABEL, repairPending, type Diagnosis, type Repair } from '../../../shared/self-maintenance';
+import type { AgentChangeKind } from '../../../shared/agent-changes';
+import { SelfChangeLine } from './agent-changes';
 import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from './ui/dialog';
 
@@ -336,6 +338,19 @@ export function maintenanceToolUI(
 	onChanged: () => Promise<void>,
 ): ToolCallMessagePartComponent {
 	return function MaintenanceTool({ toolName, args }) {
+		// What the agent changed of itself: everyone sees the line; only its owner may undo it.
+		if (toolName === 'self_change' && typeof args.id === 'number')
+			return (
+				<SelfChangeLine
+					agentId={agentId}
+					mine={mine}
+					id={args.id}
+					kind={args.kind as AgentChangeKind}
+					summary={String(args.summary ?? '')}
+					undone={args.undone === true}
+					onChanged={onChanged}
+				/>
+			);
 		if (!mine)
 			return <p className="text-xs text-muted-foreground">El dueño está revisando la configuración de este agente.</p>;
 		if (toolName === 'self_repair' && typeof args.id === 'string')

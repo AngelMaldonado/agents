@@ -417,6 +417,7 @@ button.schedule-day:disabled {
 	list-style: none;
 }
 .app-tile {
+	position: relative;
 	display: flex;
 	min-width: 0;
 	flex-direction: column;
@@ -428,6 +429,25 @@ button.schedule-day:disabled {
 }
 .app-tile.is-off {
 	background: transparent;
+}
+/* A tile that just moved to its group (its switch slid first, app-gallery.tsx): it fades in. */
+.app-tile.is-arrived {
+	animation: app-tile-arrive 220ms ease-out both;
+}
+@keyframes app-tile-arrive {
+	from {
+		opacity: 0;
+		transform: translateY(4px) scale(0.98);
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	.app-tile.is-arrived {
+		animation: none;
+	}
+}
+/* A connected access' gear (as a schedule tile's), top right: its row leaves room for it. */
+.app-tile.has-gear > div:first-of-type {
+	padding-right: 2rem;
 }
 .app-logo {
 	display: inline-flex;
@@ -468,6 +488,10 @@ button.schedule-day:disabled {
 	border: 1px solid var(--input);
 	border-radius: var(--radius);
 	background: color-mix(in srgb, var(--input) 20%, transparent);
+}
+/* Its «/» menu may be taller than the editor: it hangs out of the box while open. */
+.markdown-mini[data-menu='true'] {
+	overflow: visible;
 }
 .markdown-mini:focus-within {
 	border-color: var(--ring);
@@ -549,7 +573,7 @@ button.schedule-day:disabled {
 	font-size: var(--text-xs, 0.75rem);
 }
 .slash-item[aria-selected='true'] {
-	background: var(--accent);
+	background: var(--menu-active);
 	color: var(--accent-foreground);
 }
 .slash-item-label {
@@ -561,6 +585,66 @@ button.schedule-day:disabled {
 	color: var(--muted-foreground);
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+/* Its categories (Skills · MCP · Recetas), as asterion's «@»: an icon, the name and a chevron. */
+.slash-category {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	font-size: var(--text-sm, 0.875rem);
+}
+.slash-icon {
+	display: grid;
+	flex-shrink: 0;
+	place-items: center;
+	width: 1.75rem;
+	height: 1.75rem;
+	border-radius: calc(var(--radius) - 2px);
+	background: var(--menu-icon);
+	color: var(--muted-foreground);
+}
+.slash-icon svg {
+	width: 1rem;
+	height: 1rem;
+}
+.slash-chevron {
+	width: 1rem;
+	height: 1rem;
+	flex-shrink: 0;
+	opacity: 0.5;
+}
+/* Searching every category: a small title over each one's results. */
+.slash-group {
+	padding: 0.5rem 0.5rem 0.25rem;
+	color: var(--muted-foreground);
+	font-size: 0.625rem;
+	font-weight: 600;
+	letter-spacing: 0.025em;
+	text-transform: uppercase;
+}
+.slash-back {
+	display: flex;
+	align-items: center;
+	gap: 0.25rem;
+	margin-bottom: 0.25rem;
+	border-radius: calc(var(--radius) - 2px);
+	padding: 0.25rem 0.5rem;
+	cursor: pointer;
+	color: var(--muted-foreground);
+	font-size: var(--text-xs, 0.75rem);
+}
+.slash-back:hover {
+	background: var(--accent);
+	color: var(--foreground);
+}
+.slash-back svg {
+	width: 0.875rem;
+	height: 0.875rem;
+}
+.slash-empty {
+	padding: 0.375rem 0.5rem;
+	color: var(--muted-foreground);
+	font-size: var(--text-xs, 0.75rem);
 }
 
 /* Trabajos: the agent's trabajos as a sortable table; a row opens its trabajo. */

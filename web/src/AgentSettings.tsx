@@ -1,11 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { AgentHandover } from '@/components/agent-handover';
 import { ExportAgent } from '@/components/agent-bundle';
-import { ArrowLeft, BookMarked, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { ArrowLeft, BookMarked, History, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { SaveButton, useSaving } from '@/components/actions';
 import { BehaviorSection, ExperimentalSection } from '@/components/agent-behavior';
 import { api, isLive, type Agent, type PublicSettings } from './api';
 import { AgentLessons } from '@/components/agent-lessons';
+import { AgentChangesHistory } from '@/components/agent-changes';
 import { ShareAgent } from './ShareAgent';
 import { AgentBrain } from '@/components/agent-brain';
 import { AgentFace } from '@/components/agent-face';
@@ -23,8 +24,8 @@ import { OptionSelect } from '@/components/option-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar';
 
-export type AgentSettingsTab = 'general' | 'aprendizajes' | 'avanzado';
-export const AGENT_SETTINGS_TABS: AgentSettingsTab[] = ['general', 'aprendizajes', 'avanzado'];
+export type AgentSettingsTab = 'general' | 'aprendizajes' | 'historial' | 'avanzado';
+export const AGENT_SETTINGS_TABS: AgentSettingsTab[] = ['general', 'aprendizajes', 'historial', 'avanzado'];
 
 /** Ajustes (#/agent/:id/ajustes[/<section>]): its own screen, sliding in over the agent, with its
  * sections in a sidebar. «Volver» goes back to where it was opened from. */
@@ -80,6 +81,7 @@ export function AgentSettings({
 	const LABEL: Record<AgentSettingsTab, { label: string; icon: typeof Settings2 }> = {
 		general: { label: 'General', icon: Settings2 },
 		aprendizajes: { label: 'Aprendizajes', icon: BookMarked },
+		historial: { label: 'Historial', icon: History },
 		avanzado: { label: 'Avanzado', icon: SlidersHorizontal },
 	};
 	return (
@@ -129,6 +131,11 @@ export function AgentSettings({
 			{mine && visited.has('aprendizajes') && (
 				<SettingsPanel value="aprendizajes" active={tab}>
 					<AgentLessons agentId={agent.id} mine={mine} />
+				</SettingsPanel>
+			)}
+			{mine && visited.has('historial') && (
+				<SettingsPanel value="historial" active={tab}>
+					<AgentChangesHistory agentId={agent.id} />
 				</SettingsPanel>
 			)}
 			{visited.has('avanzado') && (

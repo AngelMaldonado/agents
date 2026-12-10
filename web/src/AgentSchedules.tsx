@@ -1,12 +1,13 @@
 // Programado: the agent's schedules as alarm tiles (time, days, what it does, a switch to pause it),
 // and the same schedules as an agenda. DBOS remains authoritative for schedule execution.
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { DateTime } from 'luxon';
 import { CalendarClock, Pause, Plus, Repeat, Settings2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAgentChannels } from './Channels';
-import { api, type Agent, type Harness } from './api';
-import { keepOpenForMiniEditor, type SlashItem } from '@/components/markdown-mini';
+import { api, type Harness } from './api';
+import { keepOpenForMiniEditor } from '@/components/markdown-mini';
+import { useAgentCommands, type SlashItem } from '@/lib/agent-commands';
 import { cronPhrase, describeCron, withWeekdays } from '@/lib/cron-human';
 import { nextRuns, zoneLabel, type Schedule } from '@/lib/schedules';
 import { cn } from '@/lib/utils';
@@ -57,41 +58,11 @@ function human(cron: string, timezone: string) {
 	};
 }
 
-/**
- * The «/» menu of a schedule's message: the agent's skills, as the chat's (slash-commands.tsx), each
- * leaving «/skill:<name> » (the harness tells the agent that prefix applies the skill). Its skills come
- * from the mount when given, else from the list of agents.
- */
-function useSlashCommands(agentId: number, given?: Harness['skills']): SlashItem[] {
-	const [fetched, setFetched] = useState<Harness['skills']>([]);
-	useEffect(() => {
-		if (given) return;
-		let alive = true;
-		api<{ agents: Agent[] }>('/agents').then(
-			(r) => alive && setFetched(r.agents.find((a) => a.id === agentId)?.harness?.skills ?? []),
-			() => {},
-		);
-		return () => {
-			alive = false;
-		};
-	}, [agentId, given]);
-	const skills = given ?? fetched;
-	return useMemo(
-		() =>
-			skills.map((s) => ({
-				id: `skill:${s.name}`,
-				label: `/skill:${s.name}`,
-				description: s.description,
-				insert: `/skill:${s.name} `,
-			})),
-		[skills],
-	);
-}
-
 /** Owner-only content; DBOS remains authoritative for schedule execution. */
-export function AgentSchedules({ agentId, skills }: { agentId: number; skills?: Harness['skills'] }) {
+export function AgentSchedules({ agentId, harness }: { agentId: number; harness?: Harness }) {
 	const { v, error, call } = useAgentChannels(agentId);
-	const commands = useSlashCommands(agentId, skills);
+	// The «/» menu of a schedule's message (lib/agent-commands.ts).
+	const commands = useAgentCommands(agentId, harness);
 	const [creating, setCreating] = useState(false);
 	const [tab, setTab] = useState('horarios');
 	if (!v)

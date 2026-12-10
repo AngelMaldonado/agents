@@ -412,7 +412,7 @@ export function ScheduleForm({
 	initial?: { cron: string; message: string };
 	/** Before «Cancelar» in the action row (editing: «Eliminar» and «Pausar»). */
 	actions?: ReactNode;
-	/** What «/» offers in the message (the agent's skills). */
+	/** What «/» offers in the message (the agent's skills, MCP servers and recipes). */
 	commands?: SlashItem[];
 }) {
 	const selected = DateTime.fromISO(date, { zone: timezone });

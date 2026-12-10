@@ -1,17 +1,46 @@
 // A small markdown editor (CodeMirror, as the brain's RoleEditor, without line numbers): grows with its
 // text between a few lines and a cap, for short prompts such as a schedule's message.
-// «/» at a line's start or after a space opens the agent's commands (its skills, as in the chat):
-// ↑↓ to move, Enter or Tab to insert, Esc to close. Vim (off by default, remembered per browser) is the
-// RoleEditor's extension, loaded only when turned on.
-import { useEffect, useMemo, useRef, useState } from 'react';
+// «/» at a line's start or after a space always opens the agent's commands by category (Skills · MCP · Recetas,
+// as asterion's «@»; an empty one says so): ↑↓ to move, → or Enter to enter a category, ← (or Backspace with
+// nothing typed) back to the categories, Enter or Tab to insert, Esc to close. Typing after «/» searches every
+// category at once.
+// Vim (off by default, remembered per browser) is the RoleEditor's extension, loaded only when turned on.
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import CodeMirror from '@uiw/react-codemirror';
 import { Prec } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { markdown } from '@codemirror/lang-markdown';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useTheme } from '@/lib/theme';
+import { SLASH_KINDS as KINDS, type SlashItem, type SlashKind } from '@/lib/agent-commands';
 
-/** One entry of the «/» menu: what it shows and the text it leaves in place of «/query». */
-export type SlashItem = { id: string; label: string; description?: string; insert: string };
+export type { SlashItem, SlashKind };
+
+const order = (kind: SlashKind) => KINDS.findIndex((k) => k.kind === kind);
+
+type Entry = { type: 'category'; kind: SlashKind } | { type: 'item'; item: SlashItem; title?: string };
+
+/**
+ * What the menu lists: its three categories (nothing typed, none entered), or the entries of the entered one,
+ * or what matches the query in every category (with a title per category when more than one has results).
+ */
+function entriesOf(commands: SlashItem[], query: string, category: SlashKind | null): Entry[] {
+	const q = query.toLowerCase();
+	if (!category && !q) return KINDS.map((k) => ({ type: 'category', kind: k.kind }));
+	const items = commands
+		.filter(
+			(c) =>
+				(!category || c.kind === category) &&
+				(c.label.toLowerCase().includes(q) || !!c.description?.toLowerCase().includes(q)),
+		)
+		.sort((a, b) => order(a.kind) - order(b.kind));
+	const several = new Set(items.map((i) => i.kind)).size > 1;
+	return items.map((item, i) => ({
+		type: 'item',
+		item,
+		title: several && item.kind !== items[i - 1]?.kind ? KINDS[order(item.kind)].label : undefined,
+	}));
+}
 
 type VimModule = typeof import('@replit/codemirror-vim');
 
@@ -52,7 +81,16 @@ const theme = {
 	'&.cm-focused': { outline: 'none' },
 };
 
-type Menu = { from: number; to: number; items: SlashItem[]; index: number; top: number; left: number };
+/** The open menu: where «/query» is, what was typed after «/», the entered category and the highlighted row. */
+type Menu = {
+	from: number;
+	to: number;
+	query: string;
+	category: SlashKind | null;
+	index: number;
+	top: number;
+	left: number;
+};
 
 /** What Vim's :w, :wq, :x, :q and :q! do in one editor (its dialog's save and close). */
 type ExHandlers = { save?: () => void; close?: () => void; dirty?: boolean };
@@ -118,6 +156,7 @@ export function MarkdownMini({
 }) {
 	const { mode } = useTheme();
 	const box = useRef<HTMLDivElement>(null);
+	const list = useRef<HTMLUListElement>(null);
 	const view = useRef<EditorView | null>(null);
 	const [menu, setMenu] = useState<Menu | null>(null);
 	const [vimOn, setVimOn] = useState(savedVim);
@@ -167,6 +206,21 @@ export function MarkdownMini({
 		setMenu(null);
 		v.focus();
 	};
+	const enter = (m: Menu, kind: SlashKind) => setMenu({ ...m, category: kind, index: 0 });
+	// Back to the categories, the one it came from highlighted.
+	const back = (m: Menu) => setMenu({ ...m, category: null, index: m.category ? order(m.category) : 0 });
+	// The highlighted row of the open menu (its rows come from the latest commands).
+	const current = () => {
+		const m = menuRef.current;
+		if (!m) return null;
+		const entries = entriesOf(commandsRef.current, m.query, m.category);
+		return { m, entries, entry: entries[Math.min(m.index, entries.length - 1)] };
+	};
+	// Enter and Tab: into the highlighted category, or its item into the text.
+	const choose = (v: EditorView, entry: Entry, m: Menu) => {
+		if (entry.type === 'category') enter(m, entry.kind);
+		else pick(v, entry.item);
+	};
 
 	const extensions = useMemo(() => {
 		// The «/query» right before the cursor, at a line's start or after a space.
@@ -174,54 +228,75 @@ export function MarkdownMini({
 			if (!u.docChanged && !u.selectionSet && !u.focusChanged) return;
 			const { state, view: v } = u;
 			const sel = state.selection.main;
-			if (!v.hasFocus || !sel.empty || !commandsRef.current.length) return setMenu(null);
+			if (!v.hasFocus || !sel.empty) return setMenu(null);
 			const line = state.doc.lineAt(sel.head);
 			const m = /(^|\s)\/([^\s/]*)$/.exec(line.text.slice(0, sel.head - line.from));
 			if (!m) return setMenu(null);
-			const q = m[2].toLowerCase();
-			const items = commandsRef.current.filter(
-				(c) => c.label.toLowerCase().includes(q) || c.description?.toLowerCase().includes(q),
-			);
-			if (!items.length) return setMenu(null);
-			const from = sel.head - m[2].length - 1;
+			const query = m[2];
+			const from = sel.head - query.length - 1;
 			const at = v.coordsAtPos(from),
 				outer = box.current?.getBoundingClientRect();
-			setMenu((old) => ({
-				from,
-				to: sel.head,
-				items,
-				index: old && old.from === from ? Math.min(old.index, items.length - 1) : 0,
-				top: at && outer ? at.bottom - outer.top + 4 : 32,
-				left: at && outer ? Math.max(4, Math.min(at.left - outer.left, outer.width - 200)) : 8,
-			}));
+			// The same «/»: it keeps its category, and its highlight while the query stays.
+			setMenu((old) => {
+				const same = old && old.from === from;
+				return {
+					from,
+					to: sel.head,
+					query,
+					category: same ? old.category : null,
+					index: same && old.query === query ? old.index : 0,
+					top: at && outer ? at.bottom - outer.top + 4 : 32,
+					left: at && outer ? Math.max(4, Math.min(at.left - outer.left, outer.width - 200)) : 8,
+				};
+			});
 		});
+		const move = (step: number) => () => {
+			const c = current();
+			if (!c?.entries.length) return false;
+			const n = c.entries.length;
+			setMenu({ ...c.m, index: (Math.min(c.m.index, n - 1) + step + n) % n });
+			return true;
+		};
 		// Above Vim's own keys: while the menu is open, these keys are the menu's.
 		const keys = Prec.highest(
 			keymap.of([
+				{ key: 'ArrowDown', run: move(1) },
+				{ key: 'ArrowUp', run: move(-1) },
 				{
-					key: 'ArrowDown',
+					key: 'ArrowRight',
 					run: () => {
-						const m = menuRef.current;
-						if (!m) return false;
-						setMenu({ ...m, index: (m.index + 1) % m.items.length });
+						const c = current();
+						if (!c || c.entry?.type !== 'category') return false;
+						enter(c.m, c.entry.kind);
 						return true;
 					},
 				},
 				{
-					key: 'ArrowUp',
+					key: 'ArrowLeft',
 					run: () => {
 						const m = menuRef.current;
-						if (!m) return false;
-						setMenu({ ...m, index: (m.index - 1 + m.items.length) % m.items.length });
+						if (!m?.category) return false;
+						back(m);
+						return true;
+					},
+				},
+				{
+					key: 'Backspace',
+					run: () => {
+						const m = menuRef.current;
+						if (!m?.category || m.query) return false;
+						back(m);
 						return true;
 					},
 				},
 				...['Enter', 'Tab'].map((key) => ({
 					key,
 					run: (v: EditorView) => {
-						const m = menuRef.current;
-						if (!m) return false;
-						pick(v, m.items[m.index]);
+						const c = current();
+						if (!c) return false;
+						// Nothing to pick: inside a category the keys stay the menu's; searching, they fall through.
+						if (!c.entry) return !!c.m.category;
+						choose(v, c.entry, c.m);
 						return true;
 					},
 				})),
@@ -246,6 +321,13 @@ export function MarkdownMini({
 	useEffect(() => {
 		if (disabled) setMenu(null);
 	}, [disabled]);
+
+	const entries = menu ? entriesOf(commands, menu.query, menu.category) : [];
+	const highlighted = menu ? Math.min(menu.index, entries.length - 1) : -1;
+	// The highlighted row stays in sight as the arrows move it.
+	useEffect(() => {
+		list.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+	}, [highlighted, menu?.category, menu?.query]);
 
 	return (
 		<div
@@ -296,33 +378,76 @@ export function MarkdownMini({
 			{menu && (
 				<ul
 					id={listId}
+					ref={list}
 					role="listbox"
 					aria-label="Comandos"
 					className="slash-menu"
 					style={{ top: menu.top, left: menu.left }}
+					// mousedown, not click: the editor keeps its focus and selection.
+					onMouseDown={(e) => e.preventDefault()}
 				>
-					{menu.items.map((item, i) => (
-						<li
-							key={item.id}
-							role="option"
-							aria-selected={i === menu.index}
-							className="slash-item"
-							// mousedown, not click: the editor keeps its focus and selection.
-							onMouseDown={(e) => {
-								e.preventDefault();
-								if (view.current) pick(view.current, item);
-							}}
-							onMouseEnter={() => setMenu({ ...menu, index: i })}
-						>
-							<span className="slash-item-label">{item.label}</span>
-							{item.description && <span className="slash-item-description">{item.description}</span>}
+					{menu.category && (
+						<li role="presentation" className="slash-back" onMouseDown={() => back(menu)}>
+							<ChevronLeft aria-hidden="true" />
+							Atrás
 						</li>
-					))}
+					)}
+					{!entries.length && (
+						<li role="presentation" className="slash-empty">
+							{menu.category && !commands.some((c) => c.kind === menu.category)
+								? KINDS[order(menu.category)].empty
+								: 'Nada coincide.'}
+						</li>
+					)}
+					{entries.map((entry, i) => {
+						const hover = () => i !== highlighted && setMenu({ ...menu, index: i });
+						if (entry.type === 'category') {
+							const k = KINDS[order(entry.kind)];
+							const count = commands.filter((c) => c.kind === entry.kind).length;
+							return (
+								<li
+									key={`category:${entry.kind}`}
+									role="option"
+									aria-selected={i === highlighted}
+									className="slash-item slash-category"
+									onMouseDown={() => enter(menu, entry.kind)}
+									onMouseEnter={hover}
+								>
+									<span className="slash-icon">
+										<k.icon aria-hidden="true" />
+									</span>
+									<span className="min-w-0 flex-1 truncate">{k.label}</span>
+									<span className="shrink-0 text-2xs text-muted-foreground tabular-nums">{count || 'vacío'}</span>
+									<ChevronRight className="slash-chevron" aria-hidden="true" />
+								</li>
+							);
+						}
+						const { item, title } = entry;
+						return (
+							<Fragment key={item.id}>
+								{title && (
+									<li role="presentation" className="slash-group">
+										{title}
+									</li>
+								)}
+								<li
+									role="option"
+									aria-selected={i === highlighted}
+									className="slash-item"
+									onMouseDown={() => view.current && pick(view.current, item)}
+									onMouseEnter={hover}
+								>
+									<span className="slash-item-label">{item.label}</span>
+									{item.description && <span className="slash-item-description">{item.description}</span>}
+								</li>
+							</Fragment>
+						);
+					})}
 				</ul>
 			)}
 			<span className="markdown-mini-foot">
 				<span className="markdown-mini-meta">
-					{commands.length ? 'Markdown · / para comandos' : 'Markdown'}
+					Markdown · / para comandos
 					<button
 						type="button"
 						className="markdown-mini-vim"

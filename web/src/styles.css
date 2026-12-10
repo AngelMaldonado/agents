@@ -341,9 +341,10 @@
 	.agent-topbar {
 		@apply flex shrink-0 items-center gap-2 border-b px-2 py-1;
 	}
-	/* Its sections other than the chat: a page that scrolls, centered. */
+	/* Its sections other than the chat: a page that scrolls, centered. It never shrinks to the scroller's
+	   height (flex column, min-h-0): it grows with its content, so its bottom padding ends every section. */
 	.agent-view[data-view='section'] {
-		@apply mx-auto h-auto max-w-5xl overflow-visible;
+		@apply mx-auto h-auto max-w-5xl shrink-0 overflow-visible;
 	}
 	/* Ajustes: its sections in a sidebar, the one on screen scrolls beside it. */
 	.agent-settings-page {
@@ -862,8 +863,9 @@
 	.chats-search-icon {
 		@apply pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground;
 	}
+	/* Its own scroller: the sections' bottom gap after the last chat. */
 	.chats-rows {
-		@apply min-h-0 flex-1 overflow-y-auto;
+		@apply min-h-0 flex-1 overflow-y-auto pb-4 lg:pb-6;
 	}
 	.chats-row {
 		@apply flex w-full min-w-0 items-center gap-3 border-b border-border/60 px-3 py-2.5 text-left outline-none hover:bg-muted/60 focus-visible:bg-muted/60;

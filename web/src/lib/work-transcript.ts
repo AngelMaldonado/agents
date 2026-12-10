@@ -53,7 +53,37 @@ export function workTranscript(records: WorkRecord[], inputs: ConversationInput[
 			steps = [];
 		};
 		const repairCards = new Set<string>();
+		// What the agent changed of itself (M5): one line each, «Deshecho» once its owner undid it.
+		const undone = new Set(events.filter((e) => e.kind === 'self_change_undone').map((e) => Number(e.data?.id)));
+		const changeLines = new Set<number>();
 		for (const e of events) {
+			if (e.kind === 'self_change') {
+				const changeId = Number(e.data?.id);
+				if (!changeId || changeLines.has(changeId)) continue;
+				changeLines.add(changeId);
+				flush();
+				const callId = prefix + `change:${changeId}`;
+				entries.push({
+					message: {
+						id: callId,
+						role: 'assistant',
+						content: [
+							{
+								type: 'tool-call',
+								toolCallId: callId,
+								toolName: 'self_change',
+								args: { ...e.data, undone: undone.has(changeId) },
+								result: { recorded: true },
+							},
+						],
+						createdAt: new Date(e.at),
+					},
+					binding: { record, event: e },
+					at: e.at,
+					order: entries.length,
+				});
+				continue;
+			}
 			if (e.kind === 'self_repair' || e.kind === 'self_diagnosis') {
 				const key = e.kind === 'self_repair' ? String(e.data.id) : String(e.id);
 				if (repairCards.has(key)) continue;

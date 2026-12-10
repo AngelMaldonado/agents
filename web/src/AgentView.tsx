@@ -867,8 +867,7 @@ export function AgentView({
 			>
 				{computerUpdate.dialog}
 				{mode === 'artefactos' && <AgentArtifacts agentId={agent.id} version={filesVersion} />}
-				{mode === 'programado' &&
-					(mine ? <AgentSchedules agentId={agent.id} skills={agent.harness?.skills} /> : ownerOnly)}
+				{mode === 'programado' && (mine ? <AgentSchedules agentId={agent.id} harness={agent.harness} /> : ownerOnly)}
 				{mode === 'apps' && (mine ? <AgentApps agent={agent} onBrowser={onChanged} /> : ownerOnly)}
 				{mode === 'canales' && (mine ? <Channels agentId={agent.id} /> : ownerOnly)}
 				{mode === 'boveda' && (mine ? <AgentVault agent={agent} /> : ownerOnly)}
@@ -1440,6 +1439,10 @@ function EventBody({ e }: { e: TaskEvent }) {
 							: `Pidieron agregar el MCP «${e.data.name}» (${e.data.url}); lo confirma el dueño en Terminal.`}
 				</span>
 			);
+		case 'self_change':
+			return <span className="muted">Se ajustó: {e.data.summary}</span>;
+		case 'self_change_undone':
+			return <span className="muted">Su dueño deshizo el cambio #{e.data.id}.</span>;
 		case 'access_check': {
 			const failed = [
 				...(e.data.tools?.ok === false ? ['CLI'] : []),

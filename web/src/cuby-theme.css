@@ -26,6 +26,9 @@
 	--selected: #e3e8ee;
 	--accent: #e7f2fb;
 	--accent-foreground: #0a6ea3;
+	/* Menus (the «/» menu): the icon's well, and the highlighted row, the hover's blue a step darker. */
+	--menu-icon: #e6ebf1;
+	--menu-active: #d2e7f7;
 	--destructive: #e53017;
 	--border: #e4e8ee;
 	--input: #e4e8ee;
@@ -84,6 +87,8 @@
 	--selected: #2a3446;
 	--accent: #1c354a;
 	--accent-foreground: #8fd0f2;
+	--menu-icon: #121822;
+	--menu-active: #142a3d;
 	--destructive: #e53017;
 	--border: #2c3544;
 	--input: #2c3544;
@@ -174,6 +179,8 @@
 	--color-border: var(--border);
 	--color-destructive: var(--destructive);
 	--color-accent-foreground: var(--accent-foreground);
+	--color-menu-icon: var(--menu-icon);
+	--color-menu-active: var(--menu-active);
 	--color-accent: var(--accent);
 	--color-muted-foreground: var(--muted-foreground);
 	--color-muted: var(--muted);

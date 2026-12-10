@@ -1,7 +1,7 @@
 // Apps: a gallery of the apps an agent can use (its logo, its name, connected or not), «Conectadas»
 // first and the rest by category. The data is the server's catalog (GET /api/agents/:id/apps).
-import { useEffect, useState } from 'react';
-import { Check, CircleCheck, CircleDashed, Lock, Plus, Search } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, CircleCheck, CircleDashed, Lock, Plus, Search, Settings2 } from 'lucide-react';
 import { api, type Agent } from '@/api';
 import type { AppEntry, AppsResponse } from '../../../shared/apps';
 import { cn } from '@/lib/utils';
@@ -62,6 +62,9 @@ function Logo({ url }: { url: string }) {
 	);
 }
 
+/** A little more than the switch's slide (150 ms), so it ends before its tile moves. */
+const SLIDE_MS = 250;
+
 export function AppGallery({
 	agent,
 	categories,
@@ -71,6 +74,7 @@ export function AppGallery({
 	onGrant,
 	onLogin,
 	onAddMcp,
+	onEdit,
 }: {
 	agent: Agent;
 	categories: { slug: string; name: string }[];
@@ -78,22 +82,62 @@ export function AppGallery({
 	busy: boolean;
 	/** Whether the person's MCP server with this id signs in with OAuth (the agent's browser). */
 	oauth: (app: AppTile) => boolean;
-	onGrant: (app: AppTile, on: boolean) => void;
+	/** Grants or takes away the access behind it; true when the server took it. */
+	onGrant: (app: AppTile, on: boolean) => Promise<boolean>;
 	onLogin: (app: AppTile) => void;
 	onAddMcp: (app: AppTile) => void;
+	/** A connected access' gear: its edit dialog (MCP server, API key or site login). */
+	onEdit: (app: AppTile) => void;
 }) {
 	const [query, setQuery] = useState(''),
 		[filter, setFilter] = useState('all');
+	// A toggled tile: its switch shows the new value at once (`shown`, until the gallery has it) and the tile
+	// keeps its place (`kept`) until the switch has slid and the server answered; then it moves to its group
+	// with a short fade (`arrived`). Refused, the switch slides back and the tile never moves. Each tile on its
+	// own: toggling one never blocks the others.
+	const [shown, setShown] = useState<Record<string, boolean>>({}),
+		[kept, setKept] = useState<Record<string, boolean>>({}),
+		[arrived, setArrived] = useState<Record<string, boolean>>({});
+	const without = (slug: string) => (r: Record<string, boolean>) => {
+		const { [slug]: _gone, ...rest } = r;
+		return rest;
+	};
+	useEffect(() => {
+		setShown((r) => {
+			const left = Object.fromEntries(
+				Object.entries(r).filter(([slug, on]) => apps.find((a) => a.slug === slug)?.connected !== on),
+			);
+			return Object.keys(left).length === Object.keys(r).length ? r : left;
+		});
+	}, [apps]);
+	const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
+	useEffect(() => () => timers.current.forEach(clearTimeout), []);
+	const toggle = async (a: AppTile, on: boolean) => {
+		const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+		setShown((r) => ({ ...r, [a.slug]: on }));
+		setKept((r) => ({ ...r, [a.slug]: a.connected }));
+		// The switch's thumb slides in 150 ms (shadcn's transition-transform): a little more, then it moves.
+		const [ok] = await Promise.all([onGrant(a, on), new Promise((done) => setTimeout(done, still ? 0 : SLIDE_MS))]);
+		if (!ok) setShown(without(a.slug));
+		else if (!still) {
+			setArrived((r) => ({ ...r, [a.slug]: on }));
+			timers.current.push(setTimeout(() => setArrived(without(a.slug)), 1500));
+		}
+		setKept(without(a.slug));
+	};
+	// Where a tile is: where it was while its switch slides, then where its switch says (until the
+	// gallery, reloading, has it too).
+	const placed = (a: AppTile) => kept[a.slug] ?? shown[a.slug] ?? a.connected;
 	const q = query.trim().toLowerCase();
 	// The search and a filter (all, connected, or one category) narrow the gallery; its groups stay.
 	const visible = apps.filter(
 		(a) =>
 			(!q || a.name.toLowerCase().includes(q)) &&
-			(filter === 'all' || (filter === 'connected' ? a.connected : a.category === filter)),
+			(filter === 'all' || (filter === 'connected' ? placed(a) : a.category === filter)),
 	);
 	const groups = [
-		{ slug: 'conectadas', name: 'Conectadas', apps: visible.filter((a) => a.connected) },
-		...categories.map((c) => ({ ...c, apps: visible.filter((a) => !a.connected && a.category === c.slug) })),
+		{ slug: 'conectadas', name: 'Conectadas', apps: visible.filter((a) => placed(a)) },
+		...categories.map((c) => ({ ...c, apps: visible.filter((a) => !placed(a) && a.category === c.slug) })),
 	].filter((g) => g.apps.length);
 	const filters = [
 		{ slug: 'all', name: 'Todas', count: apps.length },
@@ -141,13 +185,18 @@ export function AppGallery({
 						{g.apps.map((a) => (
 							<AppCard
 								key={a.slug}
-								app={a}
+								// Its switch, status and look follow the toggle at once; its place, `placed`.
+								app={a.slug in shown ? { ...a, connected: shown[a.slug] } : a}
 								agent={agent}
 								busy={busy}
+								pending={a.slug in kept}
+								// It just moved here: it fades in.
+								arrived={a.slug in arrived && !(a.slug in kept)}
 								oauth={oauth(a)}
-								onGrant={onGrant}
+								onGrant={(app, on) => void toggle(app, on)}
 								onLogin={onLogin}
 								onAddMcp={onAddMcp}
+								onEdit={onEdit}
 							/>
 						))}
 					</ul>
@@ -161,24 +210,45 @@ function AppCard({
 	app: a,
 	agent,
 	busy,
+	pending,
+	arrived,
 	oauth,
 	onGrant,
 	onLogin,
 	onAddMcp,
+	onEdit,
 }: {
 	app: AppTile;
 	agent: Agent;
 	busy: boolean;
+	/** Its toggle is on its way: only its own switch waits. */
+	pending: boolean;
+	arrived: boolean;
 	oauth: boolean;
 	onGrant: (app: AppTile, on: boolean) => void;
 	onLogin: (app: AppTile) => void;
 	onAddMcp: (app: AppTile) => void;
+	onEdit: (app: AppTile) => void;
 }) {
 	// Comes with the agent (its harness' MCP servers and CLIs): nothing to switch.
 	const fixed = a.harness || a.kind === 'cli';
 	const grantable = !fixed && a.accessId !== undefined;
+	// Connected through one of the person's accesses: its gear edits it (as a schedule tile's).
+	const editable = grantable && a.connected;
 	return (
-		<li className={cn('app-tile', !a.connected && 'is-off')}>
+		<li className={cn('app-tile', !a.connected && 'is-off', editable && 'has-gear', arrived && 'is-arrived')}>
+			{editable && (
+				<IconButton
+					icon={Settings2}
+					label={`Configurar ${a.name}`}
+					className="schedule-tile-gear"
+					disabled={busy}
+					onClick={(e) => {
+						e.stopPropagation();
+						onEdit(a);
+					}}
+				/>
+			)}
 			<div className="flex min-w-0 items-center gap-3">
 				<Logo url={a.logoUrl} />
 				<div className="grid min-w-0 flex-1">
@@ -197,7 +267,7 @@ function AppCard({
 				{grantable && (
 					<Switch
 						checked={a.connected}
-						disabled={busy}
+						disabled={pending}
 						aria-label={`${a.name} para este agente`}
 						onCheckedChange={(on) => onGrant(a, on)}
 					/>
