@@ -19,10 +19,10 @@ export type SimMessage = {
 };
 
 /**
- * Chats: g:<phone> (a person's group), d:<phone> (a direct guest), e:<phone> (an external contact). Never its
- * owner's: what the agent tells its owner is always real.
+ * Chats: g:<phone> (a person's group), e:<phone> (a contact one to one). Never its owner's: what the agent tells its
+ * owner is always real. Old d: ones (direct guests, before agents#30) are only read (whatsapp-log).
  */
-export const CHAT = /^(g:[0-9]{8,15}|d:[0-9]{8,15}|e:[0-9]{8,15})$/;
+export const CHAT = /^[ge]:[0-9]{8,15}$/;
 
 /** Its switch is on: its WhatsApp goes to the simulator. */
 export async function on(agentId: number) {

@@ -64,7 +64,7 @@ run('own contacts: «Yo» derived, notify by name, channel switch, answers allow
 	await expect(contacts.add(agent, { name: 'Otra', phone: `+${ferre}` })).rejects.toThrow('ya es de');
 	await expect(contacts.add(agent, { name: 'Mía', phone: `+${mine}` })).rejects.toThrow('«Yo»');
 
-	// whatsapp_notify by name: its contact needs no «Avisos por WhatsApp» section (not a person of Agents).
+	// whatsapp_notify by name: its contact needs no contract section.
 	const conv = (await db!.row<{ id: number }>('select id from conversations where agent_id = $1', [agent.id]))!.id;
 	const runId = (await db!.row<{ id: number }>(
 		`insert into runs (agent_id, person_id, conversation_id, workflow_id, model, status) values ($1,$2,$3,$4,$5,'running') returning id`,
@@ -130,6 +130,65 @@ run('own contacts: «Yo» derived, notify by name, channel switch, answers allow
 	v = await contacts.remove(agent, id);
 	expect(v.contacts.map((c) => c.name)).toEqual(['Yo', 'Luis']);
 	await db!.exec('delete from whatsapp_phones where number_id = $1 and phone = $2', [n!.id, mine]);
+});
+
+run("a contact's group shows in the list: failed with its error, open without a problem, none one to one", async () => {
+	const whatsapp = await import('./whatsapp');
+	const contacts = await import('./agent-contacts');
+	const agents = await import('./agents');
+	let n = await whatsapp.groupNumber();
+	if (!n?.jid) {
+		madeNumber = (await db!.row<{ id: number }>(
+			"insert into whatsapp_numbers (owner_id, jid, status, groups) values ($1, $2, 'linked', true) returning id",
+			[ana, `${digits()}@s.whatsapp.net`],
+		))!.id;
+		n = await whatsapp.groupNumber();
+	}
+	const beto = (await db!.row<{ id: number }>(
+		'insert into people (name, key, avatar_seed) values ($1, $2, $3) returning id',
+		[`beto-g-${tag}`, `ac-beto-g-${tag}`, 's'],
+	))!.id;
+	const [betoPhone, guestPhone] = [digits(), digits()];
+	await db!.exec("insert into whatsapp_phones (number_id, phone, list, person_id) values ($1, $2, 'allow', $3)", [
+		n!.id,
+		betoPhone,
+		beto,
+	]);
+	const agent = await agents.create(ana, { name: `grp-${tag}`, role: 'Cotizas material.', model });
+	await db!.exec('update agents set whatsapp_enabled = true where id = $1', [agent.id]);
+	await db!.exec("insert into agent_contacts (agent_id, name, phone) values ($1, 'Beto', $2), ($1, 'Ferre', $3)", [
+		agent.id,
+		betoPhone,
+		guestPhone,
+	]);
+	const groupOf = async (name: string) => (await contacts.view(agent)).contacts.find((c) => c.name === name)!.group;
+	// A person of Agents without a group yet: missing; a guest is one to one, no group at all.
+	expect(await groupOf('Beto')).toMatchObject({ state: 'missing', retry: true });
+	expect(await groupOf('Ferre')).toBeNull();
+	// «Reintentar» asks WhatsApp for it now; it fails here (no bridge), and the list says why.
+	const betoId = (await contacts.view(agent)).contacts.find((c) => c.name === 'Beto')!.id!;
+	const retried = (await contacts.retry(agent, betoId)).contacts.find((c) => c.name === 'Beto')!.group;
+	expect(retried).toMatchObject({ state: 'failed', retry: true, problem: expect.stringContaining('puente') });
+	await db!.exec("update whatsapp_groups set error = 'not on WhatsApp' where number_id = $1 and phone = $2", [
+		n!.id,
+		betoPhone,
+	]);
+	expect(await groupOf('Beto')).toEqual({ state: 'failed', problem: 'not on WhatsApp', retry: true });
+	await db!.exec(
+		"update whatsapp_groups set status = 'open', error = null, ref = $3 where number_id = $1 and phone = $2",
+		[n!.id, betoPhone, `g-${tag}`],
+	);
+	expect(await groupOf('Beto')).toEqual({ state: 'open', problem: null, retry: false });
+	await db!.exec("update whatsapp_groups set member_out = 'self' where number_id = $1 and phone = $2", [
+		n!.id,
+		betoPhone,
+	]);
+	expect(await groupOf('Beto')).toEqual({ state: 'out', problem: 'Salió del grupo por su cuenta.', retry: false });
+	// With its WhatsApp off nobody has a group for it: nothing to show.
+	await db!.exec('update agents set whatsapp_enabled = false where id = $1', [agent.id]);
+	expect(await groupOf('Beto')).toBeNull();
+	await db!.exec('delete from whatsapp_groups where number_id = $1 and phone = $2', [n!.id, betoPhone]);
+	await db!.exec('delete from whatsapp_phones where number_id = $1 and phone = $2', [n!.id, betoPhone]);
 });
 
 run('073: the old per-agent switches become contacts of the agent', async () => {

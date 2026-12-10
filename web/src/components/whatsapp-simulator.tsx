@@ -1,6 +1,6 @@
 // Conversaciones simuladas (Angel 9-nov-2026): its owner's switch, and the simulator where they write as the
-// agent's contacts. While on, what the agent would say by WhatsApp to a member's group, a direct guest or an
-// external contact (its encargos too) shows here instead, and what is written here reaches it the way that
+// agent's contacts (Canales → Contactos). While on, what the agent would say by WhatsApp to a contact, in their
+// group or one to one (its encargos too), shows here instead, and what is written here reaches it the way that
 // person's message would. What it tells its owner stays real: they talk to it from their own WhatsApp. Its switch
 // and its contacts' tiles live in Configuración → General → Experimental; its chats, in the agent's Conversaciones
 // (agent-chats.tsx), where a simulated encargo opens its chat too (openSimulator).
@@ -10,8 +10,8 @@ import { api } from '@/api';
 export type SimContact = Chat;
 type Chat = {
 	chat: string;
-	kind: 'group' | 'direct' | 'external';
-	role: 'person' | 'guest' | 'direct' | 'external';
+	kind: 'group' | 'external';
+	role: 'person' | 'external';
 	name: string;
 	shown: string;
 	last: {
@@ -36,13 +36,11 @@ type Actor = {
 	note: string | null;
 };
 export const ROLE: Record<Chat['role'], string> = {
-	person: 'Persona con quien lo compartiste · su grupo',
-	guest: 'Invitado · su grupo',
-	direct: 'Invitado directo · uno a uno',
-	external: 'Contacto externo · uno a uno',
+	person: 'Persona de Agents · su grupo',
+	external: 'Contacto · uno a uno',
 };
 export const SIMULATION_EXPLAIN =
-	'Mientras está encendido, lo que este agente le diría por WhatsApp a sus contactos (miembros, invitados y contactos externos, también sus encargos) aparece aquí en vez de enviarse, y lo que escribes aquí le llega como si esa persona lo hubiera mandado. Lo que te dice a ti sí te llega a tu WhatsApp. Sus conversaciones y encargos simulados quedan marcados y separados de los reales.';
+	'Mientras está encendido, lo que este agente le diría por WhatsApp a sus contactos (Canales → Contactos; también sus encargos) aparece aquí en vez de enviarse, y lo que escribes aquí le llega como si esa persona lo hubiera mandado. Lo que te dice a ti sí te llega a tu WhatsApp. Sus conversaciones y encargos simulados quedan marcados y separados de los reales.';
 
 /** Opens one simulated chat in the agent's Conversaciones, from anywhere: a simulated encargo, say. */
 export function openSimulator(agentId: number, chat: string) {

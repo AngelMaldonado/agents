@@ -36,10 +36,11 @@ Un system prompt en segunda persona, corto (idealmente menos de una página):
 
 Nada más: sin relleno, sin repetir las reglas de la plataforma (se añaden solas), sin diagramas ni pasos obligatorios. Si el dueño no dijo cómo entregar, el agente elige.
 
-Secciones con efecto en la plataforma, sólo si el dueño las pide:
+Una sección con efecto en la plataforma, sólo si el dueño la pide:
 
 - `## Compras autorizadas`: sin ella el agente no paga. Pregunta en qué sitios, el monto máximo y si confirma antes de pagar. Nunca datos de tarjeta: el dueño los guarda en el navegador del agente.
-- `## Avisos por WhatsApp`: sin ella no avisa por su cuenta. A quiénes (por su nombre en «Quién le escribe por WhatsApp») y cuándo; agrega `whatsapp_notify` al harness.
+
+Avisos por WhatsApp: no llevan sección. Si el dueño quiere que avise por su cuenta, agrega `whatsapp_notify` al harness: avisa a sus contactos (Canales → Contactos) o a su dueño; en el contrato, cuándo, si el dueño lo dijo.
 
 ## Harness
 

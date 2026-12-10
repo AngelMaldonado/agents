@@ -3,7 +3,19 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Value as PhoneValue } from 'react-phone-number-input';
 import { toast } from 'sonner';
-import { Check, FlaskConical, History, Plus, Send, Trash2, Webhook, type LucideIcon } from 'lucide-react';
+import {
+	Check,
+	FlaskConical,
+	History,
+	LoaderCircle,
+	Plus,
+	RefreshCw,
+	Send,
+	Trash2,
+	TriangleAlert,
+	Webhook,
+	type LucideIcon,
+} from 'lucide-react';
 import type { WhatsAppNumber } from './WhatsApp';
 import type { AgentContact, AgentContactsResponse } from '../../shared/agent-contacts';
 import { formatPhoneNumberIntl, isValidPhoneNumber } from 'react-phone-number-input';
@@ -115,6 +127,8 @@ function useAgentContacts(agentId: number) {
 		add: (c: ContactDraft) => call('', 'POST', c, true),
 		update: (id: number, c: ContactDraft) => call(`/${id}`, 'PATCH', c, true),
 		remove: (id: number) => call(`/${id}`, 'DELETE', undefined, true),
+		/** Their group «Agentes …» asked for again; the new view says how it went. */
+		retry: (id: number) => call(`/${id}/retry`, 'POST', undefined, true),
 	};
 }
 type Contacts = ReturnType<typeof useAgentContacts>;
@@ -312,6 +326,7 @@ function WhatsApp({ c }: { c: Contacts }) {
 												<TableRow key={x.id ?? 'me'}>
 													<TableCell className="whitespace-normal">
 														<span className="font-medium">{x.name}</span>
+														{x.id !== null && x.group && <GroupState contact={{ ...x, id: x.id }} c={c} />}
 													</TableCell>
 													<TableCell className="mono small">{formatPhoneNumberIntl(x.phone) || x.phone}</TableCell>
 													<TableCell className="small whitespace-normal">
@@ -426,6 +441,50 @@ function ContactsEmpty({ me, onLinked, onAdd }: { me: AgentContact | null; onLin
 				</div>
 			</li>
 		</ol>
+	);
+}
+
+/**
+ * A contact's group «Agentes …» when something is off (shared/agent-contacts.ts ContactGroup): being made, or the
+ * problem in a line with «Reintentar». Nothing when it is open.
+ */
+function GroupState({ contact, c }: { contact: AgentContact & { id: number }; c: Contacts }) {
+	const [busy, setBusy] = useState(false);
+	const g = contact.group;
+	if (!g || g.state === 'open') return null;
+	if (g.state === 'creating')
+		return (
+			<p className="muted small mt-1 inline-flex items-center gap-1.5">
+				<LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+				Creando su grupo de WhatsApp…
+			</p>
+		);
+	return (
+		<div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+			<p className="small inline-flex items-start gap-1.5 text-warning-on-soft">
+				<TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true" />
+				<span>
+					<span className="sr-only">Problema con su grupo de WhatsApp: </span>
+					{g.problem}
+				</span>
+			</p>
+			{g.retry && (
+				<Button
+					size="xs"
+					variant="outline"
+					disabled={busy}
+					onClick={async () => {
+						setBusy(true);
+						const err = await c.retry(contact.id);
+						setBusy(false);
+						if (err) toast.error(err);
+					}}
+				>
+					<RefreshCw className={cn(busy && 'animate-spin')} aria-hidden="true" />
+					{busy ? 'Reintentando…' : 'Reintentar'}
+				</Button>
+			)}
+		</div>
 	);
 }
 

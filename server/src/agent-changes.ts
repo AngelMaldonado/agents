@@ -52,9 +52,9 @@ type Row = {
 	undone_by: number | null;
 };
 
-// Sections of a contract with effect on the platform (prompt.ts: purchases; whatsapp.ts: notices). They are the
-// owner's to grant: the agent's own edits must leave them exactly as they are.
-const GUARDED = /^#{1,6}\s*(compras autorizadas|avisos por whatsapp)\b/i;
+// The section of a contract with effect on the platform (prompt.ts: purchases). It is the owner's to grant: the
+// agent's own edits must leave it exactly as it is. WhatsApp notices need no section (agents#30: its contacts).
+const GUARDED = /^#{1,6}\s*compras autorizadas\b/i;
 function guardedSections(role: string) {
 	const out: string[] = [];
 	let current: string[] | null = null;
@@ -133,9 +133,7 @@ export async function setRole(o: Origin, input: { role?: unknown; summary?: unkn
 		const role = validateContract({ name: a.name, prompt: input.role }).prompt;
 		if (role === a.role.trim()) throw new Error('Tu contrato ya dice eso: no hay nada que cambiar.');
 		if (guardedSections(role) !== guardedSections(a.role))
-			throw new Error(
-				'Las secciones «Compras autorizadas» y «Avisos por WhatsApp» las concede tu dueño: déjalas como están (se cambian en Automejora).',
-			);
+			throw new Error('La sección «Compras autorizadas» la concede tu dueño: déjala como está.');
 		await exec('update agents set role=$2, config_revision=config_revision+1 where id=$1', [a.id, role], c);
 		await saveRevision((await agents.get(a.id, c))!, c);
 		return record(o, 'role', summaryOf(input.summary, 'Contrato actualizado'), { role: a.role }, { role }, c);

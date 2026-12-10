@@ -56,8 +56,9 @@ import { clearFresh, isFresh } from '@/lib/left-panels';
 
 type ChatRow = {
 	id: string;
-	kind: 'group' | 'direct' | 'external';
-	role: 'owner' | 'person' | 'guest' | 'direct' | 'external';
+	/** external: one to one (the server lists old direct guests' chats as such). */
+	kind: 'group' | 'external';
+	role: 'owner' | 'person' | 'guest' | 'external';
 	name: string;
 	shown: string;
 	simulated: boolean;
@@ -81,10 +82,9 @@ type Line = {
 
 const ROLE: Record<ChatRow['role'], string> = {
 	owner: 'Tú · tu grupo',
-	person: 'Con quien lo compartiste · su grupo',
+	person: 'Persona de Agents · su grupo',
 	guest: 'Invitado · su grupo',
-	direct: 'Invitado directo',
-	external: 'Contacto externo',
+	external: 'Contacto',
 };
 const BACKFILL =
 	'Antes de este punto el historial se reconstruyó: lo que escribieron las personas y sus encargos están completos; de lo que el agente dijo en los grupos sólo quedaron sus primeras líneas, y lo que les mandó uno a uno no se guardaba.';

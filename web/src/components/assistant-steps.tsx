@@ -475,7 +475,14 @@ export function WhatsAppStep({
 											label={`Editar a ${c.name}`}
 											onClick={() =>
 												setForm({
-													edit: { id: null, name: c.name, phone: c.phone, note: c.note ?? '', readOnly: false },
+													edit: {
+														id: null,
+														name: c.name,
+														phone: c.phone,
+														note: c.note ?? '',
+														readOnly: false,
+														group: null,
+													},
 													index: i,
 												})
 											}

@@ -172,15 +172,12 @@ export async function tick(agentId: number, chat: string, now = Date.now()) {
 		const owner = { id: ag.owner_id, admin: false } as Person;
 		const whatsapp = await import('./whatsapp');
 		const contact = (await whatsapp.simChats(agentId, owner)).find((c) => c.chat === chat);
-		if (!contact)
-			return seen(agentId, chat, last?.id ?? 0, 'Ese contacto ya no está encendido para el agente: espera.');
+		if (!contact) return seen(agentId, chat, last?.id ?? 0, 'Ya no es uno de sus contactos: espera.');
 		const objective = encargo
 			? encargo.template.objective.replace(/\{(\w+)\}/g, (all, k: string) => encargo.params[k] ?? all)
 			: null;
 		const who = {
-			person: `una persona con quien ${ag.owner} compartió a ${ag.name}`,
-			guest: `un invitado de ${ag.owner} que habla con sus agentes por WhatsApp`,
-			direct: `un invitado de ${ag.owner} que habla con ${ag.name} uno a uno por WhatsApp`,
+			person: `una persona de Agents que ${ag.owner} tiene entre los contactos de ${ag.name}`,
 			external: `un contacto externo de ${ag.owner} (un proveedor, un cliente, alguien de fuera)`,
 		}[contact.role];
 		const instructions = [

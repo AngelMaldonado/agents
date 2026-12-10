@@ -3,9 +3,12 @@
 // from the simulator's). Recording never fails a send or a receive: a lost line is logged, not thrown.
 import { jobRef, type JobRef } from '../../shared/jobs';
 import { exec, row, rows } from './db';
-import * as sim from './whatsapp-sim';
 import type { Person } from './people';
 
+/**
+ * g: a person's group, e: a contact one to one. d: was a direct guest's chat (before agents#30): no longer written,
+ * still listed, as a contact's.
+ */
 export const CHAT = /^[gde]:[0-9]{8,15}$/;
 /** A chat of the view: a real one (g:/d:/e:) or the simulator's (s + its chat: sg:/sd:/se:). */
 export const VIEW_CHAT = /^s?[gde]:[0-9]{8,15}$/;
@@ -40,8 +43,8 @@ export async function record(
 
 export type ChatRow = {
 	id: string;
-	kind: 'group' | 'direct' | 'external';
-	role: 'owner' | 'person' | 'guest' | 'direct' | 'external';
+	kind: 'group' | 'external';
+	role: 'owner' | 'person' | 'guest' | 'external';
 	name: string;
 	shown: string;
 	simulated: boolean;
@@ -52,7 +55,7 @@ export type ChatRow = {
 	active: boolean;
 };
 
-const KIND = { g: 'group', d: 'direct', e: 'external' } as const;
+const KIND = { g: 'group', d: 'external', e: 'external' } as const;
 
 /**
  * Its chats, the latest first: every chat its log or simulator has, named as its owner sees the contact
@@ -101,7 +104,7 @@ export async function chats(agentId: number, owner: Person, conversationId?: num
 		out.push({
 			id: `${isSim ? 's' : ''}${r.chat}`,
 			kind,
-			role: c?.kind ?? (kind === 'group' ? 'guest' : kind),
+			role: c?.kind ?? (kind === 'group' ? 'guest' : 'external'),
 			name: c?.name ?? e?.contact ?? (last?.direction === 'in' ? last.author : `+${phone}`),
 			shown: c?.shown ?? `••••${phone.slice(-4)}`,
 			simulated: isSim,
@@ -120,7 +123,7 @@ export async function chats(agentId: number, owner: Person, conversationId?: num
 		});
 	};
 	for (const r of real) add(r, false);
-	for (const r of simulated) if (sim.CHAT.test(r.chat)) add(r, true);
+	for (const r of simulated) if (CHAT.test(r.chat)) add(r, true); // old sd: ones too
 	return out.sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0));
 }
 

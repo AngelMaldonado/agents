@@ -811,10 +811,7 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 
 	// A notice of Radar's to its owner, from a scheduled run: quoting it goes back to Radar, in that run's
 	// conversation (where it has what it asked), whoever was spoken to last.
-	await exec('update agents set role = $2 where id = $1', [
-		radar.id,
-		'# Radar\n\n## Avisos por WhatsApp\nAvisa a tu dueño.',
-	]);
+	await exec('update agents set role = $2 where id = $1', [radar.id, '# Radar\n\nAvisa a tu dueño de las novedades.']);
 	const noon = new Date('2026-11-02T18:00:00Z'),
 		night = new Date('2026-11-03T05:00:00Z');
 	const radarRun = (await row<{ id: number; conversation_id: number }>(
@@ -917,6 +914,13 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		],
 		block: [{ phone: '+52 444 999 0000', label: 'Spam' }],
 	});
+	// The old «external» mark is ignored: who talks with an agent is its contacts.
+	expect(
+		await row('select external, direct from whatsapp_phones where number_id = $1 and phone = $2', [
+			pub.id,
+			'524446667777',
+		]),
+	).toEqual({ external: false, direct: false });
 	await whatsapp.syncGroups();
 	expect(waGroups.some((g) => g.phones.includes('524446667777') || g.phones.includes('524447778888'))).toBe(false);
 	expect((await whatsapp.agentView(radar.id, ana)).contacts.some((c) => c.name === 'Ferretería')).toBe(false);
@@ -1049,7 +1053,7 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 			{ phone: '+52 444 111 2222', personId: ana.id },
 			{ phone: '+52 444 555 6666', personId: beto.id },
 			{ phone: '+52 444 777 8888', label: 'Invitada' },
-			{ phone: '+52 444 666 7777', label: 'Ferretería', external: true },
+			{ phone: '+52 444 666 7777', label: 'Ferretería' },
 			{ phone: '+52 444 333 4444', label: 'Cliente' },
 		],
 		block: [{ phone: '+52 444 999 0000', label: 'Spam' }],
@@ -1831,6 +1835,13 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		name: 'Ferretería',
 		encargos: 2,
 	});
+	// An old direct guest's chat (d:, before agents#30) is still listed, as a contact's one to one.
+	await waLog.record(radar.id, 'd:524448889999', 'in', 'Viejo', 'Hola de antes', []);
+	expect((await waLog.chats(radar.id, ana)).find((c) => c.id === 'd:524448889999')).toMatchObject({
+		kind: 'external',
+		role: 'external',
+		simulated: false,
+	});
 	// A repeat of what came in is not logged twice.
 	await whatsapp
 		.inbound({ number: pubJid, phone: '524443334444', id: 'reply-to-trabajo', text: 'También' })
@@ -2265,18 +2276,9 @@ run(
 			await accesses.saveKey(person, { name: keyName, value: 'secreto-xyz', domains: 'api.example.com' })
 		).find((k) => k.name === keyName)!;
 		await accesses.grantKey(person, key.id, [a.id]);
-		const number = (await row<{ id: number }>(
-			"insert into whatsapp_numbers (owner_id, jid, status) values ($1, $2, 'linked') returning id",
-			[person, `bundle-${tag}@s.whatsapp.net`],
-		))!.id;
 		const phone = `52444${String(Date.now()).slice(-7)}`;
-		await exec(
-			"insert into whatsapp_phones (number_id, phone, list, label, external) values ($1, $2, 'allow', 'Proveedor', true)",
-			[number, phone],
-		);
-		await exec('insert into whatsapp_agent_phones (agent_id, number_id, phone, enabled) values ($1, $2, $3, true)', [
+		await exec("insert into agent_contacts (agent_id, name, phone, note) values ($1, 'Proveedor', $2, 'Cemento')", [
 			a.id,
-			number,
 			phone,
 		]);
 		const written: { volume: string; path: string; tar: number[] }[] = [];
@@ -2312,7 +2314,7 @@ run(
 				style: 'Pirata',
 			});
 			expect(preview.accesses).toEqual([{ kind: 'key', name: keyName, have: true }]);
-			expect(preview.contacts).toMatchObject([{ phone, role: 'external', enabled: true, have: true }]);
+			expect(preview.contacts).toEqual([{ name: 'Proveedor', phone: `+${phone}`, note: 'Cemento', skip: null }]);
 			// Imported: all of its configuration, its lessons, its accesses and contacts matched, its files in its volume.
 			const done = await bundle.importAgent(file.bytes, { id: person });
 			const b = done.agent!;
@@ -2330,13 +2332,56 @@ run(
 			);
 			expect((await lessons.list(b.id)).map((l) => [l.text, l.pinned])).toEqual([['Miguel da el visto bueno.', true]]);
 			expect((await accesses.grantedTo(b.id)).keys.map((k) => k.name)).toEqual([keyName]);
-			expect(
-				await row('select enabled from whatsapp_agent_phones where agent_id = $1 and phone = $2', [b.id, phone]),
-			).toEqual({ enabled: true });
+			expect(await rows('select name, phone, note from agent_contacts where agent_id = $1', [b.id])).toEqual([
+				{ name: 'Proveedor', phone, note: 'Cemento' },
+			]);
 			expect(written).toEqual([
 				{ volume: expect.stringContaining(`agent-${b.id}`), path: '/home/agent/state', tar: [1, 2, 3] },
 			]);
-			expect(done).toMatchObject({ granted: [keyName], missing: [], contacts: 1, workspace: true });
+			expect(done).toMatchObject({
+				granted: [keyName],
+				missing: [],
+				contacts: 1,
+				contactProblems: [],
+				workspace: true,
+			});
+			// A version 1 file (the number's per-agent switches): those switched on come in as contacts, by their
+			// label or as «Invitado»; a repeated name gets the phone's last digits.
+			const old = unzipSync(file.bytes);
+			const manifest = JSON.parse(new TextDecoder().decode(old['agent.json']));
+			old['agent.json'] = strToU8(JSON.stringify({ ...manifest, version: 1 }));
+			const guest = `52445${String(Date.now()).slice(-7)}`,
+				twin = `52446${String(Date.now()).slice(-7)}`;
+			old['requirements.json'] = strToU8(
+				JSON.stringify({
+					accesses: { sites: [], mcp: [], keys: [] },
+					contacts: [
+						{ phone, label: 'Proveedor', role: 'external', enabled: true },
+						{ phone: guest, label: '', role: 'guest', enabled: true },
+						{ phone: twin, label: 'Proveedor', role: 'direct', enabled: true },
+						{ phone: '52447000000', label: 'Apagado', role: 'guest', enabled: false },
+					],
+				}),
+			);
+			const { createHash } = await import('node:crypto');
+			old['checksums.json'] = strToU8(
+				JSON.stringify(
+					Object.fromEntries(
+						Object.entries(old)
+							.filter(([k]) => k !== 'checksums.json')
+							.map(([k, v]) => [k, createHash('sha256').update(v).digest('hex')]),
+					),
+				),
+			);
+			const fromOld = await bundle.importAgent(zipSync(old), { id: person });
+			expect(fromOld).toMatchObject({ contacts: 3, contactProblems: [] });
+			expect(
+				await rows('select name, phone from agent_contacts where agent_id = $1 order by name', [fromOld.agent!.id]),
+			).toEqual([
+				{ name: 'Invitado', phone: guest },
+				{ name: 'Proveedor', phone },
+				{ name: `Proveedor ${twin.slice(-4)}`, phone: twin },
+			]);
 		} finally {
 			bundle.bundleEngine.docker = real;
 		}

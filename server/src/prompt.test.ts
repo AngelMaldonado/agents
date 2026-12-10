@@ -104,8 +104,8 @@ test('the designer narrows what the owner needs and leaves the rest open', () =>
 	expect(skill).toContain('Sirve para acotar lo que el dueño necesita, no para ampliarlo.');
 	expect(skill).toContain('No pidas confirmación ni hagas rondas de cortesía.');
 	expect(skill).toContain('Cambia lo mínimo');
-	// The two sections the platform acts on, only when asked.
+	// The one section the platform acts on, only when asked; WhatsApp notices need none.
 	expect(skill).toContain('`## Compras autorizadas`');
-	expect(skill).toContain('`## Avisos por WhatsApp`');
+	expect(skill).not.toContain('`## Avisos por WhatsApp`');
 	expect(skill).toContain('Nunca pidas un secreto por chat');
 });

@@ -73,10 +73,10 @@ type Preview = {
 	actors: number;
 	workspaceBytes: number;
 	accesses: { kind: 'site' | 'mcp' | 'key'; name: string; have: boolean }[];
-	contacts: { phone: string; label: string; role: string; enabled: boolean; have: boolean }[];
+	/** Its contacts (Canales → Contactos); `skip` says why one is not added. */
+	contacts: { name: string; phone: string; note: string; skip: string | null }[];
 };
 const KIND = { site: 'Acceso a sitio', mcp: 'Servidor MCP', key: 'API key' } as const;
-const ROLE: Record<string, string> = { external: 'contacto externo', direct: 'invitado directo', guest: 'invitado' };
 const size = (n: number) =>
 	n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 
@@ -183,14 +183,12 @@ export function ImportAgent() {
 											</li>
 										))}
 										{preview.contacts.map((x) => (
-											<li key={x.phone} data-have={x.have || undefined}>
-												{x.have ? <Check aria-hidden="true" /> : <X aria-hidden="true" />}
+											<li key={x.phone} data-have={!x.skip || undefined}>
+												{x.skip ? <X aria-hidden="true" /> : <Check aria-hidden="true" />}
 												<span>
-													{x.label || x.phone} <span className="text-muted-foreground">({ROLE[x.role] ?? x.role})</span>
+													Contacto <strong>{x.name}</strong> <span className="text-muted-foreground">({x.phone})</span>
 												</span>
-												<span className="bundle-need-state">
-													{x.have ? 'se enciende' : 'no está en esta plataforma'}
-												</span>
+												<span className="bundle-need-state">{x.skip ?? 'se agrega a sus contactos'}</span>
 											</li>
 										))}
 									</ul>

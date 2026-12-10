@@ -2,12 +2,13 @@
 // (agent_contacts), apart from the number's global allow list. Owner only. The owner's own phone is global (their
 // WhatsApp link, whatsapp_phones) and shows here as a read-only «Yo». whatsapp.notify sends to these by name.
 import { row, rows, exec } from './db';
-import { available, canonical, ensureGroup, groupNumber, syncGroups } from './whatsapp';
+import { available, canonical, ensureGroup, groupNumber, retryGroup, syncGroups } from './whatsapp';
 import {
 	MAX_AGENT_CONTACTS,
 	OWNER_CONTACT_NAME,
 	type AgentContact,
 	type AgentContactsResponse,
+	type ContactGroup,
 } from '../../shared/agent-contacts';
 
 const PHONE = /^[0-9]{8,15}$/;
@@ -37,16 +38,54 @@ export async function ownerPhone(ownerId: number) {
 	);
 }
 
+/** Why a member is out of their open group (whatsapp_groups.member_out). */
+const OUT: Record<string, string> = {
+	self: 'Salió del grupo por su cuenta.',
+	list: 'WhatsApp lo sacó del grupo al quitar su número de la lista de la integración.',
+	integration: 'La integración de WhatsApp lo sacó del grupo.',
+	reopen: 'El grupo se reabrió, pero no se le pudo volver a meter.',
+};
+
+type GroupFacts = { person: boolean; status: string | null; error: string | null; member_out: string | null };
+/** A contact's group, as the list shows it: only for a person of Agents (the only ones with a group). */
+function groupOf(f: GroupFacts): ContactGroup | null {
+	if (!f.person) return null;
+	if (f.status === 'open' && f.member_out) {
+		const why = OUT[f.member_out] ?? 'No está en el grupo.';
+		return { state: 'out', problem: f.error ? `${why} (${f.error})` : why, retry: f.member_out !== 'self' };
+	}
+	if (f.status === 'open') return { state: 'open', problem: null, retry: false };
+	if (f.status === 'creating') return { state: 'creating', problem: null, retry: false };
+	if (f.status === 'failed')
+		return { state: 'failed', problem: f.error || 'WhatsApp no confirmó el grupo.', retry: true };
+	return { state: 'missing', problem: 'Todavía no tiene su grupo «Agentes …».', retry: true };
+}
+
 export async function view(agent: { id: number; person_id: number }): Promise<AgentContactsResponse> {
 	const a = await row<{ whatsapp_enabled: boolean }>('select whatsapp_enabled from agents where id = $1', [agent.id]);
-	const list = await rows<{ id: number; name: string; phone: string; note: string }>(
-		'select id, name, phone, note from agent_contacts where agent_id = $1 order by lower(name), id',
-		[agent.id],
+	const n = await groupNumber();
+	// Their group, when they should have one: a person of Agents on the number's allow list (not the owner), while
+	// the agent's WhatsApp is on (off, nobody has a group for it).
+	const list = await rows<{ id: number; name: string; phone: string; note: string } & GroupFacts>(
+		`select k.id, k.name, k.phone, k.note, (w.phone is not null and $4::boolean) as person, g.status, g.error, g.member_out
+		 from agent_contacts k
+		 left join whatsapp_phones w on w.number_id = $2 and w.phone = k.phone and w.list = 'allow'
+		   and w.person_id is not null and w.person_id <> $3
+		 left join whatsapp_groups g on g.number_id = $2 and g.owner_id = $3 and g.phone = k.phone
+		 where k.agent_id = $1 order by lower(k.name), k.id`,
+		[agent.id, n?.jid ? n.id : null, agent.person_id, !!a?.whatsapp_enabled],
 	);
 	const mine = await ownerPhone(agent.person_id);
 	const contacts: AgentContact[] = [
-		...(mine ? [{ id: null, name: OWNER_CONTACT_NAME, phone: `+${mine}`, note: '', readOnly: true }] : []),
-		...list.map((c) => ({ ...c, phone: `+${c.phone}`, readOnly: false })),
+		...(mine ? [{ id: null, name: OWNER_CONTACT_NAME, phone: `+${mine}`, note: '', readOnly: true, group: null }] : []),
+		...list.map((c) => ({
+			id: c.id,
+			name: c.name,
+			phone: `+${c.phone}`,
+			note: c.note,
+			readOnly: false,
+			group: groupOf(c),
+		})),
 	];
 	return { enabled: !!a?.whatsapp_enabled, available: available(), contacts };
 }
@@ -94,7 +133,16 @@ async function checkFree(agent: { id: number; person_id: number }, c: { name?: s
 		);
 }
 
-export async function add(agent: { id: number; person_id: number }, input: Record<string, unknown>) {
+/**
+ * A new contact. A person of Agents gets their group «Agentes <owner>» now: if it fails, the contact is not added
+ * (GroupError), unless `onGroupError` is given (an imported .cubyagent): then it stays, its group shown as failed
+ * in the list with «Reintentar», and the callback hears WhatsApp's reason.
+ */
+export async function add(
+	agent: { id: number; person_id: number },
+	input: Record<string, unknown>,
+	onGroupError?: (message: string) => void,
+) {
 	const c = clean(input, false);
 	const n = (await row<{ n: number }>('select count(*)::int as n from agent_contacts where agent_id = $1', [agent.id]))!
 		.n;
@@ -106,7 +154,8 @@ export async function add(agent: { id: number; person_id: number }, input: Recor
 	))!;
 	// A person of Agents talks with the owner's agents in their group «Agentes <owner>»: made now, or not added.
 	const failed = await ensureGroup(agent.id, c.phone!);
-	if (failed) {
+	if (failed && onGroupError) onGroupError(failed.error);
+	else if (failed) {
 		await exec('delete from agent_contacts where id = $1', [id]);
 		throw groupError(c.name!, failed.error);
 	}
@@ -146,6 +195,17 @@ export async function remove(agent: { id: number; person_id: number }, id: numbe
 	if (!(await exec('delete from agent_contacts where id = $1 and agent_id = $2', [id, agent.id])))
 		throw new Error('Ese contacto ya no existe.');
 	void syncGroups(); // their group closes if no agent of the owner has them any more
+	return view(agent);
+}
+
+/** «Reintentar»: the contact's group asked for again (whatsapp.retryGroup); the list shows how it went. */
+export async function retry(agent: { id: number; person_id: number }, id: number) {
+	const c = await row<{ phone: string }>('select phone from agent_contacts where id = $1 and agent_id = $2', [
+		id,
+		agent.id,
+	]);
+	if (!c) throw new Error('Ese contacto ya no existe.');
+	await retryGroup(agent.id, c.phone);
 	return view(agent);
 }
 

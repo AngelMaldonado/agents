@@ -335,23 +335,19 @@ type Phone = {
 	label: string;
 	personId: number | null;
 	personName: string | null;
-	external: boolean;
-	direct: boolean;
 };
 
 /** A number's lists, and the people an allow entry may be (who writes from that phone). */
 export async function lists(me: Person, id: number) {
 	await own(me, id);
 	const phones = await rows<Phone & { list: 'allow' | 'block' }>(
-		`select w.phone, w.list, w.label, w.person_id as "personId", p.name as "personName", w.external, w.direct
+		`select w.phone, w.list, w.label, w.person_id as "personId", p.name as "personName"
 		 from whatsapp_phones w left join people p on p.id = w.person_id where w.number_id = $1 order by w.created_at, w.phone`,
 		[id],
 	);
 	return {
 		allow: phones.filter((p) => p.list === 'allow').map(({ list: _, ...p }) => p),
-		block: phones
-			.filter((p) => p.list === 'block')
-			.map(({ list: _, personId: __, personName: ___, external: ____, direct: _____, ...p }) => p),
+		block: phones.filter((p) => p.list === 'block').map(({ list: _, personId: __, personName: ___, ...p }) => p),
 		people: await rows<{ id: number; name: string }>('select id, name from people order by name, id'),
 	};
 }
@@ -364,16 +360,13 @@ export async function setLists(me: Person, id: number, input: { allow?: unknown;
 			const phone = canonical(e?.phone);
 			if (!PHONE.test(phone))
 				throw new Error(`«${e?.phone ?? ''}» no es un número válido: elige el país y escribe el número.`);
+			// Who may talk with an agent is its contacts (agents#30): the old «external» and «direct» marks are
+			// ignored, and their columns stay false.
 			const personId = kind === 'allow' && e?.personId ? Number(e.personId) : null;
-			const external = kind === 'allow' && !personId && !!e?.external;
 			return {
 				phone,
 				kind,
 				personId,
-				// A external is a guest (no person) the agents write to one to one, never in a group.
-				external,
-				// A direct guest talks one to one with a single agent, never in a group.
-				direct: kind === 'allow' && !personId && !external && !!e?.direct,
 				label: String(e?.label ?? '')
 					.trim()
 					.slice(0, 60),
@@ -405,16 +398,10 @@ export async function setLists(me: Person, id: number, input: { allow?: unknown;
 		await exec('delete from whatsapp_phones where number_id = $1', [id], c);
 		for (const e of all)
 			await exec(
-				'insert into whatsapp_phones (number_id, phone, list, person_id, label, external, direct) values ($1, $2, $3, $4, $5, $6, $7)',
-				[id, e.phone, e.kind, e.personId, e.label, e.external, e.direct],
+				'insert into whatsapp_phones (number_id, phone, list, person_id, label, external, direct) values ($1, $2, $3, $4, $5, false, false)',
+				[id, e.phone, e.kind, e.personId, e.label],
 				c,
 			);
-		// A phone that is no longer a direct guest leaves its one-to-one chat.
-		await exec(
-			'delete from whatsapp_direct_chats d where d.number_id = $1 and not exists (select 1 from whatsapp_phones p where p.number_id = $1 and p.phone = d.phone and p.direct)',
-			[id],
-			c,
-		);
 		// A phone that may no longer write stops talking to its agent.
 		await exec(
 			"delete from whatsapp_chats w where w.number_id = $1 and not exists (select 1 from whatsapp_phones p where p.number_id = $1 and p.phone = w.phone and p.list = 'allow')",
@@ -464,7 +451,7 @@ export async function agentView(agentId: number, owner: Person) {
  */
 const IN_GROUP = (n: string) =>
 	`exists (select 1 from whatsapp_phones w where w.number_id = ${n} and w.phone = k.phone and w.list = 'allow'
-	   and w.person_id is not null and w.person_id <> a.person_id and not w.external and not w.direct)`;
+	   and w.person_id is not null and w.person_id <> a.person_id)`;
 
 /**
  * Who talks with this agent on WhatsApp (agents#30, Angel 10-dic-2026), as its owner sees them: their own phone
@@ -639,7 +626,7 @@ export async function ensureGroup(agentId: number, phone: string): Promise<{ err
 	if (!a?.whatsapp_enabled || (await sim.on(agentId))) return null;
 	const person = await row(
 		`select 1 from whatsapp_phones where number_id = $1 and phone = $2 and list = 'allow' and person_id is not null
-		   and person_id <> $3 and not external and not direct`,
+		   and person_id <> $3`,
 		[n.id, phone, a.person_id],
 	);
 	if (!person) return null;
@@ -661,6 +648,34 @@ export async function ensureGroup(agentId: number, phone: string): Promise<{ err
 	return { error: g?.error ?? 'WhatsApp no confirmó el grupo' };
 }
 
+/**
+ * «Reintentar» on a contact (agent-contacts.ts): their group asked for again. Out of an open group (Cuby took them
+ * out, or a reopening could not put them back), back in at once with the welcome; not who left on their own. Else
+ * ensureGroup. Null when done (or nothing to do), else why not.
+ */
+export async function retryGroup(agentId: number, phone: string): Promise<{ error: string } | null> {
+	const n = await groupNumber();
+	const owner = await row<{ person_id: number; name: string }>(
+		'select a.person_id, p.name from agents a join people p on p.id = a.person_id where a.id = $1',
+		[agentId],
+	);
+	if (!n?.jid || !owner) return null;
+	const g = await row<GroupRow>(
+		"select * from whatsapp_groups where number_id = $1 and owner_id = $2 and phone = $3 and status = 'open'",
+		[n.id, owner.person_id, phone],
+	);
+	if (g?.ref && g.member_out && g.member_out !== 'self' && n.provider === 'cuby') {
+		try {
+			await putBack(g);
+			await sayInGroup(n, g, null, welcome(g, owner.name, await groupAgents(g)));
+			return null;
+		} catch (err) {
+			return { error: (err as Error).message };
+		}
+	}
+	return ensureGroup(agentId, phone);
+}
+
 async function syncOnce() {
 	const n = await groupNumber();
 	if (!n?.jid) return;
@@ -670,7 +685,7 @@ async function syncOnce() {
 	const want = await rows<{ owner_id: number; owner_name: string; phone: string; person_id: number | null }>(
 		`select distinct a.person_id as owner_id, o.name as owner_name, w.phone, w.person_id
 		 from whatsapp_phones w join agents a on a.deleted_at is null join people o on o.id = a.person_id
-		 where w.number_id = $1 and w.list = 'allow' and w.person_id is not null and not w.external and not w.direct
+		 where w.number_id = $1 and w.list = 'allow' and w.person_id is not null
 		   and (w.person_id = a.person_id
 		        or (a.whatsapp_enabled and exists (select 1 from agent_contacts k where k.agent_id = a.id and k.phone = w.phone)))`,
 		[n.id],
@@ -1946,9 +1961,9 @@ async function outputs(runId: number) {
 
 export type SimChat = {
 	chat: string;
-	kind: 'group' | 'direct' | 'external';
-	/** Who it is, as its owner sees them (its owner: «owner»). */
-	role: 'person' | 'guest' | 'direct' | 'external';
+	kind: 'group' | 'external';
+	/** Who it is: a person of Agents (in their group) or anyone else (one to one). */
+	role: 'person' | 'external';
 	name: string;
 	shown: string;
 };

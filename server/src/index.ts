@@ -1479,6 +1479,10 @@ app.post(
 	'/api/agents/:id/contacts',
 	contactsRoute((a, _c, b) => agentContacts.add(a, b)),
 );
+app.post(
+	'/api/agents/:id/contacts/:contact/retry',
+	contactsRoute((a, c) => agentContacts.retry(a, Number(c.req.param('contact')))),
+);
 app.patch(
 	'/api/agents/:id/contacts/:contact',
 	contactsRoute((a, c, b) => agentContacts.update(a, Number(c.req.param('contact')), b)),

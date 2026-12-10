@@ -11,6 +11,24 @@ export type AgentContact = {
 	note: string;
 	/** «Yo»: the owner's own phone, edited in their WhatsApp link, not here. */
 	readOnly: boolean;
+	/**
+	 * Their group «Agentes <owner>», only for a contact who is a person of Agents on the number's allow list (the
+	 * only ones with a group) while the agent's WhatsApp is on; null for everyone else (one to one).
+	 */
+	group: ContactGroup | null;
+};
+
+/**
+ * open: fine. creating: being made. failed: WhatsApp did not make it (`problem` says why). out: they are not in it
+ * (`problem` says why). missing: there should be one and there is none (yet, or it closed).
+ */
+export type ContactGroupState = 'open' | 'creating' | 'failed' | 'out' | 'missing';
+export type ContactGroup = {
+	state: ContactGroupState;
+	/** Readable, for failed, out and missing; null otherwise. */
+	problem: string | null;
+	/** Whether «Reintentar» can do something (not for who left the group on their own). */
+	retry: boolean;
 };
 
 /** GET /api/agents/:id/contacts and the reply of every change (owner only). */
@@ -24,6 +42,7 @@ export type AgentContactsResponse = {
 
 /** POST /api/agents/:id/contacts, PATCH /api/agents/:id/contacts/:contactId (fields to change). */
 export type AgentContactInput = { name: string; phone: string; note?: string };
+/** POST /api/agents/:id/contacts/:contactId/retry: its group asked for again; the reply is the new view. */
 /** PUT /api/agents/:id/contacts/channel */
 export type AgentChannelInput = { enabled: boolean };
 

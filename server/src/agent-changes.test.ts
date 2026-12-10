@@ -52,7 +52,7 @@ run('direct changes are recorded; undo reverts exactly one, refused after a late
 	});
 	const o = { agentId: agent.id, personId: ana, runId: null, conversationId: null };
 
-	// Contract: changed at once, with a new revision; the owner's sections are not the agent's to touch.
+	// Contract: changed at once, with a new revision; the owner's section is not the agent's to touch.
 	const role1 = await ch.setRole(
 		o,
 		{ role: 'Buscas vuelos y hoteles.\n\n## Avisos por WhatsApp\nSólo a Ana.', summary: 'También hoteles' },
@@ -67,7 +67,8 @@ run('direct changes are recorded; undo reverts exactly one, refused after a late
 			store,
 		),
 	).rejects.toThrow('Compras autorizadas');
-	const role2 = await ch.setRole(o, { role: 'Buscas hoteles.\n\n## Avisos por WhatsApp\nSólo a Ana.' }, store);
+	// «Avisos por WhatsApp» is no longer the owner's: the agent edits it like any other part (agents#30).
+	const role2 = await ch.setRole(o, { role: 'Buscas hoteles.\n\n## Avisos por WhatsApp\nA Ana y a Beto.' }, store);
 	await expect(ch.undo(agent.id, role1.id, ana, store)).rejects.toThrow('Algo cambió');
 	await ch.undo(agent.id, role2.id, ana, store);
 	await ch.undo(agent.id, role1.id, ana, store);
