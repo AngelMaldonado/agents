@@ -8,6 +8,7 @@
 //   [cookie-set]  leaves a cookie on example.com      [cookie-get]  shows example.com's cookies
 //   [texto]       answers without tools or files    [lento]       ~20 s of work (to get messages mid-run)
 //   [proxy]       curls httpbin.org with $TEST_KEY (the egress proxy of API keys, #24)
+//   [self]        schedules itself with agents-self (BW-30 M5): a Friday 17:00 schedule, undoable
 //   [adjunto]     reads the attachments in ~/work/in/
 //   [diag]        what the agent really has: tools pi offers (mcp__… too), key variables, CLI PATH, mcp.json
 //   "anota el número N"  writes N to ~/work/nota.txt
@@ -19,6 +20,15 @@ type Ctx = { history: string; lastOutput: string; tools: string[] };
 const SITE = `mkdir -p ~/site && printf '%s' '<html><body><h1>Portal de prueba</h1><form action="/ok.html"><input id="u" name="u"><input id="p" name="p" type="password"><button>Entrar</button></form></body></html>' > ~/site/login.html && echo '<h1>Dentro del portal</h1>' > ~/site/ok.html && (cd ~/site && nohup python3 -m http.server 8000 >/dev/null 2>&1 &) && sleep 1 && echo listo`;
 
 const SCRIPTS: { match: RegExp; steps: Step[] }[] = [
+	{
+		match: /\[self\]/,
+		steps: [
+			{
+				bash: 'agents-self schedule add "0 17 * * 5" "cada viernes a las 17:00" "Revisa el tipo de cambio USD/MXN y mándame una línea con el valor."',
+			},
+			{ text: (c) => `Listo, quedó programado. ${c.lastOutput.trim()}` },
+		],
+	},
 	{
 		match: /\[lento\]/,
 		steps: [{ bash: 'sleep 10 && echo uno' }, { bash: 'sleep 10 && echo dos' }, { text: 'Terminé lo lento.' }],

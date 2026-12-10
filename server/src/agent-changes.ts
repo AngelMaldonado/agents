@@ -24,7 +24,8 @@ export type Origin = {
 /** Its schedules (DBOS through channels.ts); swappable in tests, where DBOS is not launched. */
 export type ScheduleStore = {
 	list(agentId: number): Promise<{ name: string; cron: string; message: string; status: string }[]>;
-	add(agentId: number, cron: string, message: string): Promise<unknown>;
+	/** `like`: the schedule it replaces, whose place in the list it keeps. */
+	add(agentId: number, cron: string, message: string, like?: string): Promise<unknown>;
 	remove(agentId: number, name: string): Promise<unknown>;
 	pause(agentId: number, name: string, paused: boolean): Promise<unknown>;
 };
@@ -189,7 +190,7 @@ export async function editSchedule(
 	if (list.some((x) => x !== old && key(x) === key(next))) throw new Error('Ya tienes otro horario igual.');
 	const before = { cron: old.cron, message: old.message, paused: old.status === 'PAUSED' };
 	// DBOS has no update: the new one replaces it (paused if it was).
-	await store.add(o.agentId, next.cron, next.message);
+	await store.add(o.agentId, next.cron, next.message, old.name);
 	if (before.paused) {
 		const made = (await store.list(o.agentId)).find((x) => key(x) === key(next));
 		if (made) await store.pause(o.agentId, made.name, true);
@@ -299,12 +300,10 @@ export async function undo(agentId: number, changeId: number, by: number, store:
 			[r.id, by],
 		);
 		if (!done) throw new Error('Ese cambio ya se deshizo.');
-		if (r.kind !== 'schedule_delete') {
-			const made = list.find((x) => key(x) === key(r.after));
-			if (made) await store.remove(agentId, made.name);
-		}
+		const made = r.kind === 'schedule_delete' ? undefined : list.find((x) => key(x) === key(r.after));
+		if (made) await store.remove(agentId, made.name);
 		if (r.kind !== 'schedule_add') {
-			await store.add(agentId, r.before.cron, r.before.message);
+			await store.add(agentId, r.before.cron, r.before.message, made?.name);
 			if (r.before.paused) {
 				const back = (await store.list(agentId)).find((x) => key(x) === key(r.before));
 				if (back) await store.pause(agentId, back.name, true);

@@ -282,7 +282,11 @@ export async function schedulesIfRunning(agentId: number) {
 	}
 }
 
-export async function addSchedule(agentId: number, cron: string, message: string) {
+/** The part of its name that orders it (DBOS lists schedules by name): an edit keeps it, so it keeps its place. */
+const stem = (name: string) => name.slice(name.lastIndexOf(':') + 1).split('.')[0];
+
+/** `like`: the schedule this one replaces (an edit), whose place it takes; a new one goes after the rest. */
+export async function addSchedule(agentId: number, cron: string, message: string, like?: string) {
 	const text = String(message ?? '')
 		.trim()
 		.slice(0, 4000);
@@ -290,7 +294,8 @@ export async function addSchedule(agentId: number, cron: string, message: string
 	const expr = String(cron ?? '').trim();
 	if (expr.split(/\s+/).length !== 5)
 		throw new Error('El horario va en formato cron de 5 campos: minuto hora día mes día-de-semana.');
-	const name = `${prefix(agentId)}${randomBytes(4).toString('hex')}`;
+	const rand = randomBytes(2).toString('hex');
+	const name = like ? `${prefix(agentId)}${stem(like)}.${rand}` : `${prefix(agentId)}${Date.now().toString(36)}${rand}`;
 	try {
 		await DBOS.createSchedule({
 			scheduleName: name,
