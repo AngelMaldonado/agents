@@ -38,6 +38,8 @@ import {
 	type Question,
 } from '@/api';
 import { workTranscript, type WorkBinding } from '@/lib/work-transcript';
+import { useStepLog } from '@/lib/step-log';
+import { describeStep } from '@/lib/step-phrase';
 import { maintenanceToolUI, DiagnoseButton } from './self-maintenance';
 import { helpReplyTarget } from '@/lib/work-access';
 import { ArtifactMarkdown, ArtifactCards } from './artifacts';
@@ -50,6 +52,7 @@ import { SlashPopover, useWorkCommands } from './slash-commands';
 import { ReferencePopover, useAgentMentions } from './references';
 import { sidebarChanged } from '@/lib/sidebar-events';
 import { ScrollArea } from './ui/scroll-area';
+import { IdeaCards, useIdeas } from './idea-cards';
 type Props = {
 	agent: Agent & { mine: boolean };
 	task: Task | null;
@@ -208,8 +211,10 @@ function WorkMessage() {
 		</MessagePrimitive.Root>
 	);
 }
-/** The agent's steps between two of its messages; open while it is still working on them. */
+/** The agent's steps between two of its messages; open while it is still working on them. Normal (the
+ * person's step log, lib/step-log): each step in words, its raw command a click away; Desarrollo: raw. */
 function WorkSteps({ steps, live }: { steps: TaskEvent[]; live: boolean }) {
+	const dev = useStepLog() === 'dev';
 	const icon = (e: TaskEvent) =>
 		(e.data.name === 'bash' && /agent-browser/.test(e.data.summary)) || e.data.name === 'browser'
 			? Globe
@@ -224,6 +229,20 @@ function WorkSteps({ steps, live }: { steps: TaskEvent[]; live: boolean }) {
 			</summary>
 			<ol>
 				{steps.slice(-40).map((e) => {
+					if (!dev) {
+						const step = describeStep(e.data.name, e.data.summary);
+						return (
+							<li key={e.id} className="work-step">
+								<details>
+									<summary>
+										<step.icon aria-hidden="true" />
+										<span className="min-w-0 truncate">{step.text}</span>
+									</summary>
+									<code className="work-step-raw">{e.data.summary || e.data.name}</code>
+								</details>
+							</li>
+						);
+					}
 					const Icon = icon(e);
 					return (
 						<li key={e.id}>
@@ -562,6 +581,17 @@ export function WorkChat(props: Props) {
 		},
 	});
 	runtimeRef.current = runtime;
+	// A new agent's main chat opens with its idea cards until something is said in it (Asistente, M11).
+	const ideas = useIdeas(
+		agent.id,
+		agent.mine &&
+			!historical &&
+			!!conversation?.is_default &&
+			!conversation.archived_at &&
+			transcript.messages.length === 0 &&
+			!props.loading &&
+			!props.loadError,
+	);
 	const hasText = useRef(false),
 		[unsent, setUnsent] = useState(false);
 	useEffect(() => {
@@ -690,12 +720,21 @@ export function WorkChat(props: Props) {
 								{transcript.messages.length === 0 && !props.loading && !props.loadError && (
 									<div className="work-chat-empty">
 										<MessageSquare aria-hidden="true" />
-										<h2>{historical ? 'Conversación guardada' : '¿Qué quieres resolver?'}</h2>
+										<h2>
+											{historical
+												? 'Conversación guardada'
+												: ideas.length
+													? '¿Por dónde empezamos?'
+													: '¿Qué quieres resolver?'}
+										</h2>
 										<p>
 											{historical
 												? 'Este turno no tiene mensajes.'
-												: `Escribe a ${agent.name}. Puedes continuar aquí después de cada ejecución.`}
+												: ideas.length
+													? `Toca una idea para pedírsela a ${agent.name}, o escríbele lo que quieras.`
+													: `Escribe a ${agent.name}. Puedes continuar aquí después de cada ejecución.`}
 										</p>
+										<IdeaCards ideas={ideas} disabled={busy} onPick={(idea) => runtime.thread.append(idea.title)} />
 										{conversation && !conversation.is_default && (
 											<p>
 												Este chat tiene su propio contexto. Comparte archivos y navegador con las demás conversaciones;

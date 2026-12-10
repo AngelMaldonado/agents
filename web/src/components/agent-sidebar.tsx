@@ -1,7 +1,7 @@
 // The agent's sidebar (agents#30 M1, after Nod): Chat (its chats with its owner and with people) ·
 // Artefactos · Programado · Apps · Canales · Bóveda · Trabajos, and Ajustes at the bottom. It starts collapsed (icons over a short label) and remembers, per
 // viewer, if it was expanded; the toggle sits on its divider. On a phone it is a top bar with a sheet.
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
 	ArrowLeft,
 	Briefcase,
@@ -17,7 +17,8 @@ import {
 	Settings,
 	type LucideIcon,
 } from 'lucide-react';
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from '@/components/ui/sidebar';
+import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from '@/components/ui/sidebar';
+import { clearFresh, isFresh, useOneLeftPanel } from '@/lib/left-panels';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet';
 import { Button } from '@/components/ui/button';
 import { useIsMobile } from '@/hooks/use-mobile';
@@ -72,13 +73,23 @@ export function AgentSidebar({
 }) {
 	const agentId = agent.id;
 	const isMobile = useIsMobile();
-	const [expanded, setExpanded] = useState(readExpanded);
+	// Folded for a just-created agent's first job (lib/left-panels.ts).
+	const [expanded, setExpanded] = useState(() => !isFresh(agentId) && readExpanded());
 	const [sheetOpen, setSheetOpen] = useState(false);
-	const toggle = () =>
-		setExpanded((v) => {
-			writeExpanded(!v);
-			return !v;
-		});
+	// On a laptop, only one left sidebar: the app's opening (or the window narrowing) folds this one, without
+	// forgetting the choice; expanding this one folds the app's.
+	const { open: appOpen, setOpen: setAppOpen } = useSidebar();
+	const one = useOneLeftPanel();
+	useEffect(() => {
+		if (one && appOpen) setExpanded(false);
+	}, [one, appOpen]);
+	const toggle = () => {
+		clearFresh();
+		const next = !expanded;
+		writeExpanded(next);
+		setExpanded(next);
+		if (next && one) setAppOpen(false);
+	};
 	const top = sections.filter((s) => s !== 'ajustes');
 	const item = (s: AgentSection, wide: boolean) => {
 		const { label, icon: Icon, suffix } = SECTIONS[s];

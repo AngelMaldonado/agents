@@ -8,20 +8,32 @@ import { Entry, Invite } from './Entry';
 import { Gallery } from './Gallery';
 import { ComputerUpdatesProvider } from './lib/computer-updates';
 import { Toaster } from '@/components/ui/sonner';
+import { toast } from 'sonner';
 import { AppShell } from '@/components/app-shell';
 import { AppSettings, type SettingsTab } from '@/components/app-settings';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useSlidePhase } from '@/lib/use-slide-phase';
 import { ErrorBoundary } from '@/components/error-boundary';
+import { seedIdeas } from '@/components/idea-cards';
+import { sidebarChanged } from '@/lib/sidebar-events';
+import { markFresh } from '@/lib/left-panels';
 
 // Keep the markdown renderer and detailed agent controls out of the initial gallery bundle.
 const AgentView = lazy(() => import('./AgentView').then((module) => ({ default: module.AgentView })));
-const AgentDesigner = lazy(() => import('./AgentDesigner').then((module) => ({ default: module.AgentDesigner })));
+const AgentAssistant = lazy(() => import('./AgentAssistant').then((module) => ({ default: module.AgentAssistant })));
 
+/** Every new agent comes from the wizard: the designer's interview (#/new/entrevista) and its old drafts
+ * (#/new/<uuid>) open it instead, without a history entry. */
+function current() {
+	const h = location.hash.slice(1) || '/';
+	if (!/^\/new\/(entrevista|[\da-f-]{8,})$/i.test(h)) return h;
+	history.replaceState(null, '', '#/new');
+	return '/new';
+}
 function useHash() {
-	const [hash, setHash] = useState(location.hash.slice(1) || '/');
+	const [hash, setHash] = useState(current);
 	useEffect(() => {
-		const on = () => setHash(location.hash.slice(1) || '/');
+		const on = () => setHash(current());
 		addEventListener('hashchange', on);
 		return () => removeEventListener('hashchange', on);
 	}, []);
@@ -126,7 +138,10 @@ export function App() {
 	if (!me) return <Entry onIn={loadMe} />;
 	if (!settings) return null;
 
-	const designerMatch = hash.match(/^\/new(?:\/([\da-f-]+))?$/i);
+	// «Nuevo agente» opens the wizard (#/new, and its drafts at #/new/asistente/<id>); it is the only way to create one.
+	const assistantMatch = hash.match(/^\/new(?:\/asistente\/([\w-]+))?$/i);
+	const assistantRoute = !!assistantMatch;
+	const newRoute = assistantRoute;
 	const agentMatch = hash.match(
 		/^\/agent\/(\d+)(?:\/chat\/(\d+)|\/(browser|terminal|desktop)|\/job\/(\d+)(?:\/(flujo|saga|conversaciones|encargos)(?:\/(\d+|s?[gde]:\d{8,15}))?)?|\/(whatsapp|mensajes)(?:\/(s?[gde]:\d{8,15}))?)?$/i,
 	);
@@ -222,25 +237,52 @@ export function App() {
 					{/* Under an open agent nothing renders, except while its panel slides in. */}
 					{(!agentRoute || agentSlide.phase === 'in') && (
 						<div className="slide-base" inert={agentRoute || undefined}>
-							{designerMatch ? (
+							{assistantRoute ? (
 								<Suspense
 									fallback={
 										<div className="page" role="status">
-											Cargando diseñador…
+											Cargando…
 										</div>
 									}
 								>
-									<AgentDesigner
-										settings={settings}
-										designId={designerMatch[1]}
-										onDraft={(id) => go(`/new/${id}`)}
-										onApplied={async (id) => {
-											await loadAgents();
-											go(`/agent/${id}`);
+									<AgentAssistant
+										draftId={assistantMatch?.[1]}
+										onDraft={(id) => {
+											history.replaceState(null, '', `#/new/asistente/${id}`);
+											dispatchEvent(new HashChangeEvent('hashchange'));
 										}}
-										onBack={() => {
-											void loadAgents();
-											go('/');
+										onCreated={async (r) => {
+											seedIdeas(r.agent.id, r.ideas);
+											markFresh(r.agent.id); // its first job opens with the hub's panels folded
+											await loadAgents();
+											sidebarChanged();
+											go(`/agent/${r.agent.id}/chat/${r.conversationId}`);
+											// What could not go in (an access, a contact): the agent exists anyway; fixed in its settings.
+											if (r.problems?.length)
+												toast.warning(`${r.agent.name} se creó, pero no todo quedó listo`, {
+													duration: 20000,
+													closeButton: true,
+													description: (
+														<div className="grid gap-1.5">
+															<ul className="list-disc pl-4">
+																{r.problems.map((p) => (
+																	<li key={p}>{p}</li>
+																))}
+															</ul>
+															<span>
+																Revísalo en sus{' '}
+																<a className="underline" href={`#/agent/${r.agent.id}/apps`}>
+																	Apps
+																</a>{' '}
+																o en{' '}
+																<a className="underline" href={`#/agent/${r.agent.id}/canales`}>
+																	Canales
+																</a>
+																.
+															</span>
+														</div>
+													),
+												});
 										}}
 									/>
 								</Suspense>
@@ -255,7 +297,7 @@ export function App() {
 							)}
 						</div>
 					)}
-					{(agentRoute || (agentSlide.shown && !designerMatch)) && (
+					{(agentRoute || (agentSlide.shown && !newRoute)) && (
 						<div className="slide-panel" data-phase={agentSlide.phase} onAnimationEnd={agentSlide.onAnimationEnd}>
 							<ErrorBoundary resetKey={hash} label="Algo falló al mostrar este agente.">
 								{agentRoute ? panel : lastPanel.current}

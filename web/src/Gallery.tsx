@@ -81,8 +81,8 @@ export function Gallery({
 					<Bot className="mx-auto mb-4 size-8 text-muted-foreground" aria-hidden="true" />
 					<h2 className="text-foreground">Tu primer agente empieza con una conversación</h2>
 					<p className="mx-auto mt-2 max-w-md">
-						Cuéntale a la IA qué trabajo quieres delegar. Revisarás su contrato antes de crearlo y después podrás seguir
-						su trabajo en vivo.
+						Cuéntale qué trabajo quieres delegar: lo crea en un momento, te propone por dónde empezar y después podrás
+						seguir su trabajo en vivo.
 					</p>
 				</div>
 			)}
@@ -159,14 +159,13 @@ function AgentCard({
 	return (
 		<Card className={`agent-card relative gap-0 overflow-hidden rounded-card p-0 shadow-none state-${state}`}>
 			<a
-				href={setup ? `#/new/${agent.setup_design_id}` : `#/agent/${agent.id}`}
+				href={`#/agent/${agent.id}`}
 				className="agent-card-link"
 				aria-label={`Abrir ${agent.name}`}
 				onClick={(e) => {
 					if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
 					e.preventDefault();
-					if (setup) location.hash = `/new/${agent.setup_design_id}`;
-					else onOpen(agent.id);
+					onOpen(agent.id);
 				}}
 			/>
 			<div className="card-top">

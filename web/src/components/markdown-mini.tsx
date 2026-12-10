@@ -135,7 +135,7 @@ export function MarkdownMini({
 	placeholder,
 	disabled,
 	maxLength,
-	commands = [],
+	commands: commandsProp = [],
 	onSave,
 	onClose,
 	dirty,
@@ -146,8 +146,8 @@ export function MarkdownMini({
 	placeholder?: string;
 	disabled?: boolean;
 	maxLength?: number;
-	/** What «/» offers; none, no menu. */
-	commands?: SlashItem[];
+	/** What «/» offers; none, no menu. `false`: plain text, no «/» at all (nor its hint). */
+	commands?: SlashItem[] | false;
 	/** Vim's :w, :wq and :x. */
 	onSave?: () => void;
 	/** Vim's :q (only when not `dirty`) and :q!. */
@@ -155,6 +155,8 @@ export function MarkdownMini({
 	dirty?: boolean;
 }) {
 	const { mode } = useTheme();
+	const slash = commandsProp !== false;
+	const commands = commandsProp || [];
 	const box = useRef<HTMLDivElement>(null);
 	const list = useRef<HTMLUListElement>(null);
 	const view = useRef<EditorView | null>(null);
@@ -164,9 +166,11 @@ export function MarkdownMini({
 	// The editor's handlers are built once: they read the latest menu and commands from refs.
 	const menuRef = useRef(menu),
 		commandsRef = useRef(commands),
+		slashRef = useRef(slash),
 		ex = useRef<ExHandlers>({});
 	menuRef.current = menu;
 	commandsRef.current = commands;
+	slashRef.current = slash;
 	ex.current = { save: onSave, close: onClose, dirty };
 	useEffect(() => {
 		if (vimModule) defineExCommands(vimModule);
@@ -228,7 +232,7 @@ export function MarkdownMini({
 			if (!u.docChanged && !u.selectionSet && !u.focusChanged) return;
 			const { state, view: v } = u;
 			const sel = state.selection.main;
-			if (!v.hasFocus || !sel.empty) return setMenu(null);
+			if (!slashRef.current || !v.hasFocus || !sel.empty) return setMenu(null);
 			const line = state.doc.lineAt(sel.head);
 			const m = /(^|\s)\/([^\s/]*)$/.exec(line.text.slice(0, sel.head - line.from));
 			if (!m) return setMenu(null);
@@ -447,7 +451,7 @@ export function MarkdownMini({
 			)}
 			<span className="markdown-mini-foot">
 				<span className="markdown-mini-meta">
-					Markdown · / para comandos
+					{slash && 'Markdown · / para comandos'}
 					<button
 						type="button"
 						className="markdown-mini-vim"

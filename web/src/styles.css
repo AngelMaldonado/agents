@@ -2578,6 +2578,16 @@
 	.work-steps li svg {
 		@apply size-3 shrink-0;
 	}
+	/* Normal step log (lib/step-log): the step in words; its raw command, small, when it is opened. */
+	.work-steps li.work-step {
+		@apply block font-sans text-xs;
+	}
+	.work-steps .work-step summary {
+		@apply font-normal;
+	}
+	.work-step-raw {
+		@apply mt-1 ml-5 block font-mono text-2xs break-all whitespace-pre-wrap text-muted-foreground/80;
+	}
 	.reference-popover {
 		@apply absolute bottom-full left-3 z-50 mb-2 grid max-h-72 w-96 max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-lg border bg-popover p-1 text-xs text-popover-foreground shadow-md;
 	}

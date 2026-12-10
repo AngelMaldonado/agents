@@ -35,7 +35,7 @@ const NUMBER_STATE: Record<WhatsAppNumberHealth['state'], string> = {
 };
 
 /** The state from the server, kept current by the live feed (refetched after a reconnect). */
-function useWhatsAppStatus() {
+export function useWhatsAppStatus() {
 	const [status, setStatus] = useState<Status | null>(null);
 	const connected = useConnected();
 	useEffect(() => {

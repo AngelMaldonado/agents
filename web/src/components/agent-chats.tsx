@@ -52,6 +52,7 @@ import { useSlidePhase } from '@/lib/use-slide-phase';
 import { Textarea } from '@/components/ui/textarea';
 import { ChannelBadge } from '@/components/channel-icon';
 import { initials, useSimChats } from '@/components/whatsapp-simulator';
+import { clearFresh, isFresh } from '@/lib/left-panels';
 
 type ChatRow = {
 	id: string;
@@ -154,9 +155,11 @@ export function AgentChats({
 	const [query, setQuery] = useState('');
 	const [filter, setFilter] = useState<'all' | 'real' | 'sim'>('all');
 	// The list, expanded or a narrow column of avatars; remembered in this browser.
-	const [compact, setCompact] = useState(readCompact);
+	// Folded for a just-created agent's first job (lib/left-panels.ts).
+	const [compact, setCompact] = useState(() => isFresh(agentId) || readCompact());
 	const toggleCompact = () =>
 		setCompact((v) => {
+			clearFresh();
 			try {
 				localStorage.setItem(COMPACT, v ? '0' : '1');
 			} catch {

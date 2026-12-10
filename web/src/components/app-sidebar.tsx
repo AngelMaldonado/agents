@@ -183,8 +183,9 @@ type RecentConversation = {
 	/** It has a run in the queue or working now. */
 	live?: boolean;
 };
-/** A draft of a new agent: its conversation lives in «Nuevo agente» until approved. */
-type Draft = { id: string; name: string; updated_at: number };
+/** A draft of a new agent: the wizard's (#/new/asistente/<id>), in «Borradores» until created. */
+type Draft = { id: string; name: string; updated_at: number; kind?: string };
+const draftHref = (d: Draft) => `#/new/asistente/${d.id}`;
 
 /** The sidebar's pins, recent conversations and drafts; reloaded on navigation and when a run ends. */
 function useSidebarData(hash: string) {
@@ -197,7 +198,8 @@ function useSidebarData(hash: string) {
 				.then((r) => {
 					setPins(r.pins);
 					setConversations(r.conversations);
-					setDrafts(r.drafts ?? []);
+					// Only the wizard's: any other kind (the designer's, gone) has nowhere to open.
+					setDrafts((r.drafts ?? []).filter((d) => d.kind === 'assistant'));
 				})
 				.catch(() => {}),
 		[],
@@ -253,7 +255,7 @@ function DraftItem({
 		<SidebarMenuItem>
 			<SidebarMenuButton asChild isActive={active}>
 				<a
-					href={`#/new/${draft.id}`}
+					href={draftHref(draft)}
 					onClick={onNavigate}
 					aria-current={active ? 'page' : undefined}
 					title={`${draft.name} · borrador, ${ago(draft.updated_at)}`}
@@ -791,13 +793,13 @@ export function AppSidebar({
 	const activeAgent = Number(hash.match(/^\/agent\/(\d+)/)?.[1]);
 	const activeChat = Number(hash.match(/^\/agent\/\d+\/chat\/(\d+)/)?.[1]);
 	const side = useSidebarData(hash);
-	const activeDraft = hash.match(/^\/new\/([\w-]+)/)?.[1];
+	const activeDraft = hash.match(/^\/new\/asistente\/([\w-]+)/)?.[1];
 	const shownDrafts = q ? side.drafts.filter((d) => fold(d.name).includes(fold(q))) : side.drafts;
 	// Nothing was created from a draft: discarding it deletes its conversation for good.
 	const discardDraft = async (d: Draft) => {
-		if (!confirm(`¿Descartar el borrador «${d.name}»? Se borra su conversación.`)) return;
+		if (!confirm(`¿Descartar el borrador «${d.name}»? Se borra lo que llevabas.`)) return;
 		try {
-			await api(`/designs/${d.id}`, { method: 'DELETE' });
+			await api(`/assistant/drafts/${d.id}`, { method: 'DELETE' });
 			if (activeDraft === d.id) location.hash = '/new';
 			void side.reload();
 		} catch (err) {

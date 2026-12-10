@@ -1,14 +1,17 @@
 // Development only: the app header's «Desarrollo» button, with what helps see the UI move. Today: the trabajo cards' animations
-// (lib/card-preview), played on the first card or on all, without touching data.
+// (lib/card-preview), played on the first card or on all, without touching data; and the chat's step log (lib/step-log),
+// raw commands or in words.
 import { FlaskConical, Play, RotateCcw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
 import { active, fill, playCycle, resetPreview, setPreview, usePreview } from '@/lib/card-preview';
+import { setStepLog, useStepLog } from '@/lib/step-log';
 import { cn } from '@/lib/utils';
 
 export function DevBubble() {
-	const p = usePreview();
+	const p = usePreview(),
+		stepLog = useStepLog();
 	if (!import.meta.env.DEV) return null;
 	const toggle = (label: string, on: boolean, change: (on: boolean) => void) => (
 		<label className="dev-bubble-row">
@@ -50,6 +53,15 @@ export function DevBubble() {
 						Restablecer
 					</Button>
 				</div>
+				<p className="mt-4 border-t pt-3 font-medium">Chat</p>
+				<label className="dev-bubble-row mt-2">
+					<span>Pasos como comandos</span>
+					<Switch
+						checked={stepLog === 'dev'}
+						onCheckedChange={(on) => setStepLog(on ? 'dev' : 'normal')}
+						aria-label="Registro de pasos en el chat: Desarrollo"
+					/>
+				</label>
 			</PopoverContent>
 		</Popover>
 	);

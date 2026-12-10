@@ -1,7 +1,7 @@
 // The designer's tool search in the chat (#26): each search is an assistant-ui tool call, what it found
 // is a carousel of cards (Tool UI's ItemCarousel) the owner adds or skips, and anything secret is typed
 // in a card that saves it straight to the owner's accesses: values never go through the model.
-import { createContext, useContext, useState } from 'react';
+import { createContext, useContext, useState, type ReactNode } from 'react';
 import type { ToolCallMessagePartProps } from '@assistant-ui/react';
 import { Check, KeyRound, LoaderCircle, Lock, Search, TriangleAlert } from 'lucide-react';
 import type { DesignMessage, Finding, SecretRequest } from '@/api';
@@ -67,7 +67,12 @@ export function DesignFindings({ index }: { index: number }) {
 		<>
 			{!!message.findings?.length && <FindingsCards index={index} findings={message.findings} ctx={ctx} />}
 			{message.secrets?.map((s) => (
-				<SecretCard key={s.name} index={index} request={s} ctx={ctx} />
+				<SecretCard
+					key={s.name}
+					request={s}
+					blocked={ctx.blocked}
+					onSave={(name, value, domains) => ctx.saveSecret(index, name, value, domains)}
+				/>
 			))}
 		</>
 	);
@@ -225,8 +230,23 @@ function McpSetup({
 	);
 }
 
-/** A credential the designer asked for: saved as the owner's API key, never typed in the chat. */
-function SecretCard({ index, request, ctx }: { index: number; request: SecretRequest; ctx: FindingsActions }) {
+/**
+ * A credential the designer (or the new-agent wizard) asked for: saved as the owner's API key, never typed in a
+ * chat. `actions` goes beside its save button (the wizard's «Ahora no»).
+ */
+export function SecretCard({
+	request,
+	blocked,
+	onSave,
+	note = 'Se guarda cifrada como tu API key y se concede a este agente al inicializarlo. El diseñador sólo sabe que existe.',
+	actions,
+}: {
+	request: SecretRequest;
+	blocked: boolean;
+	onSave: (name: string, value: string, domains: string[]) => Promise<void>;
+	note?: ReactNode;
+	actions?: ReactNode;
+}) {
 	const [value, setValue] = useState('');
 	const [domains, setDomains] = useState(request.domains.join(', '));
 	const [busy, setBusy] = useState(false),
@@ -246,7 +266,7 @@ function SecretCard({ index, request, ctx }: { index: number; request: SecretReq
 				setBusy(true);
 				setError('');
 				try {
-					await ctx.saveSecret(index, request.name, value, splitDomains(domains));
+					await onSave(request.name, value, splitDomains(domains));
 					setValue('');
 				} catch (err) {
 					setError((err as Error).message);
@@ -272,17 +292,15 @@ function SecretCard({ index, request, ctx }: { index: number; request: SecretReq
 				<span className="font-medium">Dominios a los que se envía</span>
 				<Input value={domains} onChange={(e) => setDomains(e.target.value)} placeholder="api.ejemplo.com" />
 			</label>
-			<p className="text-2xs text-muted-foreground">
-				Se guarda cifrada como tu API key y se concede a este agente al inicializarlo. El diseñador sólo sabe que
-				existe.
-			</p>
+			<p className="text-2xs text-muted-foreground">{note}</p>
 			{error && (
 				<p role="alert" className="error text-xs">
 					{error}
 				</p>
 			)}
-			<div className="flex justify-end">
-				<Button size="sm" disabled={busy || ctx.blocked || !value.trim() || !splitDomains(domains).length}>
+			<div className="flex items-center justify-end gap-2">
+				{actions}
+				<Button size="sm" disabled={busy || blocked || !value.trim() || !splitDomains(domains).length}>
 					{busy ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <KeyRound aria-hidden="true" />}
 					Guardar en tus accesos
 				</Button>

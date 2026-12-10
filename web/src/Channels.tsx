@@ -75,7 +75,7 @@ export function useAgentChannels(agentId: number) {
 
 // ---------- WhatsApp: its switch and its own contacts (shared/agent-contacts.ts) ----------
 
-type ContactDraft = { name: string; phone: string; note: string };
+export type ContactDraft = { name: string; phone: string; note: string };
 function useAgentContacts(agentId: number) {
 	const [v, setV] = useState<AgentContactsResponse | null>(null);
 	const [error, setError] = useState('');
@@ -460,7 +460,8 @@ function ContactActions({
 	);
 }
 
-function ContactDialog({
+/** Add or edit one contact (name, phone, note); the new-agent wizard uses it too, for its draft's contacts. */
+export function ContactDialog({
 	state,
 	onClose,
 	onSave,

@@ -2,7 +2,7 @@
 // Claude.ai's settings: sections on the left, the content on the right. Same primitives and
 // classes as the agent's own modal (AgentSettings.tsx): Radix Dialog + vertical Radix Tabs.
 import { useState, type ReactNode } from 'react';
-import { Activity, KeyRound, LockKeyhole, MessageCircle, ShieldCheck } from 'lucide-react';
+import { Activity, KeyRound, LockKeyhole, MessageCircle, ShieldCheck, SlidersHorizontal } from 'lucide-react';
 import type { Agent, Person } from '@/api';
 import { Monitor } from '@/Monitor';
 import { Admin } from '@/Admin';
@@ -11,13 +11,17 @@ import { WhatsAppSettings } from '@/WhatsApp';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { SectionHead } from '@/components/access-ui';
+import { OptionSelect } from '@/components/option-select';
+import { STEP_LOG_OPTIONS, setStepLog, useStepLog, type StepLog } from '@/lib/step-log';
 
-export type SettingsTab = 'ai' | 'access' | 'whatsapp' | 'monitor' | 'admin';
+export type SettingsTab = 'ai' | 'access' | 'whatsapp' | 'view' | 'monitor' | 'admin';
 
 const TABS: { value: SettingsTab; label: string; icon: typeof Activity }[] = [
 	{ value: 'ai', label: 'API Key', icon: KeyRound },
 	{ value: 'access', label: 'Accesos', icon: LockKeyhole },
 	{ value: 'whatsapp', label: 'WhatsApp', icon: MessageCircle },
+	{ value: 'view', label: 'Preferencias', icon: SlidersHorizontal },
 	{ value: 'monitor', label: 'Monitor', icon: Activity },
 	{ value: 'admin', label: 'Administración', icon: ShieldCheck },
 ];
@@ -94,6 +98,11 @@ export function AppSettings({
 							<WhatsAppSettings me={me} />
 						</Panel>
 					)}
+					{visited.has('view') && (
+						<Panel value="view" active={active}>
+							<ViewPreferences />
+						</Panel>
+					)}
 					{active === 'monitor' && (
 						<Panel value="monitor" active={active}>
 							<Monitor key={String(me.admin)} me={me} />
@@ -107,6 +116,27 @@ export function AppSettings({
 				</Tabs>
 			</DialogContent>
 		</Dialog>
+	);
+}
+
+/** How the app shows things to whoever looks, in this browser (lib/step-log). */
+function ViewPreferences() {
+	const stepLog = useStepLog();
+	return (
+		<section className="panel">
+			<SectionHead title="Registro de pasos en el chat" />
+			<p className="muted small mb-3">
+				Normal: cada paso del agente en palabras («Avisó a…», «Abrió…»); al abrirlo se ve el comando. Desarrollo: los
+				comandos tal cual. Se guarda en este navegador.
+			</p>
+			<OptionSelect
+				label="Registro de pasos en el chat"
+				value={stepLog}
+				options={STEP_LOG_OPTIONS}
+				onValueChange={(v) => setStepLog(v as StepLog)}
+				className="max-w-60"
+			/>
+		</section>
 	);
 }
 
