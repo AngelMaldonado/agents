@@ -11,7 +11,7 @@ default:
 # ---- dev environment: backend + web on this Mac, sandboxes on reko-2 ----
 
 # dev defaults to session: everything in tmux `cuby-agents`, one window per process (scripts/dev/run.sh).
-# dev: init | session | up | stop | down | restart [win] | logs [win] | ps | open | fake on|off | test | design | sharing | repair seed|status | psql
+# dev: init | session | up | stop | down | restart [win] | logs [win] | ps | open | fake on|off | test | assistant | sharing | repair seed|status | psql
 dev verb="session" arg="":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -66,10 +66,10 @@ dev verb="session" arg="":
         server_env
         cd server && AGENTS_DATABASE_URL="$TEST_DB_URL" bun test
         ;;
-      design)
-        # Isolated DB/API and fake GPT; actual dev sandbox initialization on reko-2. Cleans up its own labels.
+      assistant)
+        # Isolated DB/API and fake GPT: an agent from the Asistente, then real sandboxes on reko-2. Cleans up its own labels.
         server_env
-        bun run scripts/design-smoke.ts
+        bun run scripts/assistant-smoke.ts
         ;;
       repair)
         # Real-model, labelled fault-injection agents in local dev only; no automatic owner approvals.

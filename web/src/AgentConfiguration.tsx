@@ -6,8 +6,6 @@ type Configuration = {
 	tools: AgentTool[];
 	credentialNames: string[];
 	effectivePrompt: string;
-	draftId: string | null;
-	setupDesignId: string | null;
 	harness?: Harness;
 	revisions?: { revision: number; name: string; model: string; created_at: number }[];
 };

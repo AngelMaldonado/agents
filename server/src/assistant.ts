@@ -120,7 +120,7 @@ const QUESTIONS_INSTRUCTIONS = `Ayudas a alguien a crear un agente de Cuby: un a
 Lee lo que pide y haz SIEMPRE de ${ASSISTANT_MIN_QUESTIONS} a ${ASSISTANT_MAX_QUESTIONS} preguntas fáciles, de las que se contestan con un toque, para que quede del todo claro qué necesita. Cubre lo que todavía no dijo, en este orden de importancia:
 - Qué hay que hacer exactamente (la tarea concreta, qué se revisa o produce).
 - Con qué trabaja: de dónde salen los datos o documentos (correo, carpeta, sitio, sistema).
-- Qué entrega y en qué forma, y a dónde o a quién se lo entrega.
+- Qué entrega y en qué forma, y a dónde o a quién se lo entrega. Para mensajes sólo existen el chat de la web y WhatsApp: no ofrezcas correo, Telegram, Slack ni otros canales (un documento o una hoja sí pueden ser el destino).
 - Cada cuándo o qué lo dispara (a pedido, cada día, cuando llega algo).
 - Los criterios o límites que debe respetar (qué revisar, qué no hacer, qué es un error).
 
@@ -210,6 +210,7 @@ Devuelve:
   - En segunda persona e imperativo («Revisas…», «Entrega…»), concreto y específico; cada frase debe cambiar lo que el agente haría sin ella.
   - Sólo lo que no es obvio y es de esta tarea: para quién trabaja, qué entrega, dónde o cuándo, y los criterios, límites, tono o destinos que el dueño dijo explícitamente.
   - Sin títulos ni encabezados, sin listas ni viñetas, sin pasos, sin relleno ni saludos, sin repetir reglas de la plataforma (seguridad, compras, horarios, cómo pedir ayuda) y sin inventar nada que el dueño no dijo.
+  - No nombres el canal por el que avisa (WhatsApp, el chat): eso lo decide la plataforma según lo que el dueño encienda.
 - "now": una idea para hacer ahora mismo, que dé un primer resultado útil sin configurar nada.
 - "recurring": dos ideas de trabajos que se repiten (cada día, cada semana…), que luego pueden ir en un horario.
 - "suggestions": hasta 6 apps del catálogo de abajo que de verdad sirven para este problema (por su "slug"), cada una con "reason": una línea en español que diga para qué la usaría aquí. [] si ninguna aplica.

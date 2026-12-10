@@ -325,17 +325,3 @@ export async function deleteSchedule(agentId: number, name: string) {
 	await DBOS.deleteSchedule(name);
 	return schedules(agentId);
 }
-
-/**
- * Leaves the agent with exactly these schedules (an approved design's). One that is already there,
- * same cron and message, stays as it is, paused or not; the rest go, the missing ones are created.
- */
-export async function syncSchedules(agentId: number, wanted: { cron: string; message: string }[]) {
-	const key = (s: { cron: string; message: string }) => `${s.cron.trim().split(/\s+/).join(' ')}\n${s.message.trim()}`;
-	const current = await schedules(agentId);
-	const want = new Set(wanted.map(key)),
-		have = new Set(current.map(key));
-	for (const s of current) if (!want.has(key(s))) await DBOS.deleteSchedule(s.name);
-	for (const w of wanted) if (!have.has(key(w))) await addSchedule(agentId, w.cron, w.message);
-	return schedules(agentId);
-}

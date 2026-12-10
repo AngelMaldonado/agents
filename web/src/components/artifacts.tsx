@@ -8,6 +8,7 @@ import { artifactFileUrl, artifactUrl, csvPreview, isolatedHtml, linkedArtifact 
 import { Button } from './ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog';
 import { ScrollArea } from './ui/scroll-area';
+import { bulletsToMarkdown } from '@/lib/bullets';
 export type ArtifactTarget = { runId: number; name: string };
 type Preview = ArtifactTarget & {
 	agentId: number;
@@ -58,7 +59,7 @@ export function ArtifactMarkdown({
 					},
 				}}
 			>
-				{text}
+				{bulletsToMarkdown(text)}
 			</Markdown>
 		</div>
 	);

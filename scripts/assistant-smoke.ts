@@ -1,15 +1,17 @@
 // Opt-in end-to-end check: isolated DB/API, fake GPT, real dev Docker + supervisor + Chrome.
-// Run ONLY through `just dev design`. Does not change the shared dev model routing or use real keys.
+// Run ONLY through `just dev assistant` (and CI's e2e). Does not change the shared dev model routing or use real keys.
+// The agent is born from the Asistente (prompt, questions, answers, «afinar», create; scripts/fake-llm.ts answers
+// its structured calls), its computer is pinned to the release image and its harness tuned by hand: both tested in
+// real isolated pi. Then real runs: request_help, conversations, DBOS restarts, files, permissions and retirement.
 import { createRequire } from 'node:module';
-import { createHmac, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { mkdtempSync, openSync, closeSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { defaultHarness, validateHarness, runtimeToolNames } from '../sandbox/harness';
-import { FALLBACK_QUESTIONS } from '../server/src/interview';
 import { newRunWorkflowId, admissionWorkflowId, isNewRunWorkflowId } from '../server/src/run-identity';
-const malformedModelQuestions = ['Alcance', 'Fuentes'].map((title) => ({ ...FALLBACK_QUESTIONS[0], id: 'q_1', title }));
+import { structured } from './fake-llm';
 const harness = validateHarness({
 	...defaultHarness(),
 	tools: ['read', 'grep', 'find', 'ls', 'request_help'],
@@ -20,6 +22,10 @@ const harness = validateHarness({
 		{ id: 'json-utils', version: '1.0.0' },
 	],
 });
+/** server/src/harnesses.ts harnessHash, without its database. */
+const harnessDigest = createHash('sha256')
+	.update(JSON.stringify(validateHarness(harness)))
+	.digest('hex');
 const workQuestions = [
 	{
 		id: 'sources',
@@ -149,11 +155,11 @@ const raw = process.env.AGENTS_TEST_DATABASE_URL;
 if (!raw || !new URL(raw).pathname.endsWith('_test'))
 	throw new Error('Requires the throwaway AGENTS_TEST_DATABASE_URL, never production.');
 const suffix = randomBytes(5).toString('hex');
-const database = `agents_design_${suffix}`,
-	instance = `${process.env.AGENTS_TEST_INSTANCE_PREFIX ?? 'design-test'}-${suffix}`;
+const database = `agents_assistant_${suffix}`,
+	instance = `${process.env.AGENTS_TEST_INSTANCE_PREFIX ?? 'assistant-test'}-${suffix}`;
 const url = new URL(raw);
 url.pathname = `/${database}`;
-const dir = mkdtempSync(join(tmpdir(), 'agents-design-'));
+const dir = mkdtempSync(join(tmpdir(), 'agents-assistant-'));
 const admin = new Client({ connectionString: raw });
 const freePort = () => {
 	const s = Bun.serve({ hostname: '0.0.0.0', port: 0, fetch: () => new Response('reserved') });
@@ -163,9 +169,8 @@ const freePort = () => {
 };
 const port = freePort(),
 	metrics = freePort();
-let requests = 0,
-	ready = false,
-	improved = false;
+/** The assistant's structured calls (questions, «afinar»). */
+let requests = 0;
 const fake = Bun.serve({
 	hostname: '127.0.0.1',
 	port: 0,
@@ -176,44 +181,17 @@ const fake = Bun.serve({
 			return Response.json({ data: [{ id: 'gpt-6-sol' }, { id: 'gpt-6.1-sol' }] });
 		if (new URL(req.url).pathname !== '/v1/responses') return new Response(null, { status: 404 });
 		const body = (await req.json()) as any;
-		// The designer streams too and may offer its registry searches (#26): it is told apart by the
-		// structured reply it asks for. It gets plain JSON, which the server also reads.
-		const designer = body.text?.format?.name === 'agent_contract';
-		if (!designer) return businessResponse(body);
-		assert((body.tools ?? []).every((t: any) => ['buscar_mcp', 'buscar_cli', 'buscar_skills'].includes(t.name)));
-		requests++;
-		return Response.json({
-			status: 'completed',
-			usage: { total_tokens: 250 },
-			output: [
-				{
-					type: 'message',
-					role: 'assistant',
-					content: [
-						{
-							type: 'output_text',
-							text: JSON.stringify({
-								message: ready
-									? 'Contrato listo; revisa y aprueba.'
-									: '¿Quieres un informe con enlaces? Recomiendo que sí.',
-								contract: {
-									name: 'Prueba de contrato',
-									prompt: `# Objetivo\nCompara fuentes con evidencia.${improved ? ' Prioriza fuentes oficiales y explica contradicciones.' : ''}\n\n## Entregable\nInforme markdown con enlaces.\n\n## Límites\nPide ayuda ante bloqueos.${ready ? '' : '\n\n## Pendiente\nConfirmar entregable.'}`,
-								},
-								harness,
-								ready,
-								questions: ready ? [] : malformedModelQuestions,
-							}),
-						},
-					],
-				},
-			],
-		});
+		// The assistant's calls ask for a json_schema reply: scripts/fake-llm.ts's canned JSON. The rest is the agent.
+		if (body.text?.format?.type === 'json_schema') {
+			requests++;
+			return structured(body);
+		}
+		return businessResponse(body);
 	},
 });
 let child: ReturnType<typeof Bun.spawn> | undefined;
 let cookie = '';
-const api = async (path: string, body?: unknown, method = body ? 'POST' : 'GET') => {
+const api = async (path: string, body?: unknown, method = body ? 'POST' : 'GET', status = 200) => {
 	const res = await fetch(`http://127.0.0.1:${port}/api${path}`, {
 		method,
 		headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
@@ -221,7 +199,7 @@ const api = async (path: string, body?: unknown, method = body ? 'POST' : 'GET')
 	});
 	if (path === '/join') cookie = res.headers.get('set-cookie')!.split(';')[0];
 	const data = (await res.json()) as any;
-	assert.equal(res.status, 200, `${path}: ${JSON.stringify(data)}`);
+	assert.equal(res.status, status, `${path}: ${JSON.stringify(data)}`);
 	return data;
 };
 const waitFor = async (fn: () => Promise<boolean>, label: string, ms = 90000) => {
@@ -312,76 +290,55 @@ try {
 	assert.deepEqual(numbers.numbers, []);
 	console.log('PASS baseline health; WhatsApp internal route needs the bridge secret; numbers report the bridge down');
 	await api('/proxy', { url: fake.url.origin, key: 'fixture-key-not-a-secret' }, 'PUT');
-	let { design } = await api('/designs', { model: 'openai/gpt-6-sol' });
-	({ design } = await api(`/designs/${design.id}/messages`, { text: 'Comparar fuentes.', version: design.version }));
-	assert.equal(design.ready, false);
-	assert.equal(design.contract, null);
-	assert.deepEqual(
-		design.interview.pending.questions.map((q: any) => q.id),
-		['question-1', 'question-2'],
-	);
+	// The Asistente: prompt → 3–5 questions → answers → «afinar» (mini contract) → create. No agent before create.
+	const draftUrl = (id: string) => `http://127.0.0.1:${port}/api/assistant/drafts/${id}`;
+	let draft = await api('/assistant/drafts', {
+		prompt: 'Compara fuentes con evidencia y entrégame un informe con enlaces.',
+	});
+	draft = await api(`/assistant/drafts/${draft.id}/questions`, {});
+	assert(draft.questions.length >= 3 && draft.questions.length <= 5, JSON.stringify(draft.questions));
+	const asked = requests;
+	draft = await api(`/assistant/drafts/${draft.id}/questions`, {}); // same prompt: the same questions, no call
+	assert.equal(requests, asked);
 	assert.equal((await api('/agents')).agents.length, 0);
-	const beforeAnswers = requests;
+	// Answers that do not fit the questions (an unknown one, two chips on a single-choice one) are refused, no call.
 	for (const answers of [
-		{ round: 0, values: {} },
-		{ round: design.interview.pending.round, values: { scope: { selected: ['foreign'], other: '' } } },
+		[{ questionId: 'no-such-question', selected: [] }],
+		[{ questionId: 'q1', selected: ['o1', 'o2'] }],
 	]) {
-		const res = await fetch(`http://127.0.0.1:${port}/api/designs/${design.id}/messages`, {
-			method: 'POST',
+		const res = await fetch(draftUrl(draft.id), {
+			method: 'PATCH',
 			headers: { cookie, 'content-type': 'application/json' },
-			body: JSON.stringify({ version: design.version, answers }),
+			body: JSON.stringify({ answers }),
 		});
 		assert.equal(res.status, 400);
 	}
-	assert.equal(requests, beforeAnswers);
-	const answerBody = (d: any) => ({
-		version: d.version,
-		answers: {
-			round: d.interview.pending.round,
-			values: Object.fromEntries(
-				d.interview.pending.questions.map((q: any) => [q.id, { selected: [q.options.at(-1).id], other: '' }]),
-			),
+	assert.equal(requests, asked);
+	draft = await api(
+		`/assistant/drafts/${draft.id}`,
+		{
+			answers: [
+				{ questionId: 'q1', selected: ['o2'] },
+				{ questionId: 'q2', selected: ['o1', 'o3'] },
+			],
 		},
-	});
-	assert.deepEqual((await api(`/designs/${design.id}`)).design.interview, design.interview);
-	ready = true;
-	({ design } = await api(`/designs/${design.id}/messages`, answerBody(design)));
-	// One answered round is enough: the designer proposes, with no platform round after the owner's (the
-	// interview narrows what the owner needs; the approval button is the confirmation).
-	assert.equal(design.interview.pending, null);
-	assert(design.contract);
-	assert.equal(design.ready, true);
-	assert.equal((await api('/agents')).agents.length, 0);
-	console.log(
-		'PASS real HTTP interview-first gate, malformed/repeated model IDs repaired and persisted, strict human answers spend no extra GPT call, no agent before approval (GPT fixture)',
+		'PATCH',
 	);
-	await api('/admin/unlock', { pin: '1111' });
-	await api('/admin/settings', { sandboxImage: `agents-sandbox:missing-${suffix}` }, 'PUT');
-	({ design } = await api(`/designs/${design.id}/validate`, { version: design.version }));
-	assert.equal(design.harness_validation.status, 'failed');
-	const rejected = await fetch(`http://127.0.0.1:${port}/api/designs/${design.id}/approve`, {
-		method: 'POST',
-		headers: { cookie, 'content-type': 'application/json' },
-		body: JSON.stringify({ version: design.version }),
-	});
-	assert.equal(rejected.status, 400);
+	assert.equal(draft.answers.length, 2);
+	draft = await api(`/assistant/drafts/${draft.id}/refine`, {});
+	assert.equal(requests, asked + 1);
+	assert(draft.contract && draft.name, JSON.stringify(draft));
 	assert.equal((await api('/agents')).agents.length, 0);
-	console.log('PASS missing validation image fails closed before approval; no agent or sandbox memory created');
-	await api('/admin/settings', { sandboxImage: process.env.AGENTS_SANDBOX_IMAGE ?? 'agents-sandbox:dev' }, 'PUT');
-	const beforeValidation = requests;
-	({ design } = await api(`/designs/${design.id}/validate`, { version: design.version }));
-	assert.equal(design.harness_validation.status, 'passed', JSON.stringify(design.harness_validation));
-	assert.equal(requests, beforeValidation);
-	assert.deepEqual(design.harness_validation.tools, runtimeToolNames(harness));
-	const pinnedImage = design.harness_validation.imageId;
-	await api('/admin/settings', { sandboxImage: `agents-sandbox:missing-${suffix}` }, 'PUT');
-	const body = { version: design.version };
-	const approvals = await Promise.all([
-		api(`/designs/${design.id}/approve`, body),
-		api(`/designs/${design.id}/approve`, body),
+	// Created once, even asked twice at the same time; its contract is the draft's, with no further call.
+	const made = await Promise.all([
+		api(`/assistant/drafts/${draft.id}/create`, {}),
+		api(`/assistant/drafts/${draft.id}/create`, {}),
 	]);
-	const agentId = approvals[0].design.applied_agent_id;
-	assert.equal(approvals[1].design.applied_agent_id, agentId);
+	const agentId = made[0].agent.id;
+	assert.equal(made[1].agent.id, agentId);
+	assert.equal(made[0].agent.role, draft.contract);
+	assert.deepEqual(made[0].problems, []);
+	assert.equal(requests, asked + 1);
 	assert.equal((await api('/agents')).agents.length, 1);
 	// A new agent starts without WhatsApp notices or contacts; no number hosts the groups here.
 	const whatsapp = (await api(`/agents/${agentId}/channels`)).whatsapp;
@@ -389,9 +346,79 @@ try {
 	assert.equal(whatsapp.notify, false);
 	assert.deepEqual(whatsapp.contacts, []);
 	console.log(
-		'PASS real isolated pi attestation and concurrent approval; immutable tested image survives an admin tag change',
+		'PASS real HTTP assistant: questions asked once, strict answers spend no GPT call, mini contract, no agent before create, concurrent create makes one (GPT fixture)',
 	);
+	await api('/admin/unlock', { pin: '1111' });
+	await api('/admin/settings', { sandboxImage: `agents-sandbox:missing-${suffix}` }, 'PUT');
+	// Without the release image nothing is pinned, and a harness change cannot be tested without a fixed image.
+	const unavailable = await fetch(`http://127.0.0.1:${port}/api/agents/${agentId}/computer-update`, {
+		headers: { cookie },
+	});
+	assert.equal(unavailable.status, 400);
+	let tune = (await api(`/agents/${agentId}/tune`, { harness, summary: 'Harness de prueba' }, 'POST', 202)).tune;
+	await waitFor(
+		async () => {
+			tune = (await api(`/agents/${agentId}/tune`)).tune;
+			return tune.status === 'failed';
+		},
+		'a harness change without a fixed image fails closed',
+		30000,
+	);
+	assert.match(tune.error, /imagen fija/);
+	let config = await api(`/agents/${agentId}/configuration`);
+	assert.equal(config.agent.harness_image, null);
+	assert.notDeepEqual(config.harness, harness);
+	console.log('PASS missing release image fails closed: nothing pinned, the harness change refused untested');
 	await api('/admin/settings', { sandboxImage: process.env.AGENTS_SANDBOX_IMAGE ?? 'agents-sandbox:dev' }, 'PUT');
+	// Its computer pinned to the release image: its harness loaded first in real isolated pi.
+	const offered = await api(`/agents/${agentId}/computer-update`);
+	assert.equal(offered.current, null);
+	const pinnedImage = offered.target.imageId;
+	const job = await api(
+		`/agents/${agentId}/computer-update`,
+		{ requestId: crypto.randomUUID(), imageId: pinnedImage, revision: offered.revision },
+		'POST',
+		202,
+	);
+	await waitFor(
+		async () => {
+			const j = await api(`/computer-updates/${job.id}`);
+			if (['failed', 'partial', 'cancelled'].includes(j.status)) throw new Error(JSON.stringify(j));
+			return j.status === 'done';
+		},
+		'real isolated pi attestation pins the release image',
+		180000,
+	);
+	config = await api(`/agents/${agentId}/configuration`);
+	assert.equal(config.agent.harness_image, pinnedImage);
+	// Its harness tuned by hand: tested in real isolated pi on that image, applied as a new revision; its
+	// conversations stay.
+	const memoryBefore = (await api(`/agents/${agentId}/conversations`)).conversations;
+	const untuned = config.agent.config_revision;
+	tune = (await api(`/agents/${agentId}/tune`, { harness, summary: 'Harness de prueba' }, 'POST', 202)).tune;
+	await waitFor(
+		async () => {
+			tune = (await api(`/agents/${agentId}/tune`)).tune;
+			if (tune.status === 'failed') throw new Error(tune.error);
+			return tune.status === 'applied';
+		},
+		'real isolated pi attestation of the tuned harness',
+		180000,
+	);
+	config = await api(`/agents/${agentId}/configuration`);
+	const tunedRevision = config.agent.config_revision;
+	assert.equal(tunedRevision, untuned + 1);
+	assert.equal(tune.revision, tunedRevision);
+	assert.deepEqual(config.harness, harness);
+	assert.equal(config.agent.harness_image, pinnedImage);
+	assert(config.revisions.some((r: any) => r.revision === tunedRevision));
+	assert(config.effectivePrompt.includes('Nunca pagas'));
+	assert.deepEqual(config.tools.map((t: any) => t.id).sort(), runtimeToolNames(harness));
+	assert.deepEqual((await api(`/agents/${agentId}/conversations`)).conversations, memoryBefore);
+	console.log(
+		'PASS real isolated pi attestation pins the release image and applies the tuned harness as a new revision; prompt, effective tools, unchanged conversations',
+	);
+	await api('/admin/lock', {}, 'POST');
 	const history = new Client({ connectionString: url.href });
 	await history.connect();
 	try {
@@ -402,170 +429,6 @@ try {
 	} finally {
 		await history.end();
 	}
-	const before = requests;
-	({ design } = await api(`/designs/${design.id}/initialize`, {}, 'POST'));
-	const seen = new Set<string>();
-	await waitFor(async () => {
-		({ design } = await api(`/designs/${design.id}`));
-		for (const s of design.initialization.steps) if (s.done) seen.add(s.id);
-		if (design.initialization?.task?.status === 'error') throw new Error(design.initialization.error);
-		return design.initialization?.task?.status === 'done';
-	}, 'actual sandbox and Chrome initialization');
-	assert.equal(requests, before);
-	assert.equal(design.initialization.steps.filter((s: any) => s.done).length, 6);
-	const runId = design.init_run_id;
-	await api(`/designs/${design.id}/initialize`, {}, 'POST');
-	assert.equal((await api(`/designs/${design.id}`)).design.init_run_id, runId);
-	const initDetail = await api(`/tasks/${runId}`);
-	assert.equal(initDetail.task.definition.image, pinnedImage);
-	assert(
-		initDetail.events.some(
-			(e: any) => e.kind === 'harness' && e.data.digest === design.harness_validation.harnessDigest,
-		),
-	);
-	const identityDb = new Client({ connectionString: url.href });
-	await identityDb.connect();
-	let gapId = 0,
-		orphanId = 0;
-	try {
-		const first = (await identityDb.query('select workflow_id from runs where id=$1', [runId])).rows[0].workflow_id;
-		assert(isNewRunWorkflowId(first));
-		assert.notEqual(first, `run-${runId}`);
-		await waitFor(
-			async () =>
-				(
-					await identityDb.query('select status from dbos.workflow_status where workflow_uuid=$1', [
-						admissionWorkflowId(first),
-					])
-				).rows[0]?.status === 'SUCCESS',
-			'new admission completes',
-		);
-		assert.deepEqual(
-			(
-				await identityDb.query(
-					"select workflow_uuid,status,queue_name from dbos.workflow_status where workflow_uuid in ('admit-1','run-1') order by workflow_uuid",
-				)
-			).rows,
-			[
-				{ workflow_uuid: 'admit-1', status: 'SUCCESS', queue_name: 'person:999' },
-				{ workflow_uuid: 'run-1', status: 'SUCCESS', queue_name: 'sandboxes' },
-			],
-		);
-		// Simulate a crash after committing a run but before enqueueing its admission.
-		gapId = Number(
-			(
-				await identityDb.query(
-					`insert into runs (agent_id,person_id,conversation_id,workflow_id,model,priority,status,state,kind,definition)
-   select agent_id,person_id,conversation_id,$2,model,priority,'queued','queued','initialize',definition from runs where id=$1 returning id`,
-					[runId, newRunWorkflowId()],
-				)
-			).rows[0].id,
-		);
-		// A stale fixture must not freeze dev's watch runtime when its attach timer expires.
-		const orphanAgent = (
-			await identityDb.query(
-				`insert into agents(person_id,name,model,seed,state_ref,deleted_at)
-   select person_id,'Orphan timer fixture',model,'fixture',$2,now() from agents where id=$1 returning id`,
-				[agentId, `orphan-${suffix}`],
-			)
-		).rows[0].id;
-		const orphanConv = (
-			await identityDb.query(`insert into conversations(agent_id,pi_session_id) values($1,$2) returning id`, [
-				orphanAgent,
-				`orphan-${suffix}`,
-			])
-		).rows[0].id;
-		orphanId = Number(
-			(
-				await identityDb.query(
-					`insert into runs(agent_id,person_id,conversation_id,workflow_id,model,status,state)
-   select id,person_id,$2,$3,model,'running','thinking' from agents where id=$1 returning id`,
-					[orphanAgent, orphanConv, `missing-fixture-${suffix}`],
-				)
-			).rows[0].id,
-		);
-	} finally {
-		await identityDb.end();
-	}
-	console.log(
-		'PASS legacy completed workflow IDs preserved; new run with reused numeric ID starts with its own durable UUID',
-	);
-	({ design } = await api(`/designs/${design.id}/initialize`, {}, 'POST'));
-	assert.equal(design.init_run_id, gapId);
-	assert.equal(design.initialization.task.status, 'queued');
-	child!.kill('SIGTERM');
-	await child!.exited;
-	child = launch();
-	await waitFor(
-		async () => {
-			try {
-				return (await fetch(`http://127.0.0.1:${port}/api/me`)).ok;
-			} catch {
-				return false;
-			}
-		},
-		'restarted isolated API',
-		30000,
-	);
-	await waitFor(async () => {
-		({ design } = await api(`/designs/${design.id}`));
-		if (design.initialization?.task?.status === 'error') throw new Error(design.initialization.error);
-		return design.initialization?.task?.status === 'done';
-	}, 'insert/enqueue crash gap recovery');
-	assert.equal(design.init_run_id, gapId);
-	assert.equal(design.initialization.steps.filter((s: any) => s.done).length, 6);
-	assert.equal(requests, before);
-	assert.equal((await api('/agents')).agents.length, 1);
-	console.log(
-		'PASS restart recovers the same committed-but-not-enqueued initialization, no extra agent, no GPT call, six real completed steps',
-	);
-	const orphanDb = new Client({ connectionString: url.href });
-	await orphanDb.connect();
-	try {
-		await waitFor(
-			async () => (await orphanDb.query('select status from runs where id=$1', [orphanId])).rows[0].status === 'error',
-			'orphan timeout under bun --watch',
-			105000,
-		);
-	} finally {
-		await orphanDb.end();
-	}
-	assert.equal((await fetch(`http://127.0.0.1:${port}/api/me`)).status, 200);
-	console.log(
-		'PASS orphan timer settles as error after 90s under bun --watch; subsequent real queued work must still execute',
-	);
-	console.log(
-		'PASS actual workspace/pi harness/Chrome, pinned image, six completed steps, no GPT initialization turn, retry reuses completed run',
-	);
-	await api('/admin/lock', {}, 'POST');
-	const snapshotResponse = await fetch(`http://127.0.0.1:${port}/api/tasks/${runId}/snapshot`, { headers: { cookie } });
-	assert.equal(snapshotResponse.status, 200);
-	assert.equal(snapshotResponse.headers.get('cache-control'), 'private, no-store');
-	const saved = ((await snapshotResponse.json()) as any).snapshot;
-	assert(
-		saved && saved.jpeg.length > 1000 && saved.captured_at > 0,
-		'actual Chrome frame is persisted before the run finishes',
-	);
-	assert.equal(readFileSync(join(dir, 'snapshots', `${runId}.json`), 'utf8'), JSON.stringify(saved));
-	assert.equal((await api(`/tasks/${runId}/snapshot`)).snapshot.jpeg, saved.jpeg);
-	const ownerCookie = cookie;
-	await api('/join', { name: 'Snapshot stranger fixture' });
-	const forbidden = await fetch(`http://127.0.0.1:${port}/api/tasks/${runId}/snapshot`, { headers: { cookie } });
-	assert.equal(forbidden.status, 404);
-	assert(!(await forbidden.text()).includes(saved.jpeg));
-	await api('/admin/unlock', { pin: '1111' });
-	assert.equal((await api(`/tasks/${runId}/snapshot`)).snapshot.jpeg, saved.jpeg);
-	const anonymous = await fetch(`http://127.0.0.1:${port}/api/tasks/${runId}/snapshot`);
-	assert.equal(anonymous.status, 401);
-	cookie = ownerCookie;
-	console.log(
-		'PASS actual Chrome snapshot on disk, owner/admin access, non-owner/anonymous denied, private no-store response',
-	);
-	let config = await api(`/agents/${agentId}/configuration`);
-	assert(config.effectivePrompt.includes('Nunca pagas'));
-	assert.deepEqual(config.tools.map((t: any) => t.id).sort(), runtimeToolNames(harness));
-	const firstRevision = config.agent.config_revision;
-	const memoryBefore = (await api(`/agents/${agentId}/conversations`)).conversations;
 	const reset = await fetch(`http://127.0.0.1:${port}/api/agents/${agentId}/conversations`, {
 		method: 'POST',
 		headers: { cookie },
@@ -604,43 +467,6 @@ try {
 	console.log(
 		'PASS conversation reset unavailable by API (410) and signed webhook (400), no stored message or changed memory',
 	);
-	let improvement = (await api('/designs', { model: 'openai/gpt-6-sol', agentId })).design;
-	improved = true;
-	improvement = (
-		await api(`/designs/${improvement.id}/messages`, {
-			text: 'Prioriza fuentes oficiales y explica contradicciones.',
-			version: improvement.version,
-		})
-	).design;
-	// A clear improvement is proposed straight away, without a round.
-	assert.equal(improvement.ready, true);
-	assert.equal(improvement.interview.pending, null);
-	improvement = (await api(`/designs/${improvement.id}/validate`, { version: improvement.version })).design;
-	assert.equal(improvement.harness_validation.status, 'passed');
-	await api(`/designs/${improvement.id}/approve`, { version: improvement.version });
-	config = await api(`/agents/${agentId}/configuration`);
-	assert(config.agent.role.includes('fuentes oficiales'));
-	assert.equal(config.agent.config_revision, firstRevision + 1);
-	assert.deepEqual((await api(`/agents/${agentId}/conversations`)).conversations, memoryBefore);
-	assert.deepEqual(config.harness, harness);
-	assert.equal(config.revisions.length, 2);
-	console.log(
-		'PASS real HTTP approved improvement, prompt inspection, effective tools, revision increment and unchanged conversation',
-	);
-	let restored = (await api('/designs', { agentId, model: 'openai/gpt-6-sol', revision: firstRevision })).design;
-	assert.equal(restored.ready, true);
-	assert.equal(restored.harness_validation, null);
-	assert(!restored.contract.prompt.includes('fuentes oficiales'));
-	restored = (await api(`/designs/${restored.id}/validate`, { version: restored.version })).design;
-	assert.equal(restored.harness_validation.status, 'passed');
-	await api(`/designs/${restored.id}/approve`, { version: restored.version });
-	config = await api(`/agents/${agentId}/configuration`);
-	assert.equal(config.agent.config_revision, 3);
-	assert.equal(config.revisions.length, 3);
-	assert.deepEqual((await api(`/agents/${agentId}/conversations`)).conversations, memoryBefore);
-	console.log(
-		'PASS restoring a past definition requires fresh attestation/approval and creates revision 3 without conversation reset',
-	);
 	const work = (await api(`/agents/${agentId}/tasks`, { prompt: 'Verifica restricciones y plugin del harness.' })).task;
 	await waitFor(
 		async () => {
@@ -659,6 +485,38 @@ try {
 		workQuestions.map((q) => ({ ...q, description: '' })),
 	);
 	assert.equal(blocked.data.structured, true);
+	// Its run has its own durable identity, beside completed legacy DBOS history with the same numeric IDs.
+	const identityDb = new Client({ connectionString: url.href });
+	await identityDb.connect();
+	try {
+		const first = (await identityDb.query('select workflow_id from runs where id=$1', [work.id])).rows[0].workflow_id;
+		assert(isNewRunWorkflowId(first));
+		assert.notEqual(first, `run-${work.id}`);
+		assert.equal(
+			(
+				await identityDb.query('select status from dbos.workflow_status where workflow_uuid=$1', [
+					admissionWorkflowId(first),
+				])
+			).rows[0]?.status,
+			'SUCCESS',
+		);
+		assert.deepEqual(
+			(
+				await identityDb.query(
+					"select workflow_uuid,status,queue_name from dbos.workflow_status where workflow_uuid in ('admit-1','run-1') order by workflow_uuid",
+				)
+			).rows,
+			[
+				{ workflow_uuid: 'admit-1', status: 'SUCCESS', queue_name: 'person:999' },
+				{ workflow_uuid: 'run-1', status: 'SUCCESS', queue_name: 'sandboxes' },
+			],
+		);
+	} finally {
+		await identityDb.end();
+	}
+	console.log(
+		'PASS legacy completed workflow IDs preserved; a new run with a reused numeric ID has its own durable UUID',
+	);
 	// A tab is a new pi context, not a reset. Bind its messages now, while the original run waits.
 	const conversationKey = crypto.randomUUID();
 	const newTabs = await Promise.all([
@@ -822,8 +680,10 @@ try {
 		'PASS real supervisor collects test-owned file fixtures; authenticated Markdown/CSV/static HTML/unsupported previews, safe raw download headers, owner/admin reads, foreign/anonymous denial, admin cannot answer for owner',
 	);
 	const detail = await api(`/tasks/${work.id}`);
-	assert.equal(detail.task.definition.revision, 3);
-	assert.equal(detail.task.definition.harnessDigest, restored.harness_validation.harnessDigest);
+	assert.equal(detail.task.definition.revision, tunedRevision);
+	assert.equal(detail.task.definition.harnessDigest, harnessDigest);
+	assert.equal(detail.task.definition.image, pinnedImage); // the tested image, not the moving tag
+	assert(detail.events.some((e: any) => e.kind === 'harness' && e.data.digest === harnessDigest));
 	assert(
 		detail.events.some(
 			(e: any) => e.kind === 'tool_end' && e.data.name === 'read' && e.data.isError && e.data.output.includes('~/work'),
@@ -969,10 +829,119 @@ try {
 	} finally {
 		await identity.end();
 	}
-	const conversationsBeforeRetirement = (await api(`/agents/${agentId}/conversations`)).conversations;
 	console.log(
 		'PASS real DBOS/API restart preserves blocked B and pending A; ordinary chat answer resumes original run once; A continues across executions with original pi memory, B transcript isolated, stale reply cannot create work',
 	);
+	// Crash gap: a run committed but never enqueued (the server died between the two) is admitted after a restart
+	// and runs once. Here an initialization run (workspace, tools and Chrome checked; no GPT turn), with the
+	// definition of its last run. A stale run of a deleted agent must not freeze dev's watch runtime either.
+	const gapDb = new Client({ connectionString: url.href });
+	await gapDb.connect();
+	let gapId = 0,
+		orphanId = 0;
+	try {
+		gapId = Number(
+			(
+				await gapDb.query(
+					`insert into runs (agent_id,person_id,conversation_id,workflow_id,model,priority,status,state,kind,definition)
+   select agent_id,person_id,conversation_id,$2,model,priority,'queued','queued','initialize',definition from runs where id=$1 returning id`,
+					[continued.task.id, newRunWorkflowId()],
+				)
+			).rows[0].id,
+		);
+		const orphanAgent = (
+			await gapDb.query(
+				`insert into agents(person_id,name,model,seed,state_ref,deleted_at)
+   select person_id,'Orphan timer fixture',model,'fixture',$2,now() from agents where id=$1 returning id`,
+				[agentId, `orphan-${suffix}`],
+			)
+		).rows[0].id;
+		const orphanConv = (
+			await gapDb.query(`insert into conversations(agent_id,pi_session_id) values($1,$2) returning id`, [
+				orphanAgent,
+				`orphan-${suffix}`,
+			])
+		).rows[0].id;
+		orphanId = Number(
+			(
+				await gapDb.query(
+					`insert into runs(agent_id,person_id,conversation_id,workflow_id,model,status,state)
+   select id,person_id,$2,$3,model,'running','thinking' from agents where id=$1 returning id`,
+					[orphanAgent, orphanConv, `missing-fixture-${suffix}`],
+				)
+			).rows[0].id,
+		);
+	} finally {
+		await gapDb.end();
+	}
+	child!.kill('SIGTERM');
+	await child!.exited;
+	child = launch();
+	await waitFor(
+		async () => {
+			try {
+				return (await fetch(`http://127.0.0.1:${port}/api/me`)).ok;
+			} catch {
+				return false;
+			}
+		},
+		'restart with a committed-but-not-enqueued run',
+		30000,
+	);
+	await waitFor(
+		async () => {
+			const t = (await api(`/tasks/${gapId}`)).task;
+			if (t.status === 'error') throw new Error(t.end_reason);
+			return t.status === 'done';
+		},
+		'insert/enqueue crash gap recovery: actual workspace, pi harness and Chrome',
+		120000,
+	);
+	const gapDetail = await api(`/tasks/${gapId}`);
+	assert.equal(gapDetail.task.definition.image, pinnedImage);
+	assert.deepEqual(
+		[...new Set(gapDetail.events.filter((e: any) => e.kind === 'initialization').map((e: any) => e.data.step))].sort(),
+		['browser', 'tools', 'workspace'],
+	);
+	assert(gapDetail.events.some((e: any) => e.kind === 'harness' && e.data.digest === harnessDigest));
+	assert.equal((await api('/agents')).agents.length, 1);
+	console.log(
+		'PASS restart recovers the committed-but-not-enqueued run once: actual workspace, pi harness and Chrome checked, pinned image, no extra agent',
+	);
+	const orphanDb = new Client({ connectionString: url.href });
+	await orphanDb.connect();
+	try {
+		await waitFor(
+			async () => (await orphanDb.query('select status from runs where id=$1', [orphanId])).rows[0].status === 'error',
+			'orphan timeout under bun --watch',
+			105000,
+		);
+	} finally {
+		await orphanDb.end();
+	}
+	assert.equal((await fetch(`http://127.0.0.1:${port}/api/me`)).status, 200);
+	console.log('PASS orphan timer settles as error after 90s under bun --watch; the API keeps answering');
+	const snapshotResponse = await fetch(`http://127.0.0.1:${port}/api/tasks/${gapId}/snapshot`, { headers: { cookie } });
+	assert.equal(snapshotResponse.status, 200);
+	assert.equal(snapshotResponse.headers.get('cache-control'), 'private, no-store');
+	const saved = ((await snapshotResponse.json()) as any).snapshot;
+	assert(saved && saved.jpeg.length > 1000 && saved.captured_at > 0, 'actual Chrome frame of the run is persisted');
+	assert.equal(readFileSync(join(dir, 'snapshots', `${gapId}.json`), 'utf8'), JSON.stringify(saved));
+	assert.equal((await api(`/tasks/${gapId}/snapshot`)).snapshot.jpeg, saved.jpeg);
+	const ownerCookie = cookie;
+	await api('/join', { name: 'Snapshot stranger fixture' });
+	const forbidden = await fetch(`http://127.0.0.1:${port}/api/tasks/${gapId}/snapshot`, { headers: { cookie } });
+	assert.equal(forbidden.status, 404);
+	assert(!(await forbidden.text()).includes(saved.jpeg));
+	await api('/admin/unlock', { pin: '1111' });
+	assert.equal((await api(`/tasks/${gapId}/snapshot`)).snapshot.jpeg, saved.jpeg);
+	const anonymous = await fetch(`http://127.0.0.1:${port}/api/tasks/${gapId}/snapshot`);
+	assert.equal(anonymous.status, 401);
+	cookie = ownerCookie;
+	console.log(
+		'PASS actual Chrome snapshot on disk, owner/admin access, non-owner/anonymous denied, private no-store response',
+	);
+	const conversationsBeforeRetirement = (await api(`/agents/${agentId}/conversations`)).conversations;
 	const scheduled = await api(`/agents/${agentId}/schedules`, {
 		cron: '0 9 * * 1-5',
 		message: 'Retirement schedule fixture.',
@@ -1005,7 +974,9 @@ try {
 	console.log(
 		'PASS typed-name retirement enforced by real API, no mutation on bad/missing confirmation, schedules deleted and conversation rows preserved',
 	);
-	console.log('DESIGN_E2E_OK — isolated database/API, real Docker and Chrome, simulated GPT, zero production access');
+	console.log(
+		'ASSISTANT_E2E_OK — isolated database/API, real Docker and Chrome, simulated GPT, zero production access',
+	);
 } catch (err) {
 	if (child) console.error(readFileSync(join(dir, 'server.log'), 'utf8').slice(-7000));
 	throw err;

@@ -88,7 +88,7 @@ docker --context "$ctx" create --name "$api" --network "$network" --network-alia
   -e AGENTS_WEB_DIST=/nonexistent -e AGENTS_KEEP_IMAGES=0 oven/bun:1.4.2 \
   sh -ec 'bun install --frozen-lockfile
     if [ "$AGENTS_CI_DB_TESTS" = 1 ]; then (cd server && bun test); echo "PASS server tests against the job database"; fi
-    bun scripts/design-smoke.ts; bun scripts/sharing-smoke.ts' >/dev/null
+    bun scripts/assistant-smoke.ts; bun scripts/sharing-smoke.ts' >/dev/null
 # The repository goes in by copy, not mounted: the daemon may not see this machine's paths (a Docker in Docker
 # self-hosted runner). Its dependencies are installed inside.
 if [ -n "${AGENTS_CI_SHA:-}" ]; then

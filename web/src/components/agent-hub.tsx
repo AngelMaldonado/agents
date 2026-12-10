@@ -63,7 +63,14 @@ export function WorkFooter({ task, agent, chatHref }: { task: Task | null; agent
 	if (!task) return <footer className="work-footer text-muted-foreground">Sin turnos todavía</footer>;
 	const live = isLive(task),
 		who = whoRan(task, agent.owner);
-	const verb = task.status === 'queued' ? 'En cola para' : live ? 'Ejecutando' : 'Ejecutó';
+	const verb =
+		task.status === 'queued'
+			? 'En cola para'
+			: task.status === 'blocked'
+				? 'Esperando respuesta de'
+				: live
+					? 'Ejecutando'
+					: 'Ejecutó';
 	return (
 		<footer className="work-footer">
 			<span className="flex min-w-0 items-center gap-2">

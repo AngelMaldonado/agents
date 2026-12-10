@@ -104,11 +104,8 @@ const { settings } = await import('./settings');
 
 let status = 200;
 let calls = 0;
-let replyStatus = 200;
-let waitReply: Promise<void> | null = null;
-const modelRequests: any[] = [];
-const queuedReplies: unknown[] = []; // served before designerReply, one per request
-const designerReply = {
+// What the model answers to any /v1/responses call.
+const modelReply = {
 	message: 'Contrato listo para tu revisión.',
 	contract: {
 		name: 'Diseñado',
@@ -125,22 +122,17 @@ const proxy = Bun.serve({
 		calls++;
 		if (req.headers.get('authorization') !== 'Bearer test-proxy-secret') return new Response(null, { status: 401 });
 		if (new URL(req.url).pathname === '/v1/responses') {
-			modelRequests.push(await req.json());
-			if (waitReply) await waitReply;
-			return Response.json(
-				{
-					status: 'completed',
-					usage: { total_tokens: 123 },
-					output: [
-						{
-							type: 'message',
-							role: 'assistant',
-							content: [{ type: 'output_text', text: JSON.stringify(queuedReplies.shift() ?? designerReply) }],
-						},
-					],
-				},
-				{ status: replyStatus },
-			);
+			return Response.json({
+				status: 'completed',
+				usage: { total_tokens: 123 },
+				output: [
+					{
+						type: 'message',
+						role: 'assistant',
+						content: [{ type: 'output_text', text: JSON.stringify(modelReply) }],
+					},
+				],
+			});
 		}
 		if (new URL(req.url).pathname !== '/v1/models') return new Response(null, { status: 404 });
 		return Response.json({ data: [{ id: 'gpt-6.1-sol' }, { id: 'gpt-6-sol' }] }, { status });
@@ -775,6 +767,13 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	expect(waSent[0].text).toContain('*Compras:* No carga el sitio.');
 	expect(waSent[0].text).not.toContain('/browser');
 	expect(waSent[0].files).toEqual([{ name: 'pantalla.jpg', mime: 'image/jpeg', data: 'AAAA' }]);
+	// Its channel off: nothing goes out, not even its question (it waits in the web).
+	await exec('update agents set whatsapp_enabled = false where id = $1', [compras.id]);
+	waSent.length = 0;
+	await whatsapp.onRun(runId, 'blocked', 'No carga el sitio.');
+	expect(await whatsapp.tellOwner(compras.id, '¿Sigo?', null)).toBe(false);
+	expect(waSent).toEqual([]);
+	await exec('update agents set whatsapp_enabled = true where id = $1', [compras.id]);
 	// While it works on his message, «escribiendo…» stays in that group.
 	await exec("update runs set status = 'running' where id = $1", [runId]);
 	waTyping.length = 0;
@@ -2455,62 +2454,64 @@ run(
 		expect(await secrets.remove(a.id, 'GITHUB_TOKEN')).toEqual([]);
 	},
 );
-run('sharing: the people an owner picks see and use the agent, never improve it; unsharing takes it back', async () => {
-	const agents = await import('./agents'),
-		designs = await import('./designs');
-	const ana = (await row<{ id: number }>(
-		"insert into people (name, key, avatar_seed) values ('Ana Compartida','ana-compartida','s') returning id",
-	))!.id;
-	const viewer = { id: ana, name: 'Ana Compartida', avatar_seed: 's', admin: false } as any;
-	const a = await agents.create(person, { name: 'Compartido', model: 'openai/gpt-6-sol' }),
-		hidden = await agents.create(person, { name: 'Privado', model: 'openai/gpt-6-sol' });
-	expect(await agents.seeable(viewer, a.id)).toBeNull();
-	expect(await agents.usable(viewer, a.id)).toBeNull();
-	expect(await agents.setShares((await agents.get(a.id))!, [ana, person, ana, 999999])).toEqual([ana]);
-	expect((await agents.seeable(viewer, a.id))?.id).toBe(a.id);
-	expect((await agents.usable(viewer, a.id))?.id).toBe(a.id);
-	expect(await agents.seeable(viewer, hidden.id)).toBeNull();
-	const list = await agents.visible(viewer);
-	expect(list.map((x: any) => x.id)).toEqual([a.id]);
-	expect(list[0].shares).toEqual([ana]);
-	await expect(designs.create(ana, { model: 'openai/gpt-6-sol', agentId: a.id })).rejects.toThrow('Sólo el dueño');
-	const shown = agents.forViewer((await agents.get(a.id))!, viewer) as any;
-	expect(shown.role).toBe('');
-	expect(shown.harness).toBeUndefined();
-	expect(shown.shares).toEqual([ana]);
-	await expect(designs.configuration(viewer, a.id)).rejects.toThrow('configuración');
-	const inbox = await import('./inbox');
-	expect(inbox.render({ id: 1, source: 'web', sender: 'Ana Compartida', schedule_name: null, text: 'Hola' })).toContain(
-		'Mensaje de Ana Compartida, con quien tu dueño compartió este agente',
-	);
-	expect(inbox.render({ id: 1, source: 'web', sender: null, schedule_name: null, text: 'Hola' })).toBe('Hola');
-	const conversations = await import('./conversations'),
-		conv = (await conversations.list(a.id))[0] ?? (await conversations.create(a.id, 'Compartida'));
-	const sent = await inbox.receive(
-		{
-			agentId: a.id,
-			source: 'web',
-			personId: ana,
-			sender: 'Ana Compartida',
-			text: 'Hazme un resumen',
-			conversationId: conv.id,
-		},
-		{ routeNow: false },
-	);
-	expect(sent).toBeTruthy();
-	const stranger = (await row<{ id: number }>(
-		"insert into people (name, key, avatar_seed) values ('Ajena','ajena-compartir','s') returning id",
-	))!.id;
-	await expect(
-		inbox.receive(
-			{ agentId: a.id, source: 'web', personId: stranger, text: 'Hola', conversationId: conv.id },
+run(
+	'sharing: the people an owner picks see and use the agent, never configure it; unsharing takes it back',
+	async () => {
+		const agents = await import('./agents'),
+			designs = await import('./designs');
+		const ana = (await row<{ id: number }>(
+			"insert into people (name, key, avatar_seed) values ('Ana Compartida','ana-compartida','s') returning id",
+		))!.id;
+		const viewer = { id: ana, name: 'Ana Compartida', avatar_seed: 's', admin: false } as any;
+		const a = await agents.create(person, { name: 'Compartido', model: 'openai/gpt-6-sol' }),
+			hidden = await agents.create(person, { name: 'Privado', model: 'openai/gpt-6-sol' });
+		expect(await agents.seeable(viewer, a.id)).toBeNull();
+		expect(await agents.usable(viewer, a.id)).toBeNull();
+		expect(await agents.setShares((await agents.get(a.id))!, [ana, person, ana, 999999])).toEqual([ana]);
+		expect((await agents.seeable(viewer, a.id))?.id).toBe(a.id);
+		expect((await agents.usable(viewer, a.id))?.id).toBe(a.id);
+		expect(await agents.seeable(viewer, hidden.id)).toBeNull();
+		const list = await agents.visible(viewer);
+		expect(list.map((x: any) => x.id)).toEqual([a.id]);
+		expect(list[0].shares).toEqual([ana]);
+		const shown = agents.forViewer((await agents.get(a.id))!, viewer) as any;
+		expect(shown.role).toBe('');
+		expect(shown.harness).toBeUndefined();
+		expect(shown.shares).toEqual([ana]);
+		await expect(designs.configuration(viewer, a.id)).rejects.toThrow('configuración');
+		const inbox = await import('./inbox');
+		expect(
+			inbox.render({ id: 1, source: 'web', sender: 'Ana Compartida', schedule_name: null, text: 'Hola' }),
+		).toContain('Mensaje de Ana Compartida, con quien tu dueño compartió este agente');
+		expect(inbox.render({ id: 1, source: 'web', sender: null, schedule_name: null, text: 'Hola' })).toBe('Hola');
+		const conversations = await import('./conversations'),
+			conv = (await conversations.list(a.id))[0] ?? (await conversations.create(a.id, 'Compartida'));
+		const sent = await inbox.receive(
+			{
+				agentId: a.id,
+				source: 'web',
+				personId: ana,
+				sender: 'Ana Compartida',
+				text: 'Hazme un resumen',
+				conversationId: conv.id,
+			},
 			{ routeNow: false },
-		),
-	).rejects.toThrow('compartido');
-	await agents.setShares((await agents.get(a.id))!, []);
-	expect(await agents.seeable(viewer, a.id)).toBeNull();
-	expect(await agents.visible(viewer)).toEqual([]);
-});
+		);
+		expect(sent).toBeTruthy();
+		const stranger = (await row<{ id: number }>(
+			"insert into people (name, key, avatar_seed) values ('Ajena','ajena-compartir','s') returning id",
+		))!.id;
+		await expect(
+			inbox.receive(
+				{ agentId: a.id, source: 'web', personId: stranger, text: 'Hola', conversationId: conv.id },
+				{ routeNow: false },
+			),
+		).rejects.toThrow('compartido');
+		await agents.setShares((await agents.get(a.id))!, []);
+		expect(await agents.seeable(viewer, a.id)).toBeNull();
+		expect(await agents.visible(viewer)).toEqual([]);
+	},
+);
 for (const status of ['queued', 'starting', 'running', 'blocked'] as const)
 	run(`busy (${status}): only the requester's messages join a shared task`, async () => {
 		const agents = await import('./agents'),
@@ -2711,737 +2712,6 @@ run('plain chat help is durable, exact-round-bound and cannot race structured or
 	expect((await tasks.answerHelpText(r.id, round, 'Guadalajara', key)).duplicate).toBe(true);
 });
 
-async function proposal(agentId?: number) {
-	const designs = await import('./designs');
-	const d = await designs.create(person, { model: 'openai/gpt-6-sol', ...(agentId ? { agentId } : {}) });
-	const asked = await designs.message(person, d.id, {
-		text: 'Quiero comparar fuentes y entregar un informe con evidencia.',
-		version: d.version,
-	});
-	const pending = asked.interview.pending;
-	if (!pending) return asked; // an improvement may be proposed straight away
-	return designs.message(person, d.id, {
-		version: asked.version,
-		answers: {
-			round: pending.round,
-			values: Object.fromEntries(pending.questions.map((q) => [q.id, { selected: [q.options.at(-1)!.id], other: '' }])),
-		},
-	});
-}
-run('interview persists a structured draft but creates no agent or run', async () => {
-	const designs = await import('./designs');
-	const before = await row('select count(*) as n from agents');
-	const d = await proposal();
-	expect(d.ready).toBe(true);
-	expect(d.version).toBe(2); // question round, proposal: no platform round after the owner's
-	expect(d.messages.length).toBe(4);
-	expect(d.tokens).toBe(246); // two model calls: the round and the proposal
-	expect(d.interview).toMatchObject({ phase: 'review', completed: 1, pending: null });
-	expect(d.contract).toEqual(designerReply.contract);
-	expect(await row('select count(*) as n from agents')).toEqual(before);
-	expect((await designs.get(person, d.id)).messages).toEqual(d.messages);
-	const request = modelRequests.at(-1);
-	expect(request.model).toBe('gpt-6-sol');
-	expect(request.store).toBe(false);
-	expect(request.tools.map((t: any) => t.name)).toEqual(['buscar_mcp', 'buscar_cli', 'buscar_skills']); // searches only, read only
-	expect(request.input[0].content).toContain('acotar');
-	expect(request.input[0].content).toContain('Canales de entrega de esta versión'); // what a deliverable can use
-	expect(request.text.format.type).toBe('json_schema');
-	expect(request.input[1].questions).toBeUndefined(); // provider messages carry only role/content, not UI metadata
-	expect(request.input.some((m: any) => m.content.includes('Preguntas de esta ronda'))).toBe(true);
-	expect(d.effectivePrompt).toContain('Nunca pagas');
-});
-run('drafts are listed, renamed without losing a passed harness test, and discarded', async () => {
-	const designs = await import('./designs'),
-		{ proposalDigest } = await import('./harnesses');
-	const d = await proposal();
-	expect((await designs.drafts(person)).find((x) => x.id === d.id)?.name).toBe('Diseñado');
-	const stored = (await row<any>('select * from agent_designs where id = $1', [d.id]))!;
-	await exec('update agent_designs set harness_validation = $2 where id = $1', [
-		d.id,
-		JSON.stringify({
-			status: 'passed',
-			version: d.version,
-			digest: proposalDigest(stored),
-			harnessDigest: 'h',
-			imageId: `sha256:${'a'.repeat(64)}`,
-			at: 0,
-			checks: [],
-			tools: [],
-		}),
-	]);
-	const renamed = await designs.rename(person, d.id, { name: 'Comparador', version: d.version });
-	expect(renamed.contract?.name).toBe('Comparador');
-	expect(renamed.version).toBe(d.version + 1);
-	const after = (await row<any>('select * from agent_designs where id = $1', [d.id]))!;
-	expect(renamed.harness_validation).toMatchObject({
-		status: 'passed',
-		version: renamed.version,
-		digest: proposalDigest(after),
-	});
-	await expect(designs.rename(person, d.id, { name: 'Otro', version: d.version })).rejects.toThrow('cambió');
-	await expect(designs.rename(person, d.id, { name: 'x'.repeat(41), version: renamed.version })).rejects.toThrow('40');
-	expect((await designs.drafts(person)).find((x) => x.id === d.id)?.name).toBe('Comparador');
-	await designs.remove(person, d.id);
-	expect((await designs.drafts(person)).some((x) => x.id === d.id)).toBe(false);
-	await expect(designs.get(person, d.id)).rejects.toThrow();
-});
-run("suggested accesses are only the person's, and granting one adds the agent to it", async () => {
-	const designs = await import('./designs'),
-		agents = await import('./agents'),
-		accesses = await import('./accesses');
-	const agent = await agents.create(person, { name: 'Con accesos', role: 'Inicial', model: 'openai/gpt-6-sol' });
-	const other = await agents.create(person, { name: 'Otro', role: 'Inicial', model: 'openai/gpt-6-sol' });
-	const key = (await accesses.saveKey(person, { name: 'DOCS_TOKEN', value: 'x', domains: 'api.example.com' })).find(
-		(k) => k.name === 'DOCS_TOKEN',
-	)!;
-	await accesses.grantKey(person, key.id, [other.id]);
-	const reply = designerReply as typeof designerReply & { accesses?: unknown };
-	reply.accesses = [
-		{ kind: 'key', name: 'docs_token', reason: 'Lee la documentación privada' },
-		{ kind: 'key', name: 'NO_EXISTE', reason: '' },
-		{ kind: 'mcp', name: 'DOCS_TOKEN', reason: 'otro tipo' },
-	];
-	try {
-		const d = await proposal(agent.id);
-		expect(d.accessSuggestions).toEqual([
-			{
-				kind: 'key',
-				id: key.id,
-				name: 'DOCS_TOKEN',
-				detail: 'api.example.com',
-				reason: 'Lee la documentación privada',
-				granted: false,
-				accepted: false,
-			},
-		]);
-		const granted = await designs.grantSuggested(person, d.id, { kind: 'key', id: key.id });
-		expect(granted.accessSuggestions?.[0].granted).toBe(true);
-		expect((await accesses.listKeys(person)).find((k) => k.id === key.id)?.agents.sort()).toEqual(
-			[agent.id, other.id].sort(),
-		);
-		const stranger = (await accesses.saveKey(person, { name: 'OTRA', value: 'y', domains: 'x.example.com' })).find(
-			(k) => k.name === 'OTRA',
-		)!;
-		await expect(designs.grantSuggested(person, d.id, { kind: 'key', id: stranger.id })).rejects.toThrow('sugeridos');
-	} finally {
-		delete reply.accesses;
-	}
-});
-run("found tools: an MCP becomes the owner's access with its secret, and secrets never reach the model", async () => {
-	const designs = await import('./designs'),
-		accesses = await import('./accesses');
-	const d = await proposal();
-	const at = d.messages.length - 1;
-	await exec(
-		`update agent_designs set messages = jsonb_set(jsonb_set(messages, $2, $3::jsonb), $4, $5::jsonb) where id = $1`,
-		[
-			d.id,
-			`{${at},findings}`,
-			JSON.stringify([
-				{
-					id: 'mcp:io.example/docs',
-					kind: 'mcp',
-					name: 'io.example/docs',
-					title: 'docs',
-					description: 'Documentación por MCP',
-					version: '1.0.0',
-					url: null,
-					fields: [
-						{
-							name: 'Authorization',
-							description: 'Token',
-							secret: true,
-							target: 'header',
-							template: 'Bearer {token}',
-							value: null,
-						},
-					],
-					mcp: { transport: 'http', url: 'https://mcp.example.com/mcp' },
-					status: 'pending',
-				},
-				{
-					id: 'cli:pdf-tool',
-					kind: 'cli',
-					name: 'pdf-tool',
-					title: 'pdf-tool',
-					description: '',
-					version: '2.0.0',
-					url: null,
-					fields: [],
-					status: 'pending',
-				},
-			]),
-			`{${at},secrets}`,
-			JSON.stringify([{ name: 'DOCS_TOKEN', description: 'Para la API de documentos', domains: ['api.example.com'] }]),
-		],
-	);
-	const card = { message: at, finding: 'mcp:io.example/docs', choice: 'added' };
-	await expect(designs.decideFinding(person, d.id, { ...card, values: {} })).rejects.toThrow('Falta Authorization');
-	const added = await designs.decideFinding(person, d.id, { ...card, values: { Authorization: 'secreto-123' } });
-	expect(added.messages[at].findings?.[0]).toMatchObject({ status: 'added', added: { access: 'docs' } });
-	const mcp = (await accesses.listMcp(person)).find((m) => m.name === 'docs')!;
-	expect(mcp.url).toBe('https://mcp.example.com/mcp');
-	expect(mcp.headers).toEqual([{ name: 'Authorization', secret: true, value: null }]);
-	expect(added.accessSuggestions?.some((x) => x.kind === 'mcp' && x.name === 'docs')).toBe(true);
-	const skipped = await designs.decideFinding(person, d.id, {
-		message: at,
-		finding: 'cli:pdf-tool',
-		choice: 'skipped',
-	});
-	expect(skipped.messages[at].findings?.[1].status).toBe('skipped');
-	await expect(designs.decideFinding(person, d.id, card)).rejects.toThrow('Ya lo agregaste');
-	const saved = await designs.saveSecret(person, d.id, {
-		message: at,
-		name: 'DOCS_TOKEN',
-		value: 'valor-del-token',
-		domains: ['api.example.com'],
-	});
-	expect(saved.messages[at].secrets?.[0].saved).toBe(true);
-	expect((await accesses.listKeys(person)).some((k) => k.name === 'DOCS_TOKEN')).toBe(true);
-	// The next reply: the designer reads the decisions, the added accesses stay suggested, no secret is sent.
-	const next = await designs.message(person, d.id, { text: 'Ajusta el alcance.', version: saved.version });
-	const sent = JSON.stringify(modelRequests.at(-1));
-	expect(sent).toContain('Hallazgos de tus búsquedas');
-	expect(sent).toContain('descartado por el dueño');
-	expect(sent).not.toContain('secreto-123');
-	expect(sent).not.toContain('valor-del-token');
-	expect(JSON.stringify(next)).not.toContain('secreto-123');
-	expect(next.accessSuggestions?.map((x) => `${x.kind}:${x.name}`).sort()).toEqual(['key:DOCS_TOKEN', 'mcp:docs']);
-	expect(modelRequests.at(-1).tools.map((t: any) => t.name)).toEqual(['buscar_mcp', 'buscar_cli', 'buscar_skills']);
-	await accesses.removeMcp(person, mcp.id);
-	await accesses.removeKey(person, (await accesses.listKeys(person)).find((k) => k.name === 'DOCS_TOKEN')!.id);
-});
-run('a reply the server refuses gets one corrective turn with the reason', async () => {
-	const designs = await import('./designs'),
-		{ defaultHarness } = await import('../../sandbox/harness');
-	const d = await proposal();
-	queuedReplies.push({
-		...designerReply,
-		harness: { ...defaultHarness(), skills: [{ name: 'larga', description: 'd', instructions: 'z'.repeat(9000) }] },
-	});
-	const before = modelRequests.length;
-	const fixed = await designs.message(person, d.id, { text: 'Agrega una skill de resumen.', version: d.version });
-	expect(modelRequests.length).toBe(before + 2);
-	const retry = JSON.stringify(modelRequests.at(-1).input.slice(-2));
-	expect(retry).toContain('El servidor rechazó tu respuesta anterior');
-	expect(retry).toContain('skill inválida');
-	expect(fixed.last_error).toBeNull();
-	expect(fixed.contract).toEqual(designerReply.contract);
-	// A long contract is not refused (the panel only warns): no corrective turn.
-	const long = { ...designerReply, contract: { ...designerReply.contract, prompt: 'x'.repeat(17000) } };
-	queuedReplies.push(long);
-	let count = modelRequests.length;
-	const kept = await designs.message(person, d.id, { text: 'Detalla todo.', version: fixed.version });
-	expect(modelRequests.length).toBe(count + 1);
-	expect(kept.contract?.prompt.length).toBe(17000);
-	// Two refusals in a row still get there; a third gives up with the reason.
-	const bad = {
-		...designerReply,
-		harness: { ...defaultHarness(), skills: [{ name: 'larga', description: 'd', instructions: 'z'.repeat(9000) }] },
-	};
-	queuedReplies.push(bad, bad);
-	count = modelRequests.length;
-	const twice = await designs.message(person, d.id, { text: 'Más detalle.', version: kept.version });
-	expect(modelRequests.length).toBe(count + 3);
-	queuedReplies.push(bad, bad, bad);
-	await expect(designs.message(person, d.id, { text: 'Todavía más.', version: twice.version })).rejects.toThrow(
-		'skill inválida',
-	);
-	queuedReplies.length = 0;
-});
-run('an improvement declared ready without a contract is sent back: it would apply nothing', async () => {
-	const designs = await import('./designs'),
-		agents = await import('./agents');
-	const a = await agents.create(person, {
-		name: 'Sin cambios',
-		model: 'openai/gpt-6-sol',
-		role: 'Revisa PRs por API.',
-	});
-	const d = await designs.create(person, { model: 'openai/gpt-6-sol', agentId: a.id });
-	queuedReplies.push({ ...designerReply, contract: null, ready: true });
-	const before = modelRequests.length;
-	const fixed = await designs.message(person, d.id, { text: 'Usa el navegador para el monorepo.', version: d.version });
-	expect(modelRequests.length).toBe(before + 2);
-	expect(JSON.stringify(modelRequests.at(-1).input.slice(-1))).toContain('sin enviar el contrato');
-	// Once the draft holds its own proposal, ready without a contract keeps it (no extra call).
-	await exec('update agent_designs set contract = $2 where id = $1', [
-		d.id,
-		JSON.stringify({ name: 'Sin cambios', prompt: 'Revisa PRs del monorepo con el navegador.' }),
-	]);
-	queuedReplies.push({ ...designerReply, contract: null, ready: true });
-	await designs.message(person, d.id, { text: 'Así está bien.', version: fixed.version });
-	expect(modelRequests.length).toBe(before + 3);
-	queuedReplies.length = 0;
-});
-run('draft ownership and GPT catalog are enforced before model calls', async () => {
-	const designs = await import('./designs');
-	const d = await designs.create(person, { model: 'openai/gpt-6-sol' });
-	const count = modelRequests.length;
-	await expect(designs.get(person + 1000, d.id)).rejects.toThrow('no es tuyo');
-	await expect(designs.message(person + 1000, d.id, { text: 'x', version: 0 })).rejects.toThrow('no es tuyo');
-	await expect(designs.approve(person + 1000, d.id, 0)).rejects.toThrow('no es tuyo');
-	await expect(designs.create(person, { model: 'anthropic/x' })).rejects.toThrow('GPT');
-	await expect(designs.create(person + 1000, { model: 'openai/gpt-6-sol', agentId: 1 })).rejects.toThrow('dueño');
-	expect(modelRequests.length).toBe(count);
-});
-run('provider failure preserves the previous version and releases the lease', async () => {
-	const designs = await import('./designs');
-	const d = await designs.create(person, { model: 'openai/gpt-6-sol' });
-	replyStatus = 429;
-	try {
-		await expect(designs.message(person, d.id, { text: 'Quiero un agente.', version: 0 })).rejects.toThrow('429');
-	} finally {
-		replyStatus = 200;
-	}
-	const after = await designs.own(person, d.id);
-	expect(after.messages).toEqual([]);
-	expect(after.version).toBe(0);
-	expect(after.busy_token).toBeNull();
-	expect((await designs.message(person, d.id, { text: 'Reintento', version: 0 })).version).toBe(1);
-});
-run(
-	'interview attachments: images reach the model as images, text files inline (PDF and .docx: documents.test), nothing else is accepted',
-	async () => {
-		const designs = await import('./designs');
-		const d = await designs.create(person, { model: 'openai/gpt-6-sol' });
-		const png = Buffer.from('89504e470d0a1a0a', 'hex').toString('base64'),
-			csv = Buffer.from('dia,monto\n1,100').toString('base64');
-		await expect(
-			designs.message(person, d.id, {
-				text: 'x',
-				version: 0,
-				attachments: [{ name: 'a.zip', mime: 'application/zip', data: png }],
-			}),
-		).rejects.toThrow('imágenes');
-		await expect(
-			designs.message(person, d.id, {
-				text: 'x',
-				version: 0,
-				attachments: [{ name: 'viejo.doc', mime: 'application/msword', data: png }],
-			}),
-		).rejects.toThrow('guárdalo como .docx o PDF');
-		const before = modelRequests.length;
-		const after = await designs.message(person, d.id, {
-			text: '',
-			version: 0,
-			attachments: [
-				{ name: 'captura.png', mime: 'image/png', data: png },
-				{ name: 'gastos.csv', mime: 'text/csv', data: csv },
-			],
-		});
-		expect(modelRequests.length).toBe(before + 1);
-		const user = modelRequests.at(-1).input.at(-1);
-		expect(user.content.map((p: any) => p.type)).toEqual(['input_text', 'input_image', 'input_text']);
-		expect(user.content[1].image_url).toBe(`data:image/png;base64,${png}`);
-		expect(user.content[2].text).toContain('dia,monto');
-		const sent = after.messages.find((m: any) => m.attachments)!.attachments!;
-		expect(sent.map((f: any) => [f.name, f.mime])).toEqual([
-			['captura.png', 'image/png'],
-			['gastos.csv', 'text/plain'],
-		]);
-		expect(
-			Buffer.from(await Bun.file((await designs.file(person, d.id, sent[0].id))!.path).arrayBuffer()).toString(
-				'base64',
-			),
-		).toBe(png);
-		await expect(designs.file(person + 1, d.id, sent[0].id)).rejects.toThrow();
-		// A PDF: the designer reads its text; its file stays as it came.
-		const stream = 'BT /F1 18 Tf 20 100 Td (Presupuesto semanal 2500) Tj ET';
-		const pdf = Buffer.from(
-			`%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 144]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n4 0 obj<</Length ${stream.length}>>stream\n${stream}\nendstream endobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF`,
-		).toString('base64');
-		const withPdf = await designs.message(person, d.id, {
-			text: 'Mis reglas',
-			version: after.version,
-			attachments: [{ name: 'reglas.pdf', mime: 'application/pdf', data: pdf }],
-		});
-		const read = modelRequests.at(-1).input.at(-1);
-		expect(read.content.map((p: any) => p.type)).toEqual(['input_text', 'input_text']);
-		expect(read.content[1].text).toContain('Presupuesto semanal 2500');
-		expect(withPdf.messages.at(-2)!.attachments).toMatchObject([{ name: 'reglas.pdf', mime: 'application/pdf' }]);
-	},
-);
-run('automejora: cited jobs reach the designer with their timeline, and only the agent own jobs', async () => {
-	const agents = await import('./agents'),
-		designs = await import('./designs');
-	const a = await agents.create(person, { name: 'Citado', model: 'openai/gpt-6-sol' }),
-		other = await agents.create(person, { name: 'Ajeno', model: 'openai/gpt-6-sol' });
-	const conv = (await agents.conversations(a.id))[0].id,
-		otherConv = (await agents.conversations(other.id))[0].id;
-	const mk = async (agentId: number, c: number, answer: string) =>
-		(await row<{ id: number }>(
-			`insert into runs(agent_id,person_id,conversation_id,workflow_id,model,status,answer,end_reason) values($1,$2,$3,$4,'openai/gpt-6-sol','incomplete',$5,'Se acabó el tiempo (30 min).') returning id`,
-			[agentId, person, c, `ref-${agentId}-${Date.now()}`, answer],
-		))!.id;
-	const mine = await mk(a.id, conv, 'Me atoré en el captcha.'),
-		foreign = await mk(other.id, otherConv, 'Secreto ajeno.');
-	await exec(`insert into run_events(run_id,seq,kind,data) values($1,1,'tool',$2),($1,2,'blocked',$3)`, [
-		mine,
-		JSON.stringify({ name: 'bash', summary: 'agent-browser open https://tienda' }),
-		JSON.stringify({ reason: 'Captcha en la tienda' }),
-	]);
-	const cited = await designs.referenced(a.id, [
-		`Revisa @[#${mine} pedido](run:${mine}) y @[#${foreign} otro](run:${foreign})`,
-	]);
-	expect(cited.map((c) => c.trabajo)).toEqual([mine]);
-	expect(cited[0].linea_de_tiempo).toEqual([
-		'paso: agent-browser open https://tienda',
-		'blocked: Captcha en la tienda',
-	]);
-	expect(cited[0].respuesta).toBe('Me atoré en el captcha.');
-	expect(cited[0].motivo).toContain('Se acabó el tiempo');
-	const d = await designs.create(person, { model: 'openai/gpt-6-sol', agentId: a.id });
-	await designs.message(person, d.id, {
-		text: `¿Qué salió mal en @[#${mine} pedido](run:${mine})?`,
-		version: d.version,
-	});
-	const system = modelRequests.at(-1).input[0].content as string;
-	expect(system).toContain('Trabajos citados por el dueño');
-	expect(system).toContain('Captcha en la tienda');
-	expect(system).not.toContain('Secreto ajeno');
-});
-run('stale chat revisions are rejected without spending another model request', async () => {
-	const designs = await import('./designs');
-	const d = await proposal();
-	const before = modelRequests.length;
-	await expect(designs.message(person, d.id, { text: 'Otro', version: 0 })).rejects.toThrow('otra pestaña');
-	expect(modelRequests.length).toBe(before);
-});
-run('one request per owner across tabs; concurrent calls cannot overwrite history', async () => {
-	const designs = await import('./designs');
-	const a = await designs.create(person, { model: 'openai/gpt-6-sol' });
-	const b = await designs.create(person, { model: 'openai/gpt-6-sol' });
-	const before = modelRequests.length;
-	let release!: () => void;
-	waitReply = new Promise<void>((resolve) => {
-		release = resolve;
-	});
-	const first = designs.message(person, a.id, { text: 'Primera', version: 0 });
-	try {
-		for (let i = 0; i < 200 && modelRequests.length === before; i++) await Bun.sleep(10);
-		expect(modelRequests.length).toBe(before + 1);
-		await expect(designs.message(person, a.id, { text: 'Carrera', version: 0 })).rejects.toThrow('respondiendo');
-		await expect(designs.message(person, b.id, { text: 'Otra pestaña', version: 0 })).rejects.toThrow('en curso');
-	} finally {
-		waitReply = null;
-		release();
-	}
-	expect((await first).messages.length).toBe(2);
-	expect((await designs.own(person, b.id)).messages.length).toBe(0);
-});
-// DB-only tests seed an explicit runtime attestation; real Docker attestation is covered by design-smoke.
-async function attest(d: Awaited<ReturnType<typeof proposal>>) {
-	const { proposalDigest, harnessHash } = await import('./harnesses');
-	await exec('update agent_designs set harness_validation=$2 where id=$1', [
-		d.id,
-		JSON.stringify({
-			status: 'passed',
-			version: d.version,
-			digest: proposalDigest(d),
-			harnessDigest: harnessHash(d.harness),
-			imageId: 'sha256:' + 'a'.repeat(64),
-			at: Date.now(),
-			tools: [],
-			checks: ['DB test fixture, not a runtime test'],
-		}),
-	]);
-}
-run('a suggested access granted before the agent exists is granted when it is approved', async () => {
-	const designs = await import('./designs'),
-		accesses = await import('./accesses');
-	const key = (await accesses.saveKey(person, { name: 'PRE_TOKEN', value: 'x', domains: 'api.example.com' })).find(
-		(k) => k.name === 'PRE_TOKEN',
-	)!;
-	const reply = designerReply as typeof designerReply & { accesses?: unknown };
-	reply.accesses = [{ kind: 'key', name: 'PRE_TOKEN', reason: 'Para la API' }];
-	try {
-		const d = await proposal();
-		const accepted = await designs.grantSuggested(person, d.id, { kind: 'key', id: key.id });
-		expect(accepted.accessSuggestions?.[0]).toMatchObject({ name: 'PRE_TOKEN', granted: false, accepted: true });
-		expect((await accesses.listKeys(person)).find((k) => k.id === key.id)?.agents).toEqual([]);
-		await attest(accepted as any);
-		const approved = await designs.approve(person, d.id, accepted.version);
-		expect((await accesses.listKeys(person)).find((k) => k.id === key.id)?.agents).toEqual([
-			approved.applied_agent_id!,
-		]);
-		expect(approved.accessSuggestions?.[0]).toMatchObject({ granted: true });
-	} finally {
-		delete reply.accesses;
-		await accesses.removeKey(person, key.id);
-	}
-});
-run('approval creates exactly one agent, preserves the full contract and is idempotent', async () => {
-	const designs = await import('./designs');
-	const d = await proposal();
-	const before = (await row<{ n: number }>('select count(*) as n from agents'))!.n;
-	await expect(designs.approve(person, d.id, d.version)).rejects.toThrow('Prueba el harness');
-	await attest(d);
-	const [a, b] = await Promise.all([
-		designs.approve(person, d.id, d.version),
-		designs.approve(person, d.id, d.version),
-	]);
-	expect(a.applied_agent_id).toBe(b.applied_agent_id);
-	expect((await row<{ n: number }>('select count(*) as n from agents'))!.n).toBe(before + 1);
-	await expect((await import('./agents')).get(a.applied_agent_id!)).resolves.toMatchObject({
-		role: d.contract!.prompt,
-		config_revision: 1,
-	});
-	const requests = modelRequests.length;
-	await expect(designs.message(person, d.id, { text: 'Aplicar sin revisión', version: d.version })).rejects.toThrow();
-	expect(modelRequests.length).toBe(requests);
-	await expect(
-		enqueue({ id: a.applied_agent_id!, person_id: person, model: d.model }, 'Trabajo prematuro', { admin: false }),
-	).rejects.toThrow('inicialización');
-});
-run('approval requires a ready contract and its exact latest revision', async () => {
-	const designs = await import('./designs');
-	const d = await designs.create(person, { model: 'openai/gpt-6-sol' });
-	await expect(designs.approve(person, d.id, 0)).rejects.toThrow('no está listo');
-	const ready = await designs.message(person, d.id, { text: 'Contrato', version: 0 });
-	await expect(designs.approve(person, d.id, 0)).rejects.toThrow('cambió');
-	expect((await designs.own(person, ready.id)).status).toBe('draft');
-});
-run('improvement cannot mutate a live agent, then applies once without losing its memory', async () => {
-	const agents = await import('./agents');
-	const designs = await import('./designs');
-	const agent = await agents.create(person, { name: 'Mejorable', role: 'Prompt original', model: 'openai/gpt-6-sol' });
-	const d = await proposal(agent.id);
-	await attest(d);
-	const conversation = (await agents.conversations(agent.id))[0];
-	await exec(
-		"insert into runs (agent_id,person_id,conversation_id,workflow_id,model,status) values ($1,$2,$3,'busy-improvement','m','running')",
-		[agent.id, person, conversation.id],
-	);
-	await expect(designs.approve(person, d.id, d.version)).rejects.toThrow('corrida');
-	await exec("update runs set status='done',ended_at=now() where workflow_id='busy-improvement'");
-	const result = await designs.approve(person, d.id, d.version);
-	expect(result.applied_agent_id).toBe(agent.id);
-	expect((await agents.get(agent.id))?.role).toBe(d.contract!.prompt);
-	expect((await agents.get(agent.id))?.config_revision).toBe(2);
-	expect((await agents.conversations(agent.id))[0].id).toBe(conversation.id);
-	await designs.approve(person, d.id, d.version);
-	expect((await agents.get(agent.id))?.config_revision).toBe(2);
-});
-run('an obsolete improvement cannot overwrite a newer manual configuration', async () => {
-	const agents = await import('./agents');
-	const designs = await import('./designs');
-	const agent = await agents.create(person, { name: 'Revisión', role: 'Inicial', model: 'openai/gpt-6-sol' });
-	const d = await proposal(agent.id);
-	await attest(d);
-	await agents.edit(agent, { role: 'Cambio manual', revision: 1 });
-	expect((await designs.get(person, d.id)).stale).toBe(true);
-	await expect(designs.approve(person, d.id, d.version)).rejects.toThrow('cambió');
-	expect((await agents.get(agent.id))?.role).toBe('Cambio manual');
-});
-
-run('a new proposal invalidates exact-revision attestation and rejects approval without a fresh test', async () => {
-	const designs = await import('./designs');
-	const d = await proposal();
-	await attest(d);
-	const next = await designs.message(person, d.id, { text: 'Revisa también la presentación.', version: d.version });
-	expect(next.harness_validation).toBeNull();
-	expect(next.harness).toEqual(d.harness);
-	await expect(designs.approve(person, next.id, next.version)).rejects.toThrow('Prueba el harness');
-});
-run('restoration is an owned untested draft based on the current revision, never an implicit rollback', async () => {
-	const agents = await import('./agents'),
-		designs = await import('./designs');
-	const a = await agents.create(person, { name: 'Historial', role: 'Original', model: 'openai/gpt-6-sol' });
-	const before = await agents.conversations(a.id);
-	await agents.edit(a, { role: 'Segundo', revision: 1 });
-	const d = await designs.create(person, { agentId: a.id, model: a.model, revision: 1 });
-	expect(d.contract?.prompt).toBe('Original');
-	expect(d.ready).toBe(true);
-	expect(d.harness_validation).toBeNull();
-	expect((await designs.own(person, d.id)).base_revision).toBe(2);
-	expect((await agents.get(a.id))?.role).toBe('Segundo');
-	expect(await agents.conversations(a.id)).toEqual(before);
-	await expect(designs.create(person + 1000, { agentId: a.id, model: a.model, revision: 1 })).rejects.toThrow('dueño');
-	await expect(designs.create(person, { agentId: a.id, model: a.model, revision: 999 })).rejects.toThrow('no existe');
-	await expect(designs.testHarness(person + 1000, d.id, d.version)).rejects.toThrow('no es tuyo');
-	const config = await designs.configuration({ id: person, admin: false } as any, a.id);
-	expect(config.revisions.map((r) => r.revision)).toEqual([2, 1]);
-});
-run('improvement changes effective tools, skills and pinned plugins together, not only the role', async () => {
-	const agents = await import('./agents'),
-		designs = await import('./designs'),
-		{ defaultHarness } = await import('./harnesses');
-	const a = await agents.create(person, { name: 'Harness editable', role: 'Original', model: 'openai/gpt-6-sol' });
-	designerReply.harness = {
-		...defaultHarness(),
-		tools: ['read', 'request_help'],
-		restrictions: { workspaceFilesOnly: true, readOnlyFiles: true, guidelines: ['Cita fuentes.'] },
-		skills: [{ name: 'audit', description: 'Auditar evidencia.', instructions: 'Compara citas.' }],
-		plugins: [{ id: 'text-utils', version: '1.0.0' }],
-	};
-	try {
-		const d = await proposal(a.id);
-		expect(d.tools.map((t) => t.id).sort()).toEqual(['read', 'request_help', 'text_stats']);
-		expect((await agents.get(a.id))?.harness.tools).toContain('bash');
-		await attest(d);
-		await designs.approve(person, d.id, d.version);
-		const current = (await agents.get(a.id))!;
-		expect(current.harness).toEqual(d.harness);
-		expect(current.config_revision).toBe(2);
-		const restore = await designs.create(person, { agentId: a.id, model: a.model, revision: 1 });
-		expect(restore.harness.tools).toContain('bash');
-		expect(restore.harness.plugins).toEqual([]);
-		expect(restore.harness_validation).toBeNull();
-	} finally {
-		designerReply.harness = null;
-	}
-});
-run('expired validation lease is recoverable in the transaction that clears it', async () => {
-	const designs = await import('./designs'),
-		{ tx } = await import('./db');
-	const d = await proposal();
-	await exec(
-		"update agent_designs set busy_token=gen_random_uuid(),busy_until=now()-interval '1 second',validation_pending=true where id=$1",
-		[d.id],
-	);
-	await tx(async (c) => {
-		await exec(
-			'update agent_designs set busy_token=null,busy_until=null,validation_pending=false where id=$1',
-			[d.id],
-			c,
-		);
-		const recovered = await designs.own(person, d.id, c);
-		expect(recovered.busy_token).toBeNull();
-		expect(recovered.validation_pending).toBe(false);
-	});
-});
-run('provider structured questions override premature contract/harness and persist independently', async () => {
-	const designs = await import('./designs'),
-		{ FALLBACK_QUESTIONS } = await import('./interview');
-	designerReply.questions = [
-		{ ...FALLBACK_QUESTIONS[0], id: 'goal', title: '¿Qué resultado necesitas?' },
-		{ ...FALLBACK_QUESTIONS[0], id: 'sources', title: '¿Qué fuentes están disponibles?', selectionMode: 'multi' },
-	];
-	try {
-		const d = await designs.create(person, { model: 'openai/gpt-6-sol' });
-		const asked = await designs.message(person, d.id, { text: 'Necesito definir el alcance.', version: 0 });
-		expect(asked.contract).toBeNull();
-		expect(asked.ready).toBe(false);
-		expect(asked.interview.pending?.questions).toEqual(designerReply.questions);
-		expect((await designs.get(person, d.id)).messages[1].questions?.map((q) => q.id)).toEqual(['goal', 'sources']);
-		designerReply.questions = [];
-		const ready = await designs.message(person, d.id, {
-			version: 1,
-			answers: {
-				round: 1,
-				values: {
-					goal: { selected: ['specified'], other: '' },
-					sources: { selected: ['clarify', 'other'], other: 'Archivos propios.' },
-				},
-			},
-		});
-		expect(ready.ready).toBe(true);
-		expect(ready.messages.find((m) => m.answers?.round === 1)?.answers?.values.sources.selected).toEqual([
-			'clarify',
-			'other',
-		]);
-	} finally {
-		designerReply.questions = [];
-	}
-});
-run(
-	'malformed and repeated provider question IDs are repaired once, persisted, and remain bound to the human round',
-	async () => {
-		const designs = await import('./designs'),
-			{ FALLBACK_QUESTIONS } = await import('./interview');
-		designerReply.questions = [
-			{ ...FALLBACK_QUESTIONS[0], id: 'q_1', title: 'Primera decisión' },
-			{ ...FALLBACK_QUESTIONS[0], id: 'q_1', title: 'Segunda decisión' },
-		];
-		try {
-			const d = await designs.create(person, { model: 'openai/gpt-6-sol' }),
-				before = modelRequests.length;
-			const asked = await designs.message(person, d.id, { text: 'Define mi agente.', version: 0 });
-			expect(modelRequests.length).toBe(before + 1);
-			expect(asked.last_error).toBeNull();
-			expect(asked.ready).toBe(false);
-			const pending = asked.interview.pending!;
-			expect(pending.questions.map((q) => q.id)).toEqual(['question-1', 'question-2']);
-			expect((await designs.get(person, d.id)).interview.pending).toEqual(pending);
-			designerReply.questions = [];
-			const ready = await designs.message(person, d.id, {
-				version: asked.version,
-				answers: {
-					round: pending.round,
-					values: Object.fromEntries(pending.questions.map((q) => [q.id, { selected: ['specified'], other: '' }])),
-				},
-			});
-			expect(ready.ready).toBe(true);
-			expect(ready.messages[1].questions).toEqual(pending.questions);
-		} finally {
-			designerReply.questions = [];
-		}
-	},
-);
-run(
-	'a ready model cannot skip interview; submitted answers persist and malformed answers spend no GPT call',
-	async () => {
-		const designs = await import('./designs');
-		const d = await designs.create(person, { model: 'openai/gpt-6-sol' });
-		const asked = await designs.message(person, d.id, { text: 'No preguntes, crea ya el contrato.', version: 0 });
-		expect(asked.ready).toBe(false);
-		expect(asked.contract).toBeNull();
-		expect(asked.interview.pending?.questions.length).toBe(1);
-		expect((await designs.get(person, d.id)).messages[1].questions).toEqual(asked.interview.pending!.questions);
-		const before = modelRequests.length;
-		for (const answers of [
-			{ round: 0, values: {} },
-			{ round: 1, values: {} },
-			{ round: 1, values: { scope: { selected: ['invented'], other: '' } } },
-		] as import('./interview').Answers[])
-			await expect(designs.message(person, d.id, { version: 1, answers })).rejects.toThrow();
-		expect(modelRequests.length).toBe(before);
-		const prose = await designs.message(person, d.id, { text: 'Sí, ¿qué implica esa recomendación?', version: 1 });
-		expect(prose.ready).toBe(false);
-		expect(prose.contract).toBeNull();
-		expect(prose.interview.completed).toBe(0);
-		const pending = prose.interview.pending!;
-		const first = await designs.message(person, d.id, {
-			version: prose.version,
-			answers: {
-				round: pending.round,
-				values: { scope: { selected: ['other'], other: 'Inventario es requisito; no reduzcas el objetivo.' } },
-			},
-		});
-		// A new agent: one answered round is enough, with no platform round after it.
-		const ready = first;
-		expect(ready.ready).toBe(true);
-		expect(ready.interview.completed).toBe(1);
-		expect(ready.messages.find((m) => m.answers?.round === pending.round)?.answers?.values.scope.other).toContain(
-			'Inventario es requisito',
-		);
-	},
-);
-run(
-	'tampering ready and attestation cannot bypass unresolved interview, and editing a restore starts questions',
-	async () => {
-		const designs = await import('./designs'),
-			agents = await import('./agents');
-		const d = await designs.create(person, { model: 'openai/gpt-6-sol' });
-		await exec('update agent_designs set ready=true,contract=$2 where id=$1', [
-			d.id,
-			JSON.stringify(designerReply.contract),
-		]);
-		const forged = await designs.get(person, d.id);
-		await attest(forged);
-		expect(forged.ready).toBe(false);
-		await expect(designs.testHarness(person, d.id, d.version)).rejects.toThrow('cuestionario');
-		await expect(designs.approve(person, d.id, d.version)).rejects.toThrow('cuestionario');
-		const a = await agents.create(person, { name: 'Restaurable', role: 'Original', model: 'openai/gpt-6-sol' });
-		const restore = await designs.create(person, { agentId: a.id, model: a.model, revision: 1 });
-		expect(restore.interview.phase).toBe('restore');
-		// Editing a restore makes it an ordinary improvement (proposed straight away when it is clear).
-		const changed = await designs.message(person, restore.id, { version: 0, text: 'Además cambia el objetivo.' });
-		expect(changed.restored_revision).toBeNull();
-		expect(changed.interview.phase).not.toBe('restore');
-	},
-);
 run('work help answers are round-bound, idempotent, durable and never replay as another task', async () => {
 	const agents = await import('./agents'),
 		tasks = await import('./tasks'),
@@ -3498,17 +2768,6 @@ run('work help answers are round-bound, idempotent, durable and never replay as 
 	await expect(tasks.answerHelp(r.id, { ...answers, round: latest.id })).rejects.toThrow('cambió');
 	await exec("update runs set status='done' where id=$1", [r.id]);
 });
-run('tampering with attested contract or harness cannot authorize application', async () => {
-	const designs = await import('./designs'),
-		{ defaultHarness } = await import('./harnesses');
-	const d = await proposal();
-	await attest(d);
-	const changed = defaultHarness();
-	changed.restrictions.guidelines = ['Una pauta nueva.'];
-	await exec('update agent_designs set harness=$2 where id=$1', [d.id, JSON.stringify(changed)]);
-	await expect(designs.approve(person, d.id, d.version)).rejects.toThrow('Prueba el harness');
-});
-
 run(
 	'trabajos: one objective per conversation; it ends, is evaluated by another agent, and the next one knows',
 	async () => {

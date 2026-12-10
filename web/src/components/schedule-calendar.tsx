@@ -10,14 +10,7 @@ import type { DatesSetArg } from '@fullcalendar/core';
 import { DateTime } from 'luxon';
 import { CalendarDays, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
 import { cronPhrase, draftFromCron } from '@/lib/cron-human';
-import {
-	cronFromDraft,
-	expandSchedules,
-	nextRuns,
-	zoneLabel,
-	type Schedule,
-	type ScheduleDraft,
-} from '@/lib/schedules';
+import { cronFromDraft, expandSchedules, zoneLabel, type Schedule, type ScheduleDraft } from '@/lib/schedules';
 import { Button } from '@/components/ui/button';
 import { SaveButton, useSaving } from '@/components/actions';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -31,22 +24,11 @@ type Props = {
 	add?: (cron: string, message: string) => Promise<string | null>;
 	toggle?: (schedule: Schedule) => Promise<string | null>;
 	remove?: (schedule: Schedule) => Promise<string | null>;
-	/** A proposal (the designer's): only the agenda and each schedule's prompt, nothing to change. */
-	readOnly?: boolean;
 	/** 'auto': as tall as its content (the page scrolls, not the calendar). */
 	height?: number | 'auto';
 	/** Inside Programado's «Agenda» tab: no title or «Nuevo horario» of its own (the section has them). */
 	embedded?: boolean;
 };
-const when = (d: Date, timezone: string) =>
-	d.toLocaleString('es-MX', {
-		timeZone: timezone,
-		weekday: 'short',
-		day: 'numeric',
-		month: 'short',
-		hour: '2-digit',
-		minute: '2-digit',
-	});
 const views = [
 	{ id: 'dayGridMonth', label: 'Mes' },
 	{ id: 'timeGridWeek', label: 'Semana' },
@@ -62,16 +44,7 @@ const days = [
 	{ id: 0, label: 'Domingo' },
 ];
 
-export function ScheduleCalendar({
-	schedules,
-	timezone,
-	add,
-	toggle,
-	remove,
-	readOnly = false,
-	height = 480,
-	embedded = false,
-}: Props) {
+export function ScheduleCalendar({ schedules, timezone, add, toggle, remove, height = 480, embedded = false }: Props) {
 	const calendar = useRef<FullCalendar>(null);
 	const container = useRef<HTMLDivElement>(null);
 	const [view, setView] = useState(() => (window.innerWidth < 768 ? 'listWeek' : 'timeGridWeek'));
@@ -145,20 +118,18 @@ export function ScheduleCalendar({
 						{zoneLabel(timezone)} · Cada bloque marca un disparo, no la duración de una tarea.
 					</p>
 				</div>
-				{!readOnly && (
-					<Button
-						size="sm"
-						onClick={() =>
-							setCreation({
-								date: DateTime.now().setZone(timezone).set({ hour: 9, minute: 0 }).toISO()!,
-								fromCalendar: false,
-							})
-						}
-					>
-						<Plus aria-hidden="true" />
-						Nuevo horario
-					</Button>
-				)}
+				<Button
+					size="sm"
+					onClick={() =>
+						setCreation({
+							date: DateTime.now().setZone(timezone).set({ hour: 9, minute: 0 }).toISO()!,
+							fromCalendar: false,
+						})
+					}
+				>
+					<Plus aria-hidden="true" />
+					Nuevo horario
+				</Button>
 			</div>
 			<div className="schedule-toolbar mb-3 flex flex-wrap items-center gap-2">
 				<Button
@@ -219,15 +190,8 @@ export function ScheduleCalendar({
 					scrollTime="08:00:00"
 					slotLabelFormat={{ hour: '2-digit', minute: '2-digit', hour12: false }}
 					eventTimeFormat={{ hour: '2-digit', minute: '2-digit', hour12: false }}
-					dateClick={readOnly ? undefined : (info) => setCreation({ date: info.dateStr, fromCalendar: true })}
-					eventClick={(info) =>
-						readOnly
-							? document.getElementById(`schedule-${info.event.extendedProps.scheduleName}`)?.scrollIntoView({
-									behavior: 'smooth',
-									block: 'nearest',
-								})
-							: inspect(info.event.extendedProps.scheduleName)
-					}
+					dateClick={(info) => setCreation({ date: info.dateStr, fromCalendar: true })}
+					eventClick={(info) => inspect(info.event.extendedProps.scheduleName)}
 				/>
 			</div>
 			{!!preview.limited.length && (
@@ -240,47 +204,26 @@ export function ScheduleCalendar({
 					No se pudo proyectar {preview.invalid.length} horario(s): ábrelos abajo y revisa su cron.
 				</p>
 			)}
-			{readOnly ? (
-				<ul className="mt-4 grid min-w-0 gap-3" aria-label="Horarios propuestos">
-					{schedules.map((s) => (
-						<li key={s.name} id={`schedule-${s.name}`} className="min-w-0 rounded-lg border p-3 text-xs">
-							<p className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-								<code className="font-medium">{s.cron}</code>
-								{s.status === 'PAUSED' && <span className="text-muted-foreground">en pausa</span>}
-							</p>
-							<p className="mt-1 text-2xs text-muted-foreground">
-								Próximas:{' '}
-								{nextRuns(s.cron, 3, timezone)
-									.map((d) => when(d, timezone))
-									.join(' · ') || 'no se pudo calcular'}
-							</p>
-							<p className="mt-3 mb-1 text-2xs font-medium text-muted-foreground">Prompt</p>
-							<p className="whitespace-pre-wrap break-words">{s.message}</p>
-						</li>
-					))}
-				</ul>
-			) : (
-				// Only those the calendar could not draw (an invalid cron): elsewhere, a click on its block opens it.
-				<div className="mt-4 grid min-w-0 gap-2" aria-label="Horarios que no se pudieron proyectar">
-					{schedules
-						.filter((schedule) => preview.invalid.includes(schedule.name))
-						.map((schedule) => (
-							<Button
-								key={schedule.name}
-								variant="outline"
-								className="h-auto! justify-start whitespace-normal px-3 py-3 text-left"
-								onClick={() => inspect(schedule.name)}
-							>
-								<span className="min-w-0">
-									<span className="block break-words font-medium">{schedule.message}</span>
-									<span className="mt-1 block break-words text-2xs text-muted-foreground">
-										{schedule.status === 'PAUSED' ? 'En pausa' : 'Activo'} · <code>{schedule.cron}</code>
-									</span>
+			{/* Only those the calendar could not draw (an invalid cron): elsewhere, a click on its block opens it. */}
+			<div className="mt-4 grid min-w-0 gap-2" aria-label="Horarios que no se pudieron proyectar">
+				{schedules
+					.filter((schedule) => preview.invalid.includes(schedule.name))
+					.map((schedule) => (
+						<Button
+							key={schedule.name}
+							variant="outline"
+							className="h-auto! justify-start whitespace-normal px-3 py-3 text-left"
+							onClick={() => inspect(schedule.name)}
+						>
+							<span className="min-w-0">
+								<span className="block break-words font-medium">{schedule.message}</span>
+								<span className="mt-1 block break-words text-2xs text-muted-foreground">
+									{schedule.status === 'PAUSED' ? 'En pausa' : 'Activo'} · <code>{schedule.cron}</code>
 								</span>
-							</Button>
-						))}
-				</div>
-			)}
+							</span>
+						</Button>
+					))}
+			</div>
 			<Dialog
 				open={!!creation}
 				onOpenChange={(value) => {

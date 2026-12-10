@@ -285,8 +285,6 @@
 
 	.agent-view {
 		@apply flex h-full min-h-0 flex-col overflow-hidden;
-	}
-	.agent-view:not(.is-improving) {
 		max-width: 120rem;
 	}
 	/* The hub (#/agent/:id) scrolls as a page; the chat splits the height it gets. */
@@ -294,7 +292,7 @@
 	.agent-view[data-view='job'] {
 		@apply h-auto overflow-visible;
 	}
-	/* The main container (App.tsx): the gallery (or the designer) at the bottom; an agent slides in over
+	/* The main container (App.tsx): the gallery (or the assistant) at the bottom; an agent slides in over
 	   it as a panel, and its Ajustes slides in over the agent (use-slide-phase.ts). */
 	.slide-stage {
 		@apply relative h-full min-h-0 overflow-hidden;
@@ -1432,21 +1430,9 @@
 	.sim-tile-ai > svg {
 		@apply size-3.5 shrink-0;
 	}
-	/* Modo objetivo: its pill and the designer's note on it. */
+	/* Modo objetivo: its pill. */
 	.goal-mode-pill {
 		@apply rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary;
-	}
-	.goal-mode-note {
-		@apply mb-4 flex min-w-0 items-start gap-3 rounded-card border bg-card p-3;
-	}
-	.goal-mode-note > svg {
-		@apply mt-0.5 size-4 shrink-0 text-muted-foreground;
-	}
-	.goal-mode-note.is-on {
-		@apply border-primary/40 bg-primary/5;
-	}
-	.goal-mode-note.is-on > svg {
-		@apply text-primary;
 	}
 	/* Quick access to the rest of the trabajo: each opens its modal. */
 	.job-quick {
@@ -1752,7 +1738,6 @@
 	/* #/agent/:id/chat/:c: the chat is the protagonist; the work, when there is some, on the right. */
 	/* The chat reaches the page's top and bottom edges (its messages fade there); the work panel keeps the page's padding. */
 	.agent-view[data-view='chat'],
-	.agent-view[data-view='improve'],
 	.agent-view[data-view='whatsapp'] {
 		@apply max-w-none p-0;
 	}
@@ -1760,7 +1745,6 @@
 		@apply mb-3;
 	}
 	.agent-view[data-view='chat'] .agent-view-error,
-	.agent-view[data-view='improve'] .agent-view-error,
 	.agent-view[data-view='whatsapp'] .agent-view-error {
 		@apply mx-4 mt-3 mb-0;
 	}
@@ -1802,31 +1786,10 @@
 	.chat-work {
 		container: work-panel / inline-size;
 	}
-	/* The contract panel's tabs, the same way (Contrato · Harness · Horarios · Pruebas · Vigente). */
-	.designer-contract {
-		container: contract-panel / inline-size;
-	}
-	@container contract-panel (max-width: 30rem) {
-		.work-tab-label {
-			@apply sr-only;
-		}
-	}
 	@container work-panel (max-width: 36rem) {
 		.work-tab-label {
 			@apply sr-only;
 		}
-	}
-	/* A closed side panel's reopen button, where the panel's own close button was. */
-	.panel-reopen {
-		@apply absolute z-20;
-		/* The work panel's close button: 19 px down, 12 px in (measured in the chat view). */
-		top: 19px;
-		right: 12px;
-	}
-	/* The contract's close button (32 px at 8 / 16 px), centered on the same spot. */
-	.designer-panel-reopen {
-		top: 10px;
-		right: 18px;
 	}
 	/* The work's peek (work-peek.tsx): a small live view in a layer of the agent's frame, over the chats
 	   list and the sliding screens, under Ajustes (z-30) and the modals; placed by its own style. */
@@ -1964,15 +1927,7 @@
 	.agent-work {
 		@apply flex min-h-0 flex-1 flex-col;
 	}
-	.agent-improvement {
-		@apply flex min-h-0 min-w-0 flex-1 flex-col;
-	}
-	.agent-improvement > .designer {
-		height: auto;
-		flex: 1;
-	}
-	.agent-work[hidden],
-	.agent-improvement[hidden] {
+	.agent-work[hidden] {
 		display: none;
 	}
 	.agent-view-navigation a[aria-current='page'] {
@@ -2060,8 +2015,7 @@
 		container-type: inline-size;
 		@apply relative flex min-h-0 min-w-0 flex-1;
 	}
-	.work-split[data-animating='true'] > [data-panel],
-	.slide-split[data-animating='true'] > [data-panel] {
+	.work-split[data-animating='true'] > [data-panel] {
 		transition: flex-grow 240ms cubic-bezier(0.2, 0, 0, 1);
 	}
 	.work-sidebar-frame {
@@ -2225,16 +2179,10 @@
 	.app-settings .panel > :last-child {
 		@apply mb-0;
 	}
-	.automejora-action:hover svg,
-	.automejora-action:focus-visible svg {
-		animation: brain-activate 550ms ease-out;
-	}
 	.work-action:hover svg,
 	.work-action:focus-visible svg {
 		animation: work-activate 550ms ease-out;
 	}
-	.automejora-action:hover,
-	.automejora-action:focus-visible,
 	.work-action:hover,
 	.work-action:focus-visible {
 		@apply border-primary/40 bg-primary/5 text-primary;
@@ -2484,21 +2432,6 @@
 		@apply my-4;
 	}
 
-	.designer {
-		@apply flex min-h-0 min-w-0 flex-col overflow-hidden;
-	}
-	.designer-page {
-		height: 100%;
-	}
-	.designer-toolbar {
-		@apply flex shrink-0 items-center gap-2 border-b px-3 py-2;
-	}
-	.designer-alert {
-		@apply mx-3 mt-3 flex shrink-0 flex-wrap items-center gap-2 rounded-lg border p-3 text-xs;
-	}
-	.designer-workspace {
-		@apply relative min-h-0 min-w-0 flex-1 overflow-hidden;
-	}
 	.designer-thread {
 		@apply flex h-full min-h-0 min-w-0 flex-col;
 	}
@@ -2523,15 +2456,6 @@
 		flex: 1;
 		justify-content: center;
 	}
-	.designer-welcome {
-		@apply flex flex-col items-center py-6 text-center;
-	}
-	.designer-welcome h2 {
-		@apply text-2xl;
-	}
-	.designer-welcome > p {
-		@apply mt-3 max-w-[48ch] text-sm text-muted-foreground;
-	}
 	.designer-message {
 		@apply min-w-0;
 		overflow-wrap: anywhere;
@@ -2541,12 +2465,6 @@
 	}
 	.designer-message-content .markdown.contract-markdown {
 		@apply max-w-none text-sm;
-	}
-	.designer-artifact-card {
-		@apply mt-4 flex w-full max-w-sm items-center gap-3 rounded-xl border bg-card p-3 text-left outline-none transition-colors hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring;
-	}
-	.designer-thinking {
-		@apply flex items-center gap-2 text-xs text-muted-foreground;
 	}
 	.designer-composer-wrap {
 		@apply mx-auto w-full max-w-[48rem] shrink-0 px-4 pb-4;
@@ -2647,46 +2565,6 @@
 	}
 	.designer-composer-input {
 		@apply block w-full resize-none border-0 bg-transparent px-4 pt-4 pb-2 text-sm leading-relaxed text-foreground shadow-none outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50;
-	}
-	/* The Automejora composer is Lexical (chips for cited jobs and conversations): same look as the
-	   textarea, 2 to 6 lines, the placeholder over the empty editor. */
-	.designer-composer-lexical {
-		@apply relative max-h-[calc(6lh+1.5rem)] cursor-text;
-		& .aui-lexical-input {
-			@apply min-h-[2lh] break-words whitespace-pre-wrap outline-none;
-		}
-		& .aui-lexical-placeholder {
-			@apply pointer-events-none absolute top-4 left-4 text-muted-foreground select-none;
-		}
-	}
-	.designer-contract {
-		@apply flex h-full min-h-0 min-w-0 flex-col overflow-hidden border-l bg-card;
-		animation: artifact-in 180ms ease-out;
-	}
-	/* The contract's rounded border is the divider; don't draw a second straight edge. */
-	.designer-resize-handle:focus-visible > span {
-		@apply border-primary ring-2 ring-ring;
-	}
-	.designer-artifact-header {
-		@apply flex shrink-0 items-center gap-2 border-b px-4 py-2;
-	}
-	.designer-artifact-footer {
-		@apply flex shrink-0 gap-2 border-t p-3;
-	}
-	.designer-preview {
-		@apply m-0 min-h-0 min-w-0 flex-1 overflow-hidden;
-	}
-	.designer-preview-scroll {
-		@apply h-full min-w-0;
-	}
-	.designer-preview-scroll [data-slot='scroll-area-viewport'] {
-		overscroll-behavior: contain;
-	}
-	.designer-preview-scroll [data-slot='scroll-area-viewport'] > div {
-		display: block !important;
-	}
-	.designer-preview-content {
-		@apply min-w-0 p-4;
 	}
 	.markdown.contract-markdown {
 		@apply max-w-none text-xs leading-relaxed;
@@ -2847,18 +2725,6 @@
 		transform: translateY(0) rotate(4deg);
 	}
 }
-@keyframes brain-activate {
-	0%,
-	100% {
-		transform: rotate(0) scale(1);
-	}
-	40% {
-		transform: rotate(-12deg) scale(1.15);
-	}
-	70% {
-		transform: rotate(7deg) scale(1.08);
-	}
-}
 /* Native scrollbars (the page, dialogs, lists) look like ScrollArea's: a thin rounded thumb with
    4 px of air from the edge, on a transparent track. Firefox keeps its own thin scrollbar. */
 @layer base {
@@ -2884,37 +2750,9 @@
 		}
 	}
 }
-/* The designer while it answers: phase, searches and the last thing it reasoned; then its reasoning, folded. */
-.designer-progress {
-	@apply text-xs;
-}
-.designer-progress-thought {
-	@apply mt-2 flex max-w-prose items-start gap-1.5 pl-6 text-2xs text-muted-foreground italic;
-}
-.designer-progress-thought svg {
-	@apply mt-0.5;
-}
-.designer-reasoning {
-	@apply mb-2 text-2xs text-muted-foreground;
-}
-.designer-reasoning > summary {
-	@apply flex w-fit cursor-pointer list-none items-center gap-1 hover:text-foreground;
-}
-.designer-reasoning > summary::-webkit-details-marker {
-	display: none;
-}
-.designer-reasoning[open] > summary svg {
-	@apply rotate-90;
-}
-.designer-reasoning > p {
-	@apply mt-1.5 max-w-prose border-l pl-3;
-}
-/* The designer's tool search: a finished call, the cards it found, and secure cards for secrets. */
+/* The assistant's secret card, and the line it leaves once saved. */
 .designer-tool-call {
 	@apply mb-2 flex items-center gap-2 text-2xs text-muted-foreground;
-}
-.designer-findings {
-	@apply mt-3 min-w-0;
 }
 .designer-secret-card {
 	@apply mt-3 grid max-w-md gap-2 rounded-lg border bg-card p-3;
@@ -3043,16 +2881,6 @@
 		transform: translateY(-100%);
 	}
 }
-@keyframes artifact-in {
-	from {
-		opacity: 0;
-		transform: translateX(8px);
-	}
-	to {
-		opacity: 1;
-		transform: translateX(0);
-	}
-}
 @container (max-width: 54rem) {
 	.agent-action-label {
 		display: none;
@@ -3162,8 +2990,7 @@
 	.work-sidebar-frame,
 	.work-sidebar,
 	.work-chat-backdrop,
-	.work-split > [data-panel],
-	.slide-split > [data-panel] {
+	.work-split > [data-panel] {
 		transition: none !important;
 	}
 }

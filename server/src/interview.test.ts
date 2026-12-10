@@ -1,76 +1,40 @@
 import { expect, test } from 'bun:test';
-import {
-	canReview,
-	FALLBACK_QUESTIONS,
-	interview,
-	interviewReply,
-	validateAnswers,
-	validateQuestions,
-	QUESTIONS_SCHEMA,
-	type InterviewMessage,
-} from './interview';
-import { parseDesignReply } from './design-format';
-const questions = FALLBACK_QUESTIONS;
-const asked: InterviewMessage[] = [
-	{ role: 'user', content: 'Compara ofertas.' },
-	{ role: 'assistant', content: 'Aclaremos el alcance.', questions, questionRound: 1 },
+import { validateAnswers, validateQuestions, QUESTIONS_SCHEMA, type Question } from './interview';
+const questions: Question[] = [
+	{
+		id: 'scope',
+		title: '¿Cómo quieres precisar el alcance antes de generar el contrato?',
+		description: 'No voy a sustituir tu objetivo por una primera versión reducida sin que lo decidas.',
+		selectionMode: 'single',
+		options: [
+			{
+				id: 'clarify',
+				label: 'Resolver primero las decisiones que falten',
+				description: 'Pregúntame por el objetivo, fuentes, entregable y cuándo pedir aprobación.',
+			},
+			{
+				id: 'specified',
+				label: 'Mi prompt ya define el alcance; úsalo como base',
+				description: 'Conserva ese objetivo y señala aparte los permisos o conexiones que falten.',
+			},
+		],
+		recommended: 'clarify',
+	},
 ];
+const pending = { round: 1, questions };
 const values = { scope: { selected: ['specified'], other: '' } };
-const reply = {
-	message: 'Listo',
-	questions: [],
-	contract: { name: 'A', prompt: 'Contrato' },
-	harness: null,
-	ready: true,
-};
-test('a model cannot skip the human interview, even with a complete contract and ready=true', () => {
-	const gated = interviewReply([{ role: 'user', content: 'Ya está todo, crea directamente.' }], reply);
-	expect(gated.ready).toBe(false);
-	expect(gated.contract).toBeNull();
-	expect(gated.harness).toBeNull();
-	expect(gated.questions.length).toBe(1);
-	expect(canReview({ messages: asked })).toBe(false);
+test('answers to another round, missing or foreign questions are rejected', () => {
+	expect(() => validateAnswers({ round: 0, values }, pending)).toThrow('cambió');
+	expect(() => validateAnswers({ round: 1, values }, null)).toThrow('cambió');
+	expect(() => validateAnswers({ round: 1, values: {} }, pending)).toThrow('todas');
+	expect(() => validateAnswers({ round: 1, values: { ...values, foreign: values.scope } }, pending)).toThrow('todas');
 });
-test('one answered round is enough for a new agent; an improvement may propose straight away', () => {
-	const answered: InterviewMessage[] = [...asked, { role: 'user', content: 'ok', answers: { round: 1, values } }];
-	expect(interviewReply(answered, reply)).toEqual(reply); // no platform round after the owner's
-	expect(canReview({ messages: answered })).toBe(true);
-	// Improving: a clear request gets its proposal without a round.
-	const asks: InterviewMessage[] = [{ role: 'user', content: 'Quítale el navegador.' }];
-	expect(interviewReply(asks, reply, true)).toEqual(reply);
-	expect(canReview({ messages: asks, agent_id: 7 })).toBe(true);
-	// ...or a plain answer, with no forced round and no proposal.
-	const chat = interviewReply(asks, { ...reply, ready: false }, true);
-	expect(chat.questions).toEqual([]);
-	expect(chat.contract).toBeNull();
-	// A pending round still gates it.
-	expect(interviewReply(asked, reply, true).ready).toBe(false);
-	expect(canReview({ messages: asked, agent_id: 7 })).toBe(false);
-});
-test('unanswered questions and plain yes/chat cannot be mistaken for submitted answers', () => {
-	expect(interviewReply([...asked, { role: 'user', content: 'Sí. ¿Pero cómo funciona?' }], reply).ready).toBe(false);
-	expect(interview(asked).pending?.round).toBe(1);
-	expect(() => validateAnswers({ round: 0, values }, interview(asked).pending)).toThrow('cambió');
-	expect(() => validateAnswers({ round: 1, values: {} }, interview(asked).pending)).toThrow('todas');
-	expect(() =>
-		validateAnswers({ round: 1, values: { ...values, foreign: values.scope } }, interview(asked).pending),
-	).toThrow('todas');
-});
-test('only complete validated answers close a round; one round need not end the interview', () => {
-	const answer = validateAnswers({ round: 1, values }, interview(asked).pending);
-	const messages: InterviewMessage[] = [...asked, { role: 'user', ...answer }];
+test('complete validated answers become the round answers and their text', () => {
+	const answer = validateAnswers({ round: 1, values }, pending);
+	expect(answer.answers).toEqual({ round: 1, values });
 	expect(answer.content).toContain('Mi prompt ya define el alcance');
-	expect(interview(messages)).toEqual({ completed: 1, pending: null });
-	expect(canReview({ messages })).toBe(true);
-	expect(interviewReply(messages, reply)).toEqual(reply);
-	const more = interviewReply(messages, { ...reply, questions });
-	expect(more.contract).toBeNull();
-	expect(more.harness).toBeNull();
-	expect(more.ready).toBe(false);
-	expect(interviewReply(messages, { ...reply, ready: false }).questions.length).toBeGreaterThan(0);
 });
 test('free text is explicit and bounded; unknown or duplicate options are rejected', () => {
-	const pending = interview(asked).pending;
 	for (const selected of [['invented'], ['specified', 'specified'], ['clarify', 'specified']])
 		expect(() => validateAnswers({ round: 1, values: { scope: { selected, other: '' } } }, pending)).toThrow();
 	expect(() =>
@@ -97,6 +61,7 @@ test('question schema still rejects unsupported fields, code, malformed shapes a
 	for (const invalid of [
 		[...questions, ...questions, ...questions, ...questions],
 		[{ ...questions[0], execute: 'bash' }],
+		[{ ...questions[0], component: '<script>' }],
 		[{ ...questions[0], recommended: true }],
 		[{ ...questions[0], id: 123 }],
 		[{ ...questions[0], id: 'x'.repeat(201) }],
@@ -104,7 +69,7 @@ test('question schema still rejects unsupported fields, code, malformed shapes a
 	])
 		expect(() => validateQuestions(invalid)).toThrow();
 });
-test('fresh model IDs with underscores, repeated IDs and alias collisions cannot discard the interview', () => {
+test('fresh model IDs with underscores, repeated IDs and alias collisions are repaired', () => {
 	const raw = ['pregunta_1', 'pregunta_1', 'question-1'].map((id, i) => ({
 		...questions[0],
 		id,
@@ -145,18 +110,15 @@ test('technical repair never rewrites saved rounds or relaxes submitted-answer v
 			recommended: 'opción 1',
 		},
 	]);
-	const pending = { round: 9, questions: [q] };
+	const repaired = { round: 9, questions: [q] };
 	expect(() =>
-		validateAnswers({ round: 9, values: { Fuente_1: { selected: ['opción 1'], other: '' } } }, pending),
+		validateAnswers({ round: 9, values: { Fuente_1: { selected: ['opción 1'], other: '' } } }, repaired),
 	).toThrow();
 	const values = { [q.id]: { selected: [q.options[0].id], other: '' } };
-	expect(validateAnswers({ round: 9, values }, pending).content).toContain('Datos propios');
-	const stored = structuredClone(asked);
+	expect(validateAnswers({ round: 9, values }, repaired).content).toContain('Datos propios');
+	const stored = structuredClone(pending);
 	validateQuestions([{ ...q, id: 'otro_id' }]);
-	expect(asked).toEqual(stored);
-	expect(() =>
-		validateAnswers({ round: 1, values: { scope: { selected: ['invented'], other: '' } } }, interview(asked).pending),
-	).toThrow();
+	expect(pending).toEqual(stored);
 });
 test('prototype/reserved keys become safe aliases and the provider schema documents the accepted ID format', () => {
 	for (const id of ['constructor', 'prototype', '__proto__', 'other', 'Pregunta 1', '¿objetivo?', '']) {
@@ -172,26 +134,11 @@ test('prototype/reserved keys become safe aliases and the provider schema docume
 });
 test('multi-select and independent questions keep their own option namespaces', () => {
 	const multi = { ...questions[0], id: 'sources', selectionMode: 'multi' as const };
-	const pending = { round: 7, questions: [...questions, multi] };
+	const round = { round: 7, questions: [...questions, multi] };
 	const answer = validateAnswers(
 		{ round: 7, values: { ...values, sources: { selected: ['clarify', 'other'], other: 'Datos aportados' } } },
-		pending,
+		round,
 	);
 	expect(answer.answers.values.sources.selected).toEqual(['clarify', 'other']);
 	expect(answer.content).toContain('Datos aportados');
-});
-test('an explicit restore can be reviewed without fabricating question answers', () => {
-	expect(canReview({ messages: [], restored_revision: 2 })).toBe(true);
-	expect(canReview({ messages: [] })).toBe(false);
-});
-test('Responses output accepts structured questions but never arbitrary UI markup or code', () => {
-	const value = { ...reply, questions, ready: false, contract: null };
-	const response = (v: unknown) => ({
-		status: 'completed',
-		output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: JSON.stringify(v) }] }],
-	});
-	expect(parseDesignReply(response(value)).questions).toEqual(questions);
-	expect(() =>
-		parseDesignReply(response({ ...value, questions: [{ ...questions[0], component: '<script>' }] })),
-	).toThrow('desconocidos');
 });

@@ -41,22 +41,9 @@ export async function claimHarnessValidation(id: number, by: number) {
 	await tx(async (c) => {
 		await exec("select pg_advisory_xact_lock(hashtext('agents.harness-validation'))", [], c);
 		await exec('delete from sandbox_image_checks where expires_at <= now()', [], c);
-		if (
-			await row(
-				`select 1 from sandbox_image_checks where agent_id=$1 or person_id=$2
-			union all select 1 from agent_designs where person_id=$2 and validation_pending and busy_until > now()`,
-				[id, by],
-				c,
-			)
-		)
+		if (await row('select 1 from sandbox_image_checks where agent_id=$1 or person_id=$2', [id, by], c))
 			throw new ImageUpdateWaiting('capacity', 'Ya hay una validación en curso para esta computadora o tu cuenta.');
-		const count = (await row<{ n: number }>(
-			`select
-			(select count(*) from sandbox_image_checks) +
-			(select count(*) from agent_designs where validation_pending and busy_until > now()) as n`,
-			[],
-			c,
-		))!;
+		const count = (await row<{ n: number }>('select count(*)::int as n from sandbox_image_checks', [], c))!;
 		if (count.n >= Math.min(2, settings().maxConcurrent))
 			throw new ImageUpdateWaiting('capacity', 'Hay pruebas de harness en curso; reintenta al terminar.');
 		await exec(

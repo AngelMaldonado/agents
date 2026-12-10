@@ -12,7 +12,6 @@ import {
 } from '../../sandbox/harness';
 import { fileDenial, textStats, jsonInfo } from '../../sandbox/harness-policy';
 import { definition, proposalDigest, harnessHash } from './harnesses';
-import { parseDesignReply } from './design-format';
 test('manifest normalization is deterministic and preserves the legacy capability ceiling', () => {
 	const h = defaultHarness();
 	expect(validateHarness(h)).toEqual(h);
@@ -139,30 +138,6 @@ test('definition and approval digests bind model, contract, harness and the exac
 	const p = { version: 1, model: a.model, contract: { name: a.name, prompt: a.role }, harness: a.harness };
 	expect(proposalDigest({ ...p, version: 2 })).not.toBe(proposalDigest(p));
 	expect(proposalDigest({ ...p, model: 'openai/other' })).not.toBe(proposalDigest(p));
-});
-test('designer returns harness as validated data and cannot smuggle code or privileges into the proposal', () => {
-	const reply = (h: unknown) => ({
-		status: 'completed',
-		output: [
-			{
-				type: 'message',
-				role: 'assistant',
-				content: [
-					{
-						type: 'output_text',
-						text: JSON.stringify({
-							message: 'Revisa',
-							contract: { name: 'A', prompt: 'Rol' },
-							harness: h,
-							ready: true,
-						}),
-					},
-				],
-			},
-		],
-	});
-	expect(parseDesignReply(reply(defaultHarness())).harness).toEqual(defaultHarness());
-	expect(() => parseDesignReply(reply({ ...defaultHarness(), plugins: [{ id: 'evil', version: '1.0.0' }] }))).toThrow();
 });
 test('MCP servers and CLI installs are optional: without them the manifest and its digest do not change', () => {
 	const base = validateHarness(defaultHarness());

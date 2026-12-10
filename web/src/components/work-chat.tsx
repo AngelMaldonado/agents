@@ -920,6 +920,8 @@ export function WorkChat(props: Props) {
 											</>
 										) : props.waitingForComputer ? (
 											'El agente trabaja en otra conversación. Tu mensaje esperará su turno.'
+										) : task?.status === 'blocked' ? (
+											'El agente espera tu respuesta: contesta su pregunta o escríbele aquí.'
 										) : task && isLive(task) ? (
 											'El agente está trabajando: lo que envíes queda en cola y lo recibe al terminar su paso actual.'
 										) : (

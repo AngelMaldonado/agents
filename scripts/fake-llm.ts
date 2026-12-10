@@ -218,7 +218,8 @@ function sse(events: unknown[]) {
 
 // ---------- structured calls (json_schema, not streamed) ----------
 
-function structured(body: any) {
+/** Also the assistant smoke's (scripts/assistant-smoke.ts) answers to the assistant's structured calls. */
+export function structured(body: any) {
 	const asked = (Array.isArray(body.input) ? body.input : []).map((m: any) => String(m?.content ?? '')).join('\n');
 	const chips = (...labels: string[]) => labels.map((label, i) => ({ id: `o${i + 1}`, label }));
 	let value: unknown;
@@ -300,102 +301,110 @@ function structured(body: any) {
 	});
 }
 
-// `just dev` runs it next to the real CLIProxyAPI (which keeps 8317), on FAKE_LLM_PORT.
+// `just dev` runs it next to the real CLIProxyAPI (which keeps 8317), on FAKE_LLM_PORT. Imported (the assistant
+// smoke takes `structured`), it serves nothing.
 const PORT = Number(process.env.FAKE_LLM_PORT ?? 8317);
 let seq = 0;
-Bun.serve({
-	port: PORT,
-	async fetch(req) {
-		// Also plays a person's own CLIProxyAPI in Ajustes: URL http://127.0.0.1:8318 in `just dev`, key fake-proxy-key.
-		if (req.url.endsWith('/v1/models')) {
-			if (req.headers.get('authorization') !== 'Bearer fake-proxy-key')
-				return Response.json({ error: 'bad key' }, { status: 401 });
-			return Response.json({
-				object: 'list',
-				data: ['gpt-6.1-sol', 'gpt-6-sol'].map((id) => ({ id, object: 'model' })),
-			});
-		}
-		const path = new URL(req.url).pathname;
-		if (path.startsWith('/hook-receiver')) return receiver(req, path);
-		if (!req.url.endsWith('/v1/responses')) return new Response('not here', { status: 404 });
-		const body = await req.json();
-		if (body.text?.format?.type === 'json_schema') return structured(body);
-		const input: any[] = Array.isArray(body.input) ? body.input : [];
-		const tools = (Array.isArray(body.tools) ? body.tools : []).map((t: any) =>
-			String(t?.name ?? t?.function?.name ?? '?'),
-		);
-		const { prompt, step, ctx, steered } = plan(input, tools);
-		await Bun.sleep(1500); // look like thinking
+if (import.meta.main) {
+	Bun.serve({
+		port: PORT,
+		async fetch(req) {
+			// Also plays a person's own CLIProxyAPI in Ajustes: URL http://127.0.0.1:8318 in `just dev`, key fake-proxy-key.
+			if (req.url.endsWith('/v1/models')) {
+				if (req.headers.get('authorization') !== 'Bearer fake-proxy-key')
+					return Response.json({ error: 'bad key' }, { status: 401 });
+				return Response.json({
+					object: 'list',
+					data: ['gpt-6.1-sol', 'gpt-6-sol'].map((id) => ({ id, object: 'model' })),
+				});
+			}
+			const path = new URL(req.url).pathname;
+			if (path.startsWith('/hook-receiver')) return receiver(req, path);
+			if (!req.url.endsWith('/v1/responses')) return new Response('not here', { status: 404 });
+			const body = await req.json();
+			if (body.text?.format?.type === 'json_schema') return structured(body);
+			const input: any[] = Array.isArray(body.input) ? body.input : [];
+			const tools = (Array.isArray(body.tools) ? body.tools : []).map((t: any) =>
+				String(t?.name ?? t?.function?.name ?? '?'),
+			);
+			const { prompt, step, ctx, steered } = plan(input, tools);
+			await Bun.sleep(1500); // look like thinking
 
-		const id = `resp_fake_${Date.now()}_${++seq}`;
-		const usage = {
-			input_tokens: 1200,
-			output_tokens: 80,
-			total_tokens: 1280,
-			input_tokens_details: { cached_tokens: 0 },
-			output_tokens_details: { reasoning_tokens: 0 },
-		};
-		const ev: unknown[] = [
-			{
-				type: 'response.created',
-				response: { id, object: 'response', status: 'in_progress', model: body.model, output: [] },
-			},
-		];
-		const output: unknown[] = [];
-		const message = (text: string) => {
-			const idx = output.length;
-			const item = {
-				type: 'message',
-				id: `msg_${id}_${idx}`,
-				role: 'assistant',
-				status: 'completed',
-				content: [{ type: 'output_text', text, annotations: [] }],
+			const id = `resp_fake_${Date.now()}_${++seq}`;
+			const usage = {
+				input_tokens: 1200,
+				output_tokens: 80,
+				total_tokens: 1280,
+				input_tokens_details: { cached_tokens: 0 },
+				output_tokens_details: { reasoning_tokens: 0 },
 			};
-			ev.push({
-				type: 'response.output_item.added',
-				output_index: idx,
-				item: { ...item, status: 'in_progress', content: [] },
-			});
-			ev.push({
-				type: 'response.output_text.delta',
-				output_index: idx,
-				item_id: item.id,
-				content_index: 0,
-				delta: text,
-			});
-			ev.push({ type: 'response.output_item.done', output_index: idx, item });
-			output.push(item);
-		};
-		if (steered) message('Entendido, sigo tu instrucción.');
-		if ('bash' in step) {
-			const idx = output.length;
-			const command = typeof step.bash === 'function' ? step.bash(prompt) : step.bash;
-			const args = JSON.stringify({ command });
-			const item = {
-				type: 'function_call',
-				id: `fc_${id}_${idx}`,
-				call_id: `call_${id}_${idx}`,
-				name: 'bash',
-				arguments: args,
-				status: 'completed',
+			const ev: unknown[] = [
+				{
+					type: 'response.created',
+					response: { id, object: 'response', status: 'in_progress', model: body.model, output: [] },
+				},
+			];
+			const output: unknown[] = [];
+			const message = (text: string) => {
+				const idx = output.length;
+				const item = {
+					type: 'message',
+					id: `msg_${id}_${idx}`,
+					role: 'assistant',
+					status: 'completed',
+					content: [{ type: 'output_text', text, annotations: [] }],
+				};
+				ev.push({
+					type: 'response.output_item.added',
+					output_index: idx,
+					item: { ...item, status: 'in_progress', content: [] },
+				});
+				ev.push({
+					type: 'response.output_text.delta',
+					output_index: idx,
+					item_id: item.id,
+					content_index: 0,
+					delta: text,
+				});
+				ev.push({ type: 'response.output_item.done', output_index: idx, item });
+				output.push(item);
 			};
+			if (steered) message('Entendido, sigo tu instrucción.');
+			if ('bash' in step) {
+				const idx = output.length;
+				const command = typeof step.bash === 'function' ? step.bash(prompt) : step.bash;
+				const args = JSON.stringify({ command });
+				const item = {
+					type: 'function_call',
+					id: `fc_${id}_${idx}`,
+					call_id: `call_${id}_${idx}`,
+					name: 'bash',
+					arguments: args,
+					status: 'completed',
+				};
+				ev.push({
+					type: 'response.output_item.added',
+					output_index: idx,
+					item: { ...item, arguments: '', status: 'in_progress' },
+				});
+				ev.push({ type: 'response.function_call_arguments.delta', output_index: idx, item_id: item.id, delta: args });
+				ev.push({
+					type: 'response.function_call_arguments.done',
+					output_index: idx,
+					item_id: item.id,
+					arguments: args,
+				});
+				ev.push({ type: 'response.output_item.done', output_index: idx, item });
+				output.push(item);
+			} else {
+				message(typeof step.text === 'function' ? step.text(ctx) : step.text);
+			}
 			ev.push({
-				type: 'response.output_item.added',
-				output_index: idx,
-				item: { ...item, arguments: '', status: 'in_progress' },
+				type: 'response.completed',
+				response: { id, object: 'response', status: 'completed', model: body.model, output, usage },
 			});
-			ev.push({ type: 'response.function_call_arguments.delta', output_index: idx, item_id: item.id, delta: args });
-			ev.push({ type: 'response.function_call_arguments.done', output_index: idx, item_id: item.id, arguments: args });
-			ev.push({ type: 'response.output_item.done', output_index: idx, item });
-			output.push(item);
-		} else {
-			message(typeof step.text === 'function' ? step.text(ctx) : step.text);
-		}
-		ev.push({
-			type: 'response.completed',
-			response: { id, object: 'response', status: 'completed', model: body.model, output, usage },
-		});
-		return new Response(sse(ev), { headers: { 'content-type': 'text/event-stream' } });
-	},
-});
-console.log(`fake LLM (OpenAI Responses) on :${PORT}`);
+			return new Response(sse(ev), { headers: { 'content-type': 'text/event-stream' } });
+		},
+	});
+	console.log(`fake LLM (OpenAI Responses) on :${PORT}`);
+}

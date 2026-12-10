@@ -16,19 +16,3 @@ export function takeShareRequest(agentId: number) {
 	pendingShare = null;
 	return at;
 }
-
-// «Usar para mejorar» a chat: Automejora opens with it cited, to say what the agent did wrong there.
-export const IMPROVE_REQUEST = 'agents:improve-request';
-let pendingImprove: { agentId: number; chat: { id: number; title: string } } | null = null;
-export function improveWith(agentId: number, chat: { id: number; title: string }) {
-	pendingImprove = { agentId, chat };
-	location.hash = `/agent/${agentId}/improve`;
-	window.dispatchEvent(new Event(IMPROVE_REQUEST));
-}
-/** The chat to cite in this agent's Automejora (consumed), or null. */
-export function takeImproveRequest(agentId: number) {
-	if (pendingImprove?.agentId !== agentId) return null;
-	const chat = pendingImprove.chat;
-	pendingImprove = null;
-	return chat;
-}

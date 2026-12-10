@@ -524,29 +524,31 @@ app.get('/api/agents/:id/ideas', async (c) => {
 	return c.json({ ideas: a.person_id === c.get('me').id ? await assistant.ideas(a.id) : [] });
 });
 
-// Automejora (improving an existing agent, or restoring one of its revisions, through the designer) is gone
-// (agents#30): an agent is adjusted from its chat (agent-changes.ts). The designer serves only «Nuevo agente»;
-// an improvement draft (agent_designs.agent_id) is no longer opened, answered nor approved over HTTP.
+// The designer is gone (agents#30): new agents come from the Asistente (assistant-drafts.ts) and an agent is
+// adjusted from its chat (agent-changes.ts), so its drafts are neither created, answered nor approved. Its data
+// stays: an agent it already approved can still finish its initialization (tasks.checkRunnable waits for it).
 const AUTOMEJORA_GONE = 'Automejora ya no existe: pídele los cambios a tu agente en su chat.';
-const automejoraGuard = async (c: Context<Env>, next: () => Promise<void>) => {
-	const id = c.req.param('id') ?? '';
-	if (
-		/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id) &&
-		(await row('select 1 from agent_designs where id = $1 and agent_id is not null', [id]))
-	)
-		return c.json({ error: AUTOMEJORA_GONE }, 410);
-	await next();
-};
-app.use('/api/designs/:id', automejoraGuard);
-app.use('/api/designs/:id/*', automejoraGuard);
-// All new agents are made with the Asistente's wizard (assistant-drafts.ts): the designer no longer opens a draft
-// nor approves one into a new agent. Its data stays; an approved design still initializes (below).
 const NEW_AGENTS_GONE = 'Los agentes nuevos se crean con el asistente.';
 app.post('/api/designs', async (c) => {
 	const body = await c.req.json().catch(() => null);
 	if (body?.agentId !== undefined || body?.revision !== undefined) return c.json({ error: AUTOMEJORA_GONE }, 410);
 	return c.json({ error: NEW_AGENTS_GONE }, 410);
 });
+// Anything but an approved new agent's design: gone.
+const designGone = async (c: Context<Env>, next: () => Promise<void>) => {
+	const id = c.req.param('id') ?? '';
+	const d = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id)
+		? await row<{ agent_id: number | null; status: string }>(
+				'select agent_id, status from agent_designs where id = $1',
+				[id],
+			)
+		: null;
+	if (d?.agent_id) return c.json({ error: AUTOMEJORA_GONE }, 410);
+	if (d && d.status !== 'approved') return c.json({ error: NEW_AGENTS_GONE }, 410);
+	await next();
+};
+app.use('/api/designs/:id', designGone);
+app.use('/api/designs/:id/*', designGone);
 app.get('/api/designs/:id', async (c) => {
 	try {
 		return c.json({ design: await designs.get(c.get('me').id, c.req.param('id')) });
@@ -554,86 +556,10 @@ app.get('/api/designs/:id', async (c) => {
 		return fail(c, err, 404);
 	}
 });
-// Renames the proposal (the contract's name) from the contract panel's header.
-app.patch('/api/designs/:id', async (c) => {
-	try {
-		return c.json({ design: await designs.rename(c.get('me').id, c.req.param('id'), await c.req.json()) });
-	} catch (err) {
-		return fail(c, err);
-	}
-});
-// The owner adds or skips a tool the designer found (an MCP server with its secrets, a skill, a CLI).
-app.post('/api/designs/:id/findings', async (c) => {
-	try {
-		return c.json({ design: await designs.decideFinding(c.get('me').id, c.req.param('id'), await c.req.json()) });
-	} catch (err) {
-		return fail(c, err);
-	}
-});
-// The owner saves a secret the designer asked for, as an API key of theirs (never through the model).
-app.post('/api/designs/:id/secrets', async (c) => {
-	try {
-		return c.json({ design: await designs.saveSecret(c.get('me').id, c.req.param('id'), await c.req.json()) });
-	} catch (err) {
-		return fail(c, err);
-	}
-});
-// Grants one of the accesses the designer suggested to the agent (initialization, or the improved agent).
-app.post('/api/designs/:id/grant', async (c) => {
-	try {
-		return c.json({ design: await designs.grantSuggested(c.get('me').id, c.req.param('id'), await c.req.json()) });
-	} catch (err) {
-		return fail(c, err);
-	}
-});
-// Discards a draft of a new agent (sidebar → Borradores).
-app.delete('/api/designs/:id', async (c) => {
-	try {
-		await designs.remove(c.get('me').id, c.req.param('id'));
-		return c.json({ ok: true });
-	} catch (err) {
-		return fail(c, err);
-	}
-});
-app.post('/api/designs/:id/messages', async (c) => {
-	// The reply can take minutes; Bun's idle timeout (120 s) would drop the request and cancel it.
-	(c.env as { timeout?: (req: Request, seconds: number) => void } | undefined)?.timeout?.(c.req.raw, 0);
-	try {
-		return c.json({
-			design: await designs.message(c.get('me').id, c.req.param('id'), await c.req.json(), c.req.raw.signal),
-		});
-	} catch (err) {
-		return fail(c, err);
-	}
-});
-app.get('/api/designs/:id/files/:file', async (c) => {
-	try {
-		const f = await designs.file(c.get('me').id, c.req.param('id'), c.req.param('file'));
-		if (!f) return c.json({ error: 'No existe.' }, 404);
-		return new Response(Bun.file(f.path), { headers: artifactHeaders(f.name, c.req.query('download') === '1') });
-	} catch (err) {
-		return fail(c, err, 404);
-	}
-});
-app.post('/api/designs/:id/validate', async (c) => {
-	try {
-		return c.json({
-			design: await designs.testHarness(c.get('me').id, c.req.param('id'), (await c.req.json()).version),
-		});
-	} catch (err) {
-		return fail(c, err);
-	}
-});
+// A retry of its approval only returns it, and starts its initialization if it never started.
 app.post('/api/designs/:id/approve', async (c) => {
-	// A new agent's design not approved yet would create an agent: refused. An approved one only returns (retries).
-	if (
-		await row("select 1 from agent_designs where id = $1 and agent_id is null and status <> 'approved'", [
-			c.req.param('id'),
-		])
-	)
-		return c.json({ error: NEW_AGENTS_GONE }, 410);
 	try {
-		let design = await designs.approve(c.get('me').id, c.req.param('id'), (await c.req.json()).version);
+		let design = await designs.get(c.get('me').id, c.req.param('id'));
 		if (!design.agent_id && !design.init_run_id && !design.last_error)
 			design = await designs.initialize(c.get('me').id, design.id, c.get('me').admin, { retry: false });
 		return c.json({ design });

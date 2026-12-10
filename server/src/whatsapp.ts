@@ -1123,10 +1123,10 @@ export async function tellOwner(
 	const n = await groupNumber();
 	if (!n?.jid) return false;
 	const a = await row<{ id: number; name: string; owner_id: number }>(
-		'select id, name, person_id as owner_id from agents where id = $1',
+		'select id, name, person_id as owner_id from agents where id = $1 and whatsapp_enabled',
 		[agentId],
 	);
-	if (!a) return false;
+	if (!a) return false; // gone, or its channel off: the question waits in the web
 	const g = await row<GroupRow>(
 		"select * from whatsapp_groups where number_id = $1 and owner_id = $2 and person_id = $2 and status = 'open'",
 		[n.id, a.owner_id],
@@ -1571,12 +1571,15 @@ export async function onRun(
 			end_reason: string | null;
 			owner_id: number;
 			notify: boolean;
+			enabled: boolean;
 		}>(
-			`select r.agent_id, r.conversation_id, a.name, r.answer, r.end_reason, a.person_id as owner_id, a.whatsapp_notify and a.whatsapp_enabled as notify
+			`select r.agent_id, r.conversation_id, a.name, r.answer, r.end_reason, a.person_id as owner_id, a.whatsapp_notify and a.whatsapp_enabled as notify,
+			   a.whatsapp_enabled as enabled
 			 from runs r join agents a on a.id = r.agent_id where r.id = $1`,
 			[runId],
 		);
-		if (!r) return;
+		// Its channel off: nothing goes out for it, not even a question for its owner (it waits in the web).
+		if (!r?.enabled) return;
 		const n = await groupNumber();
 		if (!n?.jid) return;
 		const sources = await rows<{ source: string; group_id: string | null; sim: string | null }>(

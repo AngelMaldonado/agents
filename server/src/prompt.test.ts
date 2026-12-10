@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
 import { defaultHarness, harnessInstructions, validateHarness } from '../../sandbox/harness';
 import { withHarnessPrompt } from './harnesses';
 import { systemPrompt } from './prompt';
@@ -96,16 +95,4 @@ test('autonomy retains purchase authorization, human takeover and secret-handlin
 	expect(authorized).not.toContain('Nunca pagas, reservas');
 	expect(authorized).toContain('sólo si la tarea lo pide y cabe en tu sección');
 	expect(authorized).toContain('Si el sitio pide CVV');
-});
-
-test('the designer narrows what the owner needs and leaves the rest open', () => {
-	const skill = readFileSync(new URL('../skills/grill-me.md', import.meta.url), 'utf8');
-	expect(skill.length).toBeLessThan(8000); // little to keep and to read
-	expect(skill).toContain('Sirve para acotar lo que el dueño necesita, no para ampliarlo.');
-	expect(skill).toContain('No pidas confirmación ni hagas rondas de cortesía.');
-	expect(skill).toContain('Cambia lo mínimo');
-	// The one section the platform acts on, only when asked; WhatsApp notices need none.
-	expect(skill).toContain('`## Compras autorizadas`');
-	expect(skill).not.toContain('`## Avisos por WhatsApp`');
-	expect(skill).toContain('Nunca pidas un secreto por chat');
 });
