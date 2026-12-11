@@ -455,6 +455,9 @@ async function elegirVersion(x: Analisis): Promise<Version | null> {
 	const niveles: Nivel[] = ['patch', 'minor', 'major'];
 	const opciones = niveles.map((n) => ({ nivel: n, version: subir(base, n) }));
 	const sugerida = opciones.find((o) => o.nivel === x.nivel)!;
+	// Sin tag propio (hereda un vX.Y.Z-beta compartido), su primera versión puede ser cualquiera: empieza su propia
+	// numeración (la app de v0.0.2 sale como app/v0.0.2 aunque heredara 0.0.10). Desde ahí, siempre hacia arriba.
+	const libre = !x.publicada || x.publicada.heredada;
 	while (true) {
 		const r = salir(
 			await select<string>({
@@ -466,7 +469,11 @@ async function elegirVersion(x: Analisis): Promise<Version | null> {
 						label: etiqueta(a, o.version),
 						hint: [o === sugerida ? 'sugerida' : '', o.nivel].filter(Boolean).join(' · '),
 					})),
-					{ value: 'otra', label: 'Otra', hint: `X.Y.Z mayor que ${texto(base)}` },
+					{
+						value: 'otra',
+						label: 'Otra',
+						hint: libre ? 'cualquier X.Y.Z: empieza su propia numeración' : `X.Y.Z mayor que ${texto(base)}`,
+					},
 					{
 						value: 'no',
 						label: 'No publicar',
@@ -487,6 +494,7 @@ async function elegirVersion(x: Analisis): Promise<Version | null> {
 					placeholder: texto(sugerida.version),
 					validate: (s) => {
 						const y = leer((s ?? '').trim());
+						if (libre) return y ? undefined : 'una versión X.Y.Z';
 						return y && mayorQue(y, base) ? undefined : `una versión X.Y.Z mayor que ${texto(base)}`;
 					},
 				}),
