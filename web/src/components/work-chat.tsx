@@ -50,11 +50,12 @@ import { ConversationTabs } from './conversation-tabs';
 import { Button } from './ui/button';
 import { AttachButton, AttachmentChips, SentAttachments, useAttachments } from './attachments';
 import { CopyMessage } from './message-actions';
-import { SlashPopover, useWorkCommands } from './slash-commands';
+import { SlashPopover, useWorkCommands, type WorkCommand } from './slash-commands';
 import { ReferencePopover, useAgentMentions } from './references';
 import { sidebarChanged } from '@/lib/sidebar-events';
 import { ScrollArea } from './ui/scroll-area';
 import { IdeaCards, useIdeas } from './idea-cards';
+import { jumpFor, takeJump } from '@/lib/chat-jump';
 type Props = {
 	agent: Agent & { mine: boolean };
 	task: Task | null;
@@ -123,8 +124,22 @@ function WorkMessage() {
 		() => maintenanceToolUI(props.agent.id, props.agent.mine, () => refreshRef.current()),
 		[props.agent.id, props.agent.mine],
 	);
+	// Its model changed for this run (its CLIProxyAPI no longer offers it): a quiet line, not a message.
+	if (event?.kind === 'model_fallback')
+		return (
+			<MessagePrimitive.Root className="work-notice" role="note">
+				<MessagePrimitive.Parts />
+			</MessagePrimitive.Root>
+		);
+	// /clear: where the agent's context restarted; what is above stays in the history, not in its memory.
+	if (binding?.input?.routed_as === 'clear')
+		return (
+			<MessagePrimitive.Root className="work-context-cut" role="separator" aria-label="Contexto reiniciado">
+				<span>{binding.input.text.replace(/^\/clear · /, '')} El agente ya no recuerda lo de arriba.</span>
+			</MessagePrimitive.Root>
+		);
 	return (
-		<MessagePrimitive.Root className={`work-message designer-message designer-message-${role}`}>
+		<MessagePrimitive.Root className={`work-message designer-message designer-message-${role}`} data-mid={id}>
 			<span className="sr-only">{role === 'user' ? 'Tú' : 'Agente'}</span>
 			{binding?.steps ? (
 				<WorkSteps steps={binding.steps} live={!!task && isLive(task) && id === lastByRun.get(task.id)} />
@@ -288,6 +303,13 @@ export function WorkChat(props: Props) {
 		[props.records, task, props.events, props.files],
 	);
 	const transcript = useMemo(() => workTranscript(records, props.inputs ?? []), [records, props.inputs]);
+	// A message picked in Chat's search (lib/chat-jump.ts): scrolled to once it is rendered.
+	const conversationId = props.conversation?.id;
+	useEffect(() => {
+		if (!conversationId || !jumpFor(`c:${conversationId}`)) return;
+		const t = setTimeout(() => takeJump(`c:${conversationId}`), 150);
+		return () => clearTimeout(t);
+	}, [conversationId, transcript.messages.length]);
 	// The help round still waiting for its person: its items go in a pile above the composer.
 	const openHelp = useMemo(() => {
 		for (const r of records) {
@@ -317,14 +339,15 @@ export function WorkChat(props: Props) {
 		return helpReplyTarget(p.task, p.events, !!p.task && (!p.directs || p.directs(p.task)));
 	};
 	// /reload: the chat's work goes on with the agent's current configuration (a live run here restarts).
-	const reload = useCallback(async () => {
+	// /clear: the agent starts this conversation from zero (a live run here stops); the history stays.
+	const command = useCallback(async (name: WorkCommand) => {
 		const p = current.current;
 		if (!p.conversation || sending.current) return false;
 		sending.current = true;
 		setBusy(true);
 		setError('');
 		try {
-			await api(`/agents/${p.agent.id}/conversations/${p.conversation.id}/reload`, { method: 'POST' });
+			await api(`/agents/${p.agent.id}/conversations/${p.conversation.id}/${name}`, { method: 'POST' });
 			await p.onRefresh().catch(() => {});
 			return true;
 		} catch (e) {
@@ -359,11 +382,15 @@ export function WorkChat(props: Props) {
 			sending.current = true;
 			setBusy(true);
 			setError('');
-			// /reload typed and sent (the / menu runs it directly): the work goes on with the current configuration.
-			if (text.trim() === '/reload' && !files.length) {
+			// /reload or /clear typed and sent (the / menu runs them directly).
+			const typed = /^\/(reload|clear)$/.exec(text.trim());
+			if (typed && !files.length) {
 				sending.current = false;
 				setBusy(false);
-				if (!(await reload())) throw new MessageNotSentError('No se pudo recargar.');
+				if (!(await command(typed[1] as WorkCommand)))
+					throw new MessageNotSentError(
+						typed[1] === 'clear' ? 'No se pudo reiniciar el contexto.' : 'No se pudo recargar.',
+					);
 				return;
 			}
 			const sig = `${text}\n${files.map((f) => f.id).join(',')}`;
@@ -405,7 +432,7 @@ export function WorkChat(props: Props) {
 				setBusy(false);
 			}
 		},
-		[reload],
+		[command],
 	);
 	const list = useMemo(
 		() =>
@@ -484,7 +511,7 @@ export function WorkChat(props: Props) {
 	const slash = useWorkCommands({
 		agentId: agent.id,
 		harness: agent.harness,
-		onReload: useCallback(() => void reload(), [reload]),
+		onCommand: useCallback((name: WorkCommand) => void command(name), [command]),
 		// An MCP server's or a recipe's words where «/» was (the cursor, once the menu removed the typed /query).
 		onInsert: useCallback((text: string) => {
 			setTimeout(() => {

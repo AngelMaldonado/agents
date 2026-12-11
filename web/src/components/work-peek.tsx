@@ -2,10 +2,12 @@
 // work does not use it), always there while the chat has work, that opens the work's modal on click.
 // It lives in a layer over the whole page (the viewport, with a margin), not inside the chat, so no
 // clipping cuts it. It can be dragged anywhere in that area (pointer or touch) or nudged with the
-// arrow keys, and stays where it is left; dropped
-// mostly (60 % or more) on one of the four corners' outlines, it glides into that corner. While it is
-// hovered or dragged the corners show as soft outlines, exactly where it would land. Its place (a
-// corner, or a free spot as fractions of the room, so it stays inside when the page resizes) is
+// arrow keys. Dropped
+// mostly (60 % or more) on one of the four corners' outlines, it glides into that corner; anywhere else, flush
+// to the nearest edge, where it was along it: it never floats (angel, 10-dic-2026). The arrow keys walk it along
+// the edges. While it is hovered or dragged the corners show as soft outlines, exactly where it would land,
+// and the edges as thin lines (the one it would stick to, stronger). Its place (a
+// corner, or a spot on an edge as fractions of the room, so it stays there when the page resizes) is
 // remembered per browser; by default, top right. It is part of Chat: another section unmounts it.
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -18,6 +20,7 @@ const SNAP_SHARE = 0.6;
 /** Arrow keys move it this much (Shift: five times). */
 const NUDGE = 24;
 type Corner = 'tl' | 'tr' | 'bl' | 'br';
+type Edge = 'l' | 'r' | 't' | 'b';
 const CORNERS: Corner[] = ['tl', 'tr', 'bl', 'br'];
 /** A corner, or a free spot as fractions (0–1) of the room it can move in. */
 type Place = { corner: Corner } | { fx: number; fy: number };
@@ -86,8 +89,9 @@ export function WorkPeek({ onOpen, children }: { onOpen: () => void; children: R
 		if (!r) setSize((n) => n + 1);
 	});
 	const cornerAt = (c: Corner) => (r ? { x: c[1] === 'r' ? r.w : 0, y: c[0] === 'b' ? r.h : 0 } : { x: 0, y: 0 });
+	/** Where a place puts it: a corner, or flush to the edge nearest its spot (a spot saved floating, before). */
 	const spotOf = (p: Place) =>
-		'corner' in p ? cornerAt(p.corner) : r ? { x: p.fx * r.w, y: p.fy * r.h } : { x: 0, y: 0 };
+		'corner' in p ? cornerAt(p.corner) : r ? nearest({ x: p.fx * r.w, y: p.fy * r.h }).at : { x: 0, y: 0 };
 	/** The corner it lies mostly on (SNAP_SHARE of its area on that corner's outline), if any. */
 	const snapOf = (p: { x: number; y: number }, share = SNAP_SHARE) => {
 		if (!r) return null;
@@ -99,12 +103,27 @@ export function WorkPeek({ onOpen, children }: { onOpen: () => void; children: R
 		}
 		return null;
 	};
-	/** Left at `p`: into a corner it mostly lies on (gliding), or right there. The keys move it freely
-	 * (a corner only when it reaches it exactly), or a small nudge out of a corner would snap back. */
+	/** The edge nearest to `p`, and `p` flush to it (where it was along it). */
+	function nearest(p: { x: number; y: number }) {
+		if (!r) return { edge: 'l' as Edge, at: p };
+		const d: [Edge, number][] = [
+			['l', p.x],
+			['r', r.w - p.x],
+			['t', p.y],
+			['b', r.h - p.y],
+		];
+		const edge = d.reduce((a, b) => (b[1] < a[1] ? b : a))[0];
+		return {
+			edge,
+			at: { x: edge === 'l' ? 0 : edge === 'r' ? r.w : p.x, y: edge === 't' ? 0 : edge === 'b' ? r.h : p.y },
+		};
+	}
+	/** Left at `p`: into a corner it mostly lies on, else flush to the nearest edge; it never floats. */
 	const leave = (p: { x: number; y: number }, share = SNAP_SHARE) => {
 		const c = snapOf(p, share);
-		const next: Place = c ? { corner: c } : { fx: r && r.w ? unit(p.x / r.w) : 0, fy: r && r.h ? unit(p.y / r.h) : 0 };
-		if (c) {
+		const q = c ? cornerAt(c) : nearest(p).at;
+		const next: Place = c ? { corner: c } : { fx: r && r.w ? unit(q.x / r.w) : 0, fy: r && r.h ? unit(q.y / r.h) : 0 };
+		if (q.x !== p.x || q.y !== p.y) {
 			setSnapping(true);
 			setTimeout(() => setSnapping(false), 280);
 		}
@@ -115,6 +134,8 @@ export function WorkPeek({ onOpen, children }: { onOpen: () => void; children: R
 	const at = free ?? spotOf(place);
 	const style: CSSProperties = r ? { left: r.ox + at.x, top: r.oy + at.y } : { visibility: 'hidden' };
 	const on = free ? snapOf(free) : 'corner' in place ? place.corner : null;
+	const near = free && !on ? nearest(free).edge : null;
+	const LINE = 3;
 	const layer = (
 		<>
 			{r && (hover || free) && (
@@ -130,6 +151,29 @@ export function WorkPeek({ onOpen, children }: { onOpen: () => void; children: R
 							/>
 						);
 					})}
+					{free &&
+						(['l', 'r', 't', 'b'] as const).map((e) => (
+							<span
+								key={e}
+								className="work-peek-edge"
+								data-on={near === e || undefined}
+								style={
+									e === 'l' || e === 'r'
+										? {
+												left: e === 'l' ? 2 : r.ox * 2 + r.w + r.pw - 2 - LINE,
+												top: r.oy,
+												width: LINE,
+												height: r.h + r.ph,
+											}
+										: {
+												top: e === 't' ? 2 : r.oy * 2 + r.h + r.ph - 2 - LINE,
+												left: r.ox,
+												height: LINE,
+												width: r.w + r.pw,
+											}
+								}
+							/>
+						))}
 				</div>
 			)}
 			{/* The whole preview is one real button (Enter / Space open it). It only captures the pointer
@@ -193,13 +237,15 @@ export function WorkPeek({ onOpen, children }: { onOpen: () => void; children: R
 					if (!step || !r) return;
 					e.preventDefault();
 					const n = NUDGE * (e.shiftKey ? 5 : 1);
-					leave(
-						{
-							x: Math.min(r.w, Math.max(0, at.x + step[0] * n)),
-							y: Math.min(r.h, Math.max(0, at.y + step[1] * n)),
-						},
-						1,
-					);
+					// Along the edges: the axis it moves on keeps the move, the other goes flush to its nearer side.
+					const moved = {
+						x: Math.min(r.w, Math.max(0, at.x + step[0] * n)),
+						y: Math.min(r.h, Math.max(0, at.y + step[1] * n)),
+					};
+					const p = step[0]
+						? { x: moved.x, y: moved.y < r.h / 2 ? 0 : r.h }
+						: { x: moved.x < r.w / 2 ? 0 : r.w, y: moved.y };
+					leave(p, 1);
 				}}
 				onClick={() => {
 					if (dragged.current) {

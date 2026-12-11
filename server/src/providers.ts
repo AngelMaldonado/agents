@@ -8,6 +8,7 @@ import { dirname } from 'node:path';
 import YAML from 'yaml';
 import { row, rows, exec } from './db';
 import { seal, open } from './crypto';
+import { settings } from './settings';
 
 // GPT only (no Claude in Agents): OpenAI is the one provider.
 export type Provider = 'openai';
@@ -91,17 +92,57 @@ export async function proxyModels(url: string, key: string) {
 	return data.data.map((m) => m.id);
 }
 
-/** Fail before allocating a sandbox when the person's proxy does not advertise the model. */
-export async function checkProxyModel(personId: number, model: string) {
+// ---------- the models a person can use ----------
+
+/** A chat model (gpt-6.2-sol), not an image one (gpt-image-2). */
+const isChatModel = (id: string) => /^gpt-/.test(id) && !/^gpt-image/.test(id);
+/** gpt-6.2-sol → GPT-6.2 Sol */
+export const modelLabel = (id: string) =>
+	id.replace(/^gpt-/, 'GPT-').replace(/-([a-z])([a-z]*)$/, (_, a: string, b: string) => ` ${a.toUpperCase()}${b}`);
+
+const OFFERED_TTL_MS = 60_000;
+const offeredCache = new Map<number, { at: number; ids: string[] }>();
+
+/**
+ * The chat models the person's own CLIProxyAPI serves (in its order), or null without one. `fresh` asks it
+ * now (a run starting); otherwise a minute-old answer does (the catalog in a form), and a stale one when it
+ * does not answer.
+ */
+export async function offeredModels(personId: number, opts: { fresh?: boolean } = {}) {
 	const own = await proxyCredentials(personId);
-	if (!own) return;
-	const id = model.split('/', 2)[1];
-	const ids = await proxyModels(own.url, own.key);
-	if (ids.includes(id)) return;
-	const alternatives = ids.filter((m) => m.startsWith('gpt-')).slice(0, 8);
-	throw new Error(
-		`Tu CLIProxyAPI no ofrece ${id}. Cambia el modelo del agente.${alternatives.length ? ` Disponibles: ${alternatives.join(', ')}.` : ''}`,
-	);
+	if (!own) return null;
+	const hit = offeredCache.get(personId);
+	if (!opts.fresh && hit && Date.now() - hit.at < OFFERED_TTL_MS) return hit.ids;
+	try {
+		const ids = (await proxyModels(own.url, own.key)).filter(isChatModel);
+		offeredCache.set(personId, { at: Date.now(), ids });
+		return ids;
+	} catch (err) {
+		if (!opts.fresh && hit) return hit.ids;
+		throw err;
+	}
+}
+
+/**
+ * The models a person picks from (decision, 10-dic-2026): every chat model their own CLIProxyAPI offers;
+ * without one, or when it offers none or does not answer, the admin's catalog (settings.models).
+ */
+export async function catalogFor(personId: number) {
+	const ids = await offeredModels(personId).catch(() => null);
+	return ids?.length ? ids.map((id) => ({ id: `openai/${id}`, label: modelLabel(id) })) : settings().models;
+}
+
+/**
+ * The model a run of this person's agent uses: its own when their CLIProxyAPI offers it, else the first one it
+ * offers (decision, 10-dic-2026: a proxy that changes its models never leaves agents stuck). Without their own
+ * proxy, the agent's. Fails before allocating a sandbox only when it offers no chat model at all.
+ */
+export async function runModel(personId: number, model: string) {
+	const ids = await offeredModels(personId, { fresh: true });
+	if (!ids) return model;
+	if (ids.includes(model.split('/', 2)[1])) return model;
+	if (!ids.length) throw new Error('Tu CLIProxyAPI no ofrece ningún modelo GPT de chat: revisa sus cuentas.');
+	return `openai/${ids[0]}`;
 }
 
 export async function setProxy(personId: number, url: string, key: string) {

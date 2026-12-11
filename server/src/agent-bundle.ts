@@ -16,6 +16,7 @@ import { harnessHash, validateHarness, type Harness } from './harnesses';
 import { runtimeToolNames } from '../../sandbox/harness';
 import { DockerSandbox } from './sandbox/docker';
 import { settings } from './settings';
+import { catalogFor } from './providers';
 import { stateMount, STATE_DIR } from './state';
 import { cleanPersonality } from './personality';
 import { SOUL_CHARS, STYLES } from '../../shared/souls';
@@ -311,7 +312,9 @@ export async function inspect(bytes: Uint8Array, personId: number) {
 	} catch (e) {
 		harnessError = (e as Error).message;
 	}
-	const model = settings().models.some((m) => m.id === b.manifest.agent.model) ? null : b.manifest.agent.model;
+	const model = (await catalogFor(personId)).some((m) => m.id === b.manifest.agent.model)
+		? null
+		: b.manifest.agent.model;
 	const m = await matches(personId, b.requirements);
 	return {
 		manifest: b.manifest,

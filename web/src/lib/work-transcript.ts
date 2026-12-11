@@ -114,6 +114,19 @@ export function workTranscript(records: WorkRecord[], inputs: ConversationInput[
 				steps.push(e);
 				continue;
 			}
+			// Its owner's CLIProxyAPI no longer offers its model: the run used another one (said once per pair).
+			if (e.kind === 'model_fallback') {
+				flush();
+				const name = (id: string) => String(id ?? '').replace(/^openai\//, '');
+				add(
+					prefix + `event:${e.id}`,
+					'assistant',
+					`Tu CLIProxyAPI ya no ofrece ${name(e.data.from)}: este agente usa ${name(e.data.to)}. Puedes elegir otro en Ajustes.`,
+					e.at,
+					{ record, event: e },
+				);
+				continue;
+			}
 			if (['text', 'blocked', 'help_reply', 'steer', 'follow_up'].includes(e.kind)) flush();
 			const binding = { record, event: e };
 			if (e.kind === 'text' || e.kind === 'blocked')

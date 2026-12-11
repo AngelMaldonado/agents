@@ -98,11 +98,11 @@ process.env.AGENTS_WHATSAPP_SECRET = 'wa-test';
 process.env.AGENTS_MASTER_KEY = Buffer.alloc(32, 7).toString('base64');
 const { migrate, exec, row, rows, DATABASE_URL } = await import('./db');
 const { assertTestDatabase } = await import('./test-database');
-const { setProxy, checkProxyModel } = await import('./providers');
-const { enqueue } = await import('./tasks');
+const { setProxy, runModel, catalogFor } = await import('./providers');
 const { settings } = await import('./settings');
 
 let status = 200;
+let served = ['gpt-6.1-sol', 'gpt-6-sol'];
 let calls = 0;
 // What the model answers to any /v1/responses call.
 const modelReply = {
@@ -135,7 +135,7 @@ const proxy = Bun.serve({
 			});
 		}
 		if (new URL(req.url).pathname !== '/v1/models') return new Response(null, { status: 404 });
-		return Response.json({ data: [{ id: 'gpt-6.1-sol' }, { id: 'gpt-6-sol' }] }, { status });
+		return Response.json({ data: served.map((id) => ({ id })) }, { status });
 	},
 });
 let person = 0;
@@ -166,23 +166,34 @@ test('default catalog offers the two verified Sol model IDs', () => {
 });
 
 run('accepts both models advertised by the proxy', async () => {
-	await checkProxyModel(person, 'openai/gpt-6.1-sol');
-	await checkProxyModel(person, 'openai/gpt-6-sol');
+	expect(await runModel(person, 'openai/gpt-6.1-sol')).toBe('openai/gpt-6.1-sol');
+	expect(await runModel(person, 'openai/gpt-6-sol')).toBe('openai/gpt-6-sol');
 });
 
-run('unavailable model fails before inserting a run or contacting Docker', async () => {
-	await expect(
-		enqueue({ id: 99, person_id: person, model: 'openai/gpt-5.4' }, 'test', { admin: false }),
-	).rejects.toThrow(
-		'Tu CLIProxyAPI no ofrece gpt-5.4. Cambia el modelo del agente. Disponibles: gpt-6.1-sol, gpt-6-sol.',
-	);
-	expect(await row('select count(*) as n from runs')).toEqual({ n: 0 });
+// Decision (10-dic-2026): the catalog is every chat model the owner's CLIProxyAPI offers, and an agent whose model
+// it no longer offers runs on the first it does (its chat says so once).
+run('a model the proxy no longer offers runs on the first it does; the catalog is what it offers', async () => {
+	served = ['gpt-image-2', 'gpt-6.2-sol', 'gpt-6.1-terra'];
+	try {
+		expect(await runModel(person, 'openai/gpt-6.1-sol')).toBe('openai/gpt-6.2-sol');
+		expect(await catalogFor(person)).toEqual([
+			{ id: 'openai/gpt-6.2-sol', label: 'GPT-6.2 Sol' },
+			{ id: 'openai/gpt-6.1-terra', label: 'GPT-6.1 Terra' },
+		]);
+		served = ['gpt-image-2'];
+		await expect(runModel(person, 'openai/gpt-6.1-sol')).rejects.toThrow(
+			'Tu CLIProxyAPI no ofrece ningún modelo GPT de chat',
+		);
+		expect(await row('select count(*) as n from runs')).toEqual({ n: 0 });
+	} finally {
+		served = ['gpt-6.1-sol', 'gpt-6-sol'];
+	}
 });
 
 run('rejects proxy authentication failure instead of creating a run', async () => {
 	status = 401;
 	try {
-		await expect(checkProxyModel(person, 'openai/gpt-6.1-sol')).rejects.toThrow('El proxy rechazó la API key.');
+		await expect(runModel(person, 'openai/gpt-6.1-sol')).rejects.toThrow('El proxy rechazó la API key.');
 	} finally {
 		status = 200;
 	}
@@ -238,7 +249,7 @@ run('a message waits for a proxy that does not answer, and fails only after 6 h 
 
 run('direct-key accounts do not require a personal proxy', async () => {
 	const before = calls;
-	await checkProxyModel(person + 1, 'openai/gpt-6.1-sol');
+	expect(await runModel(person + 1, 'openai/gpt-6.1-sol')).toBe('openai/gpt-6.1-sol');
 	expect(calls).toBe(before);
 });
 

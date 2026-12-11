@@ -213,9 +213,21 @@ function EditAgent({ agent, settings, onSaved }: { agent: Agent; settings: Publi
 						label="Modelo del agente"
 						value={model}
 						onValueChange={setModel}
-						options={settings.models}
+						options={
+							settings.models.some((m) => m.id === agent.model)
+								? settings.models
+								: [
+										...settings.models,
+										{ id: agent.model, label: `${agent.model.replace(/^openai\//, '')} (ya no se ofrece)` },
+									]
+						}
 						disabled={busy || live}
 					/>
+					{!settings.models.some((m) => m.id === model) && (
+						<span className="text-xs text-muted-foreground">
+							Tu CLIProxyAPI ya no ofrece este modelo: sus turnos usan {settings.models[0]?.label ?? 'otro'}.
+						</span>
+					)}
 				</label>
 				<div className="field-actions row wrap">
 					<SaveButton state={saving.state} disabled={busy || live || (name === agent.name && model === agent.model)} />

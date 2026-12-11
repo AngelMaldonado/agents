@@ -37,6 +37,7 @@ import {
 	proxyModels,
 	setProxy,
 	deleteProxy,
+	catalogFor,
 } from './providers';
 import { checkMasterKey, open } from './crypto';
 import { gateway } from './llm';
@@ -47,6 +48,7 @@ import * as whatsapp from './whatsapp';
 import * as waSim from './whatsapp-sim';
 import * as waActor from './whatsapp-actor';
 import * as waLog from './whatsapp-log';
+import * as chatList from './chat-list';
 import * as simCard from './simulated-card';
 import * as harnessTune from './harness-tune';
 import * as lessons from './lessons';
@@ -270,15 +272,16 @@ function login(c: Context, token: string) {
 
 const adminOnly = (c: Context<Env>) => (c.get('me').admin ? null : c.json({ error: 'Sólo admin.' }, 403));
 
-app.get('/api/me', (c) => {
+app.get('/api/me', async (c) => {
 	const me = c.get('me');
-	return c.json({ me: me ?? null, pinIsSet: people.pinIsSet(), settings: me ? publicSettings() : null });
+	return c.json({ me: me ?? null, pinIsSet: people.pinIsSet(), settings: me ? await publicSettings(me.id) : null });
 });
 
-function publicSettings() {
+/** What the web needs of the settings; its models, the ones this person picks from (providers.catalogFor). */
+async function publicSettings(personId: number) {
 	const s = settings();
 	return {
-		models: s.models,
+		models: await catalogFor(personId),
 		maxConcurrent: s.maxConcurrent,
 		maxMinutes: s.maxMinutes,
 		maxCostUsd: s.maxCostUsd,
@@ -768,9 +771,33 @@ app.put('/api/agents/:id/simulated-conversations', async (c) => {
 app.get('/api/agents/:id/chats', async (c) => {
 	const a = await ownAgent(c);
 	if (!a) return c.json({ error: 'Sólo su dueño ve sus conversaciones.' }, 403);
-	// ?job=<id> (or the older ?conversation=): the chats of that trabajo.
+	// ?job=<id> (or the older ?conversation=): the chats of that trabajo. Paged (?before= the last page's cursor,
+	// ?limit=), filtered (?filter=whatsapp|web|live|sim, ?who=p:<id>|t:<phone>) and searched by name (?q=).
 	const conversation = Number(c.req.query('job') ?? c.req.query('conversation')) || undefined;
-	return c.json({ chats: await waLog.chats(a.id, c.get('me'), conversation), trabajos: await waLog.trabajos(a.id) });
+	const page = await chatList.list(a.id, c.get('me'), {
+		conversationId: conversation,
+		filter: c.req.query('filter'),
+		who: c.req.query('who') || undefined,
+		id: c.req.query('id') || undefined,
+		q: c.req.query('q'),
+		before: Number(c.req.query('before')) || undefined,
+		limit: Number(c.req.query('limit')) || undefined,
+	});
+	return c.json({ ...page, trabajos: await waLog.trabajos(a.id) });
+});
+// Its messages that say ?q= across its chats, the latest first (?before= the last page's cursor): Chat's search.
+app.get('/api/agents/:id/messages/search', async (c) => {
+	const a = await ownAgent(c);
+	if (!a) return c.json({ error: 'Sólo su dueño ve sus conversaciones.' }, 403);
+	return c.json(
+		await chatList.search(a.id, c.get('me'), {
+			q: String(c.req.query('q') ?? ''),
+			filter: c.req.query('filter'),
+			who: c.req.query('who') || undefined,
+			before: Number(c.req.query('before')) || undefined,
+			limit: Number(c.req.query('limit')) || undefined,
+		}),
+	);
 });
 app.get('/api/agents/:id/chats/:chat', async (c) => {
 	const a = await ownAgent(c);
@@ -1778,6 +1805,20 @@ app.post('/api/agents/:id/conversations/:conversation/reload', async (c) => {
 	try {
 		const me = c.get('me');
 		return c.json({ ok: true, ...(await tasks.reloadConversation(a.id, id, me, a.person_id === me.id)) });
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+
+// /clear: the model starts this conversation from zero; its history stays (stops a live run first).
+app.post('/api/agents/:id/conversations/:conversation/clear', async (c) => {
+	const a = await usableAgent(c);
+	if (!a) return c.json({ error: 'Sólo su dueño y quienes lo tienen compartido escriben en esta conversación.' }, 403);
+	const id = Number(c.req.param('conversation'));
+	if (!(await conversations.get(a.id, id))) return c.json({ error: 'No existe.' }, 404);
+	try {
+		const me = c.get('me');
+		return c.json({ ok: true, ...(await tasks.clearConversation(a.id, id, me, a.person_id === me.id)) });
 	} catch (err) {
 		return fail(c, err);
 	}

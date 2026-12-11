@@ -3,7 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import { list as listConversations } from './conversations';
 import { row, rows, exec, tx, type Exec } from './db';
-import { settings } from './settings';
+import { catalogFor } from './providers';
 import { publicTask, RUN_SELECT, INSTANCE, type Task } from './tasks';
 import type { Person } from './people';
 import * as hub from './hub';
@@ -122,8 +122,9 @@ export async function loadShares() {
 	for (const s of all) hub.setShares(s.agent_id, s.people);
 }
 
-function checkModel(model: string) {
-	if (!settings().models.some((m) => m.id === model)) throw new Error('Ese modelo no está en el catálogo.');
+/** A model its owner can pick: one their CLIProxyAPI offers (or the admin's catalog without one). */
+async function checkModel(personId: number, model: string) {
+	if (!(await catalogFor(personId)).some((m) => m.id === model)) throw new Error('Ese modelo no está en el catálogo.');
 }
 
 /** A new agent's avatar seed (its pixel Character). */
@@ -138,7 +139,7 @@ export async function create(
 		.trim()
 		.slice(0, 40);
 	if (!name) throw new Error('Falta el nombre.');
-	checkModel(input.model);
+	await checkModel(personId, input.model);
 	const insert = async (c: Exec) => {
 		const a = (await row<{ id: number }>(
 			`insert into agents (person_id, name, role, model, seed, state_ref, harness, harness_image) values ($1, $2, $3, $4, $5, '', $6, $7) returning id`,
@@ -167,6 +168,8 @@ export async function create(
 }
 
 export async function edit(agent: Agent, input: { name?: string; role?: string; model?: string; revision?: number }) {
+	// Only a model it changes to is checked: one its proxy stopped offering does not block renaming it.
+	if (input.model !== undefined && input.model !== agent.model) await checkModel(agent.person_id, input.model);
 	return tx(async (c) => {
 		const current = await row<Agent>(
 			'select * from agents where id=$1 and deleted_at is null for update',
@@ -187,7 +190,6 @@ export async function edit(agent: Agent, input: { name?: string; role?: string; 
 		const name = input.name !== undefined ? String(input.name).trim().slice(0, 40) : current.name;
 		if (!name) throw new Error('Falta el nombre.');
 		const model = input.model ?? current.model;
-		checkModel(model);
 		await exec(
 			'update agents set name=$2, role=$3, model=$4, config_revision=config_revision+1 where id=$1',
 			[agent.id, name, input.role !== undefined ? String(input.role) : current.role, model],

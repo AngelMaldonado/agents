@@ -1795,6 +1795,8 @@
 	   sidebars and the chats list, under Ajustes (z-30) and the modals (z-50); placed by its own style. */
 	.work-peek {
 		@apply fixed z-[25] block w-44 overflow-hidden rounded-card p-0 text-left shadow-lg outline-none transition-shadow hover:ring-2 hover:ring-primary/50 focus-visible:ring-2 focus-visible:ring-ring;
+		/* A soft edge that stands out on either theme: the text's color, faint. */
+		border: 1px solid color-mix(in oklab, var(--foreground) 18%, transparent);
 	}
 	.work-peek-open {
 		@apply block w-full;
@@ -1826,9 +1828,17 @@
 	.work-peek-spot[data-on] {
 		@apply border-primary/60 bg-primary/10;
 	}
+	/* An edge of the viewport it would stick to (dropped near it): a thin line along that edge. */
+	.work-peek-edge {
+		@apply absolute rounded-full bg-muted-foreground/25 transition-colors;
+	}
+	.work-peek-edge[data-on] {
+		@apply bg-primary/70;
+	}
 	@media (prefers-reduced-motion: reduce) {
 		.work-peek[data-snapping],
-		.work-peek-spot {
+		.work-peek-spot,
+		.work-peek-edge {
 			transition: none;
 		}
 	}
@@ -3310,6 +3320,64 @@ html[data-sidebar-resize='drag'] {
 }
 /* What an agent asked for in one help round (components/help-stack): a summary in its message, and its pending
    items as a pile above the composer, as asterion's PilaAvisos: one in front, up to two sheets peeking behind. */
+/* Chat's list: the chips under its search (as WhatsApp's), its result sections and a message found. */
+.chats-chips {
+	@apply flex items-center gap-1.5 overflow-x-auto px-3 pt-2 pb-0.5;
+	scrollbar-width: none;
+	& > * {
+		@apply shrink-0;
+	}
+}
+.chats-chip {
+	@apply inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border bg-background px-3 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground;
+	& svg {
+		@apply size-3.5;
+	}
+	&[aria-pressed='true'] {
+		@apply border-primary/40 bg-primary/15 text-foreground;
+	}
+}
+.chats-section {
+	@apply px-3 pt-3 pb-1 text-[0.6875rem] font-semibold tracking-wide text-muted-foreground uppercase;
+}
+.chats-hit-text {
+	@apply line-clamp-2 flex gap-1 text-left text-xs text-muted-foreground;
+	& svg {
+		@apply mt-0.5 size-3.5 shrink-0;
+	}
+}
+.chats-row mark,
+.chats-hit mark {
+	@apply rounded-sm bg-primary/25 px-0.5 text-foreground;
+}
+.is-jump {
+	animation: jump-flash 2.4s ease-out;
+}
+@keyframes jump-flash {
+	0%,
+	40% {
+		background-color: color-mix(in oklab, var(--primary) 22%, transparent);
+	}
+	100% {
+		background-color: transparent;
+	}
+}
+/* A platform note in the chat (the run used another model): small and muted, centered. */
+.work-notice {
+	@apply my-2 text-center text-xs text-muted-foreground;
+}
+/* /clear: a thin rule with its note in the middle, where the agent's context restarted. */
+.work-context-cut {
+	@apply my-3 flex items-center gap-3 text-xs text-muted-foreground;
+	&::before,
+	&::after {
+		@apply h-px flex-1 bg-border;
+		content: '';
+	}
+	& > span {
+		@apply max-w-[80%] text-center;
+	}
+}
 .help-summary {
 	@apply mt-2 grid gap-1;
 }

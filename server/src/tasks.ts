@@ -29,7 +29,7 @@ import { settings } from './settings';
 import { systemPrompt } from './prompt';
 import { DockerSandbox } from './sandbox/docker';
 import type { SandboxProvider } from './sandbox/provider';
-import { hasKey, proxyOf, checkProxyModel, type Provider } from './providers';
+import { hasKey, proxyOf, runModel, type Provider } from './providers';
 import { grantedNames, resolveCredential } from './vault';
 import { quotaOf } from './people';
 import { stateMount } from './state';
@@ -160,7 +160,7 @@ export const byLlmToken = (token: string) =>
 
 export async function events(taskId: number, after = 0, chatOnly = false) {
 	const saved = await rows<{ id: number; at: number; kind: string; data: any }>(
-		`select seq as id, at, kind, data from run_events where run_id = $1 and seq > $2 and (not $3::boolean or kind in ('text','blocked','help_answer','help_reply','help_item','steer','follow_up','unblocked','help_expired','self_repair','self_diagnosis','self_change','self_change_undone')) order by seq limit $4`,
+		`select seq as id, at, kind, data from run_events where run_id = $1 and seq > $2 and (not $3::boolean or kind in ('text','blocked','help_answer','help_reply','help_item','steer','follow_up','unblocked','help_expired','self_repair','self_diagnosis','self_change','self_change_undone','model_fallback')) order by seq limit $4`,
 		[taskId, after, chatOnly, chatOnly ? null : 2000],
 	);
 	const answered = new Map(
@@ -335,7 +335,8 @@ export const applyQuota = (personId: number, quota: number) => ensureQueue(perso
 
 // ---------- starting a run ----------
 
-type AgentRef = { id: number; person_id: number; model: string };
+/** runModel: the model this run uses when it is not the agent's (checkRunnable: its CLIProxyAPI no longer offers it). */
+type AgentRef = { id: number; person_id: number; model: string; runModel?: string };
 
 // ---------- what the initialization proved about the agent's CLI tools, MCP servers and keys ----------
 
@@ -469,7 +470,10 @@ export async function answerMcpRequest(personId: number, taskId: number, rid: st
 	await event(ref, 'mcp_request', { ...req, rid, status: 'added' });
 }
 
-/** Throws a readable error when the agent can't run now (model, keys, proxy, quota). */
+/**
+ * Throws a readable error when the agent can't run now (model, keys, proxy, quota); else the model its run
+ * uses (providers.runModel: the first its owner's CLIProxyAPI offers when it no longer offers the agent's).
+ */
 export async function checkRunnable(agent: AgentRef, opts: { initialization?: boolean } = {}) {
 	const providerName = agent.model.split('/')[0] as Provider;
 	if (providerName !== 'openai')
@@ -477,7 +481,7 @@ export async function checkRunnable(agent: AgentRef, opts: { initialization?: bo
 	if (!(await proxyOf(agent.person_id)) && !(await hasKey(agent.person_id, providerName))) {
 		throw new Error('Falta tu CLIProxyAPI o tu API key de OpenAI (Configuración → API Key).');
 	}
-	await checkProxyModel(agent.person_id, agent.model);
+	const model = await runModel(agent.person_id, agent.model);
 	if (
 		!opts.initialization &&
 		(await row(
@@ -490,6 +494,7 @@ export async function checkRunnable(agent: AgentRef, opts: { initialization?: bo
 	}
 	if ((await quotaOf(agent.person_id)) < 1)
 		throw new Error('Tu cuota de tareas simultáneas es 0: pídele a un admin que la suba.');
+	return model;
 }
 
 /** The agent's live run, if any. */
@@ -536,7 +541,7 @@ async function insertRun(
 					agent.person_id,
 					conv!.id,
 					newRunWorkflowId(),
-					agent.model,
+					agent.runModel ?? agent.model,
 					priority,
 					status,
 					reason,
@@ -563,6 +568,15 @@ async function insertRun(
 export async function startRun(agent: AgentRef, messageId: number, priority: number, kind: Kind = 'task') {
 	const id = await insertRun(agent, messageId, priority, 'queued', null, kind);
 	const t = (await publishTask(id))!;
+	// Another model than the agent's: its chat says so the first time (per agent and pair), not on every run.
+	if (agent.runModel && agent.runModel !== agent.model) {
+		const said = await row(
+			`select 1 from run_events e join runs r on r.id = e.run_id
+			 where r.agent_id = $1 and e.kind = 'model_fallback' and e.data->>'from' = $2 and e.data->>'to' = $3 limit 1`,
+			[agent.id, agent.model, agent.runModel],
+		);
+		if (!said) await event(t, 'model_fallback', { from: agent.model, to: agent.runModel });
+	}
 	try {
 		await applyQuota(agent.person_id, await quotaOf(agent.person_id));
 		await enqueueAdmission(t);
@@ -593,7 +607,7 @@ export async function enqueue(
 	if (opts.kind === 'browser') {
 		if ((await quotaOf(agent.person_id)) < 1)
 			throw new Error('Tu cuota de tareas simultáneas es 0: pídele a un admin que la suba.');
-	} else await checkRunnable(agent, { initialization: opts.kind === 'initialize' });
+	} else agent = { ...agent, runModel: await checkRunnable(agent, { initialization: opts.kind === 'initialize' }) };
 	if (await liveRunOf(agent.id)) throw new Error('Este agente ya tiene una tarea en curso.');
 	const m = await tx(async (c) => {
 		await row('select id from agents where id=$1 for update', [agent.id], c);
@@ -2427,6 +2441,30 @@ export async function cancel(taskId: number, reason = 'Cancelada por un humano.'
 	await signalEnd(taskId, { status: 'cancelled', reason });
 }
 
+/** Stops this chat's live run (/reload, /clear): only its owner or whoever asked for it; waits up to a minute. */
+async function stopLiveIn(
+	agentId: number,
+	conversationId: number,
+	person: { id: number },
+	owner: boolean,
+	reason: string,
+	command: string,
+) {
+	const live = await row<Task>(
+		`select ${RUN_SELECT} where r.agent_id = $1 and r.conversation_id = $2 and r.status = any($3) order by r.id desc limit 1`,
+		[agentId, conversationId, LIVE],
+	);
+	if (!live) return null;
+	if (live.kind === 'browser') throw new Error(`Cierra el navegador antes de usar ${command}.`);
+	if (!owner && !directs(live, person.id)) throw new Error('Sólo el dueño o quien pidió este trabajo lo detiene.');
+	await cancel(live.id, reason);
+	for (let i = 0; i < 120 && LIVE.includes((await getTask(live.id))!.status); i++)
+		await new Promise((r) => setTimeout(r, 500));
+	if (LIVE.includes((await getTask(live.id))!.status))
+		throw new Error(`El trabajo #${live.id} sigue deteniéndose; vuelve a escribir ${command} en un momento.`);
+	return live;
+}
+
 /**
  * /reload in a chat: its work goes on with the agent's current configuration (contract, tools, MCP).
  * A run is pinned to the definition it started with, so a live one in this chat stops and a new one
@@ -2444,19 +2482,14 @@ export async function reloadConversation(
 		[agentId],
 	);
 	if (!agent) throw new Error('El agente ya no existe.');
-	const live = await row<Task>(
-		`select ${RUN_SELECT} where r.agent_id = $1 and r.conversation_id = $2 and r.status = any($3) order by r.id desc limit 1`,
-		[agentId, conversationId, LIVE],
+	const live = await stopLiveIn(
+		agentId,
+		conversationId,
+		person,
+		owner,
+		'Detenida para recargar la configuración.',
+		'/reload',
 	);
-	if (live) {
-		if (live.kind === 'browser') throw new Error('Cierra el navegador antes de recargar.');
-		if (!owner && !directs(live, person.id)) throw new Error('Sólo el dueño o quien pidió este trabajo lo detiene.');
-		await cancel(live.id, 'Detenida para recargar la configuración.');
-		for (let i = 0; i < 120 && LIVE.includes((await getTask(live.id))!.status); i++)
-			await new Promise((r) => setTimeout(r, 500));
-		if (LIVE.includes((await getTask(live.id))!.status))
-			throw new Error(`El trabajo #${live.id} sigue deteniéndose; vuelve a escribir /reload en un momento.`);
-	}
 	const text = live
 		? `/reload · Configuración recargada (revisión ${agent.config_revision}). Detuve el trabajo #${live.id} para cargarla: continúa lo que estabas haciendo con el contrato, las herramientas y los MCP vigentes. Lo vigente manda sobre lo que dijiste o hiciste antes en esta conversación.`
 		: `/reload · Configuración recargada (revisión ${agent.config_revision}): el contrato, las herramientas y los MCP vigentes mandan sobre lo que dijiste o hiciste antes en esta conversación. No hagas nada más: confirma en una línea que la cargaste.`;
@@ -2472,6 +2505,46 @@ export async function reloadConversation(
 		},
 		{ routeNow: false },
 	);
+}
+
+/**
+ * /clear in a chat (M2): the model starts this conversation from zero, its history stays. Its context is
+ * only its pi session (conversations.pi_session_id; nothing else replays earlier messages), so a live run
+ * here stops and the conversation gets a new session; the old one stays in the agent's volume. A
+ * `clear` message, routed already so no run picks it up, marks the cut in the chat.
+ */
+export async function clearConversation(
+	agentId: number,
+	conversationId: number,
+	person: { id: number; name: string },
+	owner: boolean,
+) {
+	const live = await stopLiveIn(
+		agentId,
+		conversationId,
+		person,
+		owner,
+		'Detenida para reiniciar el contexto (/clear).',
+		'/clear',
+	);
+	const text = live
+		? `/clear · Detuve el trabajo #${live.id} y reinicié el contexto.`
+		: '/clear · Contexto reiniciado.';
+	const id = await tx(async (c) => {
+		const n = await exec(
+			'update conversations set pi_session_id = gen_random_uuid()::text where id = $1 and agent_id = $2 and archived_at is null and deleted_at is null',
+			[conversationId, agentId],
+			c,
+		);
+		if (!n) throw new Error('Reabre esta conversación antes de escribir.');
+		return (await row<{ id: number }>(
+			`insert into messages (agent_id, source, sender, person_id, text, conversation_id, routed_as, routed_at)
+			 values ($1, 'web', $2, $3, $4, $5, 'clear', now()) returning id`,
+			[agentId, owner ? null : person.name, person.id, text, conversationId],
+			c,
+		))!.id;
+	});
+	return { message_id: id, stopped: live?.id ?? null };
 }
 
 // ---------- boot ----------

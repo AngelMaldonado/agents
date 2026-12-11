@@ -6,7 +6,7 @@ import { askJson } from './gpt';
 import { exec, row, tx, type Exec } from './db';
 import * as agents from './agents';
 import * as tasks from './tasks';
-import { settings } from './settings';
+import { catalogFor } from './providers';
 import { cleanSecrets, SECRETS_SCHEMA } from './design-format';
 import {
 	ASSISTANT_MAX_OPTIONS,
@@ -27,7 +27,7 @@ import {
 import { APP_CATALOG } from '../../shared/apps';
 
 /** The model call and the readiness check, swappable in tests. */
-export type Deps = { ask: typeof askJson; check: typeof tasks.checkRunnable };
+export type Deps = { ask: typeof askJson; check: (...a: Parameters<typeof tasks.checkRunnable>) => Promise<unknown> };
 const DEPS: Deps = { ask: askJson, check: tasks.checkRunnable };
 
 /** A platform rule now (prompt.ts), no longer appended to the contract: the contract is exactly the owner's. */
@@ -36,10 +36,11 @@ export { FIRST_RESULT } from './prompt';
 const object = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
 const clip = (v: unknown, max: number) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : '');
 
-/** A GPT model of the catalog: the one asked for, or the default. */
-export function model(input: unknown) {
-	const id = typeof input === 'string' && input ? input : settings().models[0]?.id;
-	if (!id || !id.startsWith('openai/') || !settings().models.some((m) => m.id === id))
+/** A GPT model of the person's catalog (providers.catalogFor): the one asked for, or its first. */
+export async function model(personId: number, input: unknown) {
+	const catalog = await catalogFor(personId);
+	const id = typeof input === 'string' && input ? input : catalog[0]?.id;
+	if (!id || !id.startsWith('openai/') || !catalog.some((m) => m.id === id))
 		throw new Error('Elige un modelo GPT del catálogo.');
 	return id;
 }
@@ -179,7 +180,7 @@ export async function ask(
 	deps: Deps = DEPS,
 ): Promise<{ questions: AssistantQuestion[] }> {
 	const p = prompt(input.prompt),
-		m = model(input.model);
+		m = await model(personId, input.model);
 	await deps.check({ id: 0, person_id: personId, model: m }, { initialization: true });
 	for (let attempt = 0; attempt < 2; attempt++) {
 		const { value } = await deps.ask<{ questions: unknown }>(
@@ -361,7 +362,7 @@ export async function composed(
 	input: { contract: string; name: string; ideas: IdeaCard[]; seed?: string; model?: unknown },
 	deps: Deps = DEPS,
 ): Promise<Composed> {
-	const m = model(input.model);
+	const m = await model(personId, input.model);
 	await deps.check({ id: 0, person_id: personId, model: m }, { initialization: true });
 	return { model: m, name: input.name || 'Mi agente', role: input.contract, ideas: input.ideas, seed: input.seed };
 }
@@ -376,7 +377,7 @@ export async function compose(
 	deps: Deps = DEPS,
 ): Promise<Composed> {
 	const p = prompt(input.prompt),
-		m = model(input.model),
+		m = await model(personId, input.model),
 		answers = answersText(input.questions, input.answers);
 	await deps.check({ id: 0, person_id: personId, model: m }, { initialization: true });
 	const { value } = await deps.ask<Refined>(

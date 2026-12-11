@@ -5,11 +5,10 @@
 // filtered by a trabajo (a message's trabajo, clicked); opened (#/agent/:id/chat/:c), the chat with the agent
 // slides in on the right. The list folds to a narrow column of avatars (remembered in this browser).
 // #/agent/:id/whatsapp[/<chat>] has all of them; #/agent/:id/job/:trabajo/conversaciones[/<chat>], a trabajo's.
-import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
 	ArrowLeft,
 	Briefcase,
-	ListFilter,
 	PanelLeftClose,
 	PanelLeftOpen,
 	X,
@@ -40,25 +39,24 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
-import {
-	DropdownMenu,
-	DropdownMenuContent,
-	DropdownMenuRadioGroup,
-	DropdownMenuRadioItem,
-	DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useSlidePhase } from '@/lib/use-slide-phase';
 import { Textarea } from '@/components/ui/textarea';
 import { ChannelBadge } from '@/components/channel-icon';
 import { initials, useSimChats } from '@/components/whatsapp-simulator';
 import { clearFresh, isFresh } from '@/lib/left-panels';
+import { jumpTo, takeJump } from '@/lib/chat-jump';
 
+type Who = { key: string; name: string };
 type ChatRow = {
+	/** A WhatsApp chat (g:/e:/d:, s… simulated) or a web conversation (c:<id>). */
 	id: string;
-	/** external: one to one (the server lists old direct guests' chats as such). */
-	kind: 'group' | 'external';
-	role: 'owner' | 'person' | 'guest' | 'external';
+	/** external: one to one (the server lists old direct guests' chats as such); web: a web conversation. */
+	kind: 'group' | 'external' | 'web';
+	role: 'owner' | 'person' | 'guest' | 'external' | 'web';
+	channel: 'whatsapp' | 'web';
+	who: Who | null;
+	conversation_id?: number;
 	name: string;
 	shown: string;
 	simulated: boolean;
@@ -85,7 +83,20 @@ const ROLE: Record<ChatRow['role'], string> = {
 	person: 'Persona de Agents · su grupo',
 	guest: 'Invitado · su grupo',
 	external: 'Contacto',
+	web: 'Web',
 };
+/** A message of Chat's search (server chat-list.ts). */
+type Hit = {
+	id: string;
+	chat: string;
+	title: string;
+	direction: 'in' | 'out';
+	author: string;
+	text: string;
+	at: number;
+	anchor: string;
+};
+type ListPage = { chats: ChatRow[]; next: number | null; people: Who[]; sim: boolean };
 const BACKFILL =
 	'Antes de este punto el historial se reconstruyó: lo que escribieron las personas y sus encargos están completos; de lo que el agente dijo en los grupos sólo quedaron sus primeras líneas, y lo que les mandó uno a uno no se guardaba.';
 
@@ -100,11 +111,6 @@ function when(ms: number) {
 	return d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
 }
 const time = (ms: number) => new Date(ms).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' });
-const fold = (s: string) =>
-	s
-		.normalize('NFD')
-		.replace(/\p{Diacritic}/gu, '')
-		.toLowerCase();
 
 const COMPACT = 'agents:chats-compact';
 const readCompact = () => {
@@ -114,7 +120,64 @@ const readCompact = () => {
 		return false;
 	}
 };
-const FILTERS: Record<'all' | 'real' | 'sim', string> = { all: 'Todos', real: 'Reales', sim: 'Simulados' };
+const PAGE = 30;
+
+/** Case and accents aside, keeping each character where it was (only combining marks go, not «·»). */
+const same = (s: string) =>
+	s
+		.normalize('NFC')
+		.split('')
+		.map(
+			(ch) =>
+				ch
+					.normalize('NFD')
+					.replace(/[\u0300-\u036f]/g, '')
+					.toLowerCase()
+					.slice(0, 1) || ch,
+		)
+		.join('');
+/** The text with what matches the search marked (accents and case aside), as WhatsApp's results. */
+function marked(text: string, q: string) {
+	const needle = same(q.trim());
+	if (!needle) return text;
+	const hay = same(text);
+	const out: ReactNode[] = [];
+	let from = 0;
+	for (let i = hay.indexOf(needle); i >= 0 && out.length < 20; i = hay.indexOf(needle, i + needle.length)) {
+		if (i > from) out.push(text.slice(from, i));
+		out.push(<mark key={i}>{text.slice(i, i + needle.length)}</mark>);
+		from = i + needle.length;
+	}
+	out.push(text.slice(from));
+	return out;
+}
+
+/** The value, once it stops changing for `ms`. */
+function useSettled<T>(value: T, ms: number) {
+	const [settled, setSettled] = useState(value);
+	useEffect(() => {
+		const t = setTimeout(() => setSettled(value), ms);
+		return () => clearTimeout(t);
+	}, [value, ms]);
+	return settled;
+}
+
+/** Calls `onSeen` when the element scrolls into view (the end of a list: its next page). */
+function useSeen(onSeen: () => void, active: boolean) {
+	const ref = useRef<HTMLDivElement>(null);
+	const latest = useRef(onSeen);
+	latest.current = onSeen;
+	useEffect(() => {
+		const el = ref.current;
+		if (!el || !active) return;
+		const io = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && latest.current(), {
+			rootMargin: '200px',
+		});
+		io.observe(el);
+		return () => io.disconnect();
+	}, [active]);
+	return ref;
+}
 
 export function AgentChats({
 	agentId,
@@ -144,6 +207,7 @@ export function AgentChats({
 	children?: ReactNode;
 }) {
 	const [chats, setChats] = useState<ChatRow[] | null>(null);
+	const [next, setNext] = useState<number | null>(null);
 	// Without a page holding it, the filter lives here.
 	const [picked, setPicked] = useState<number | null>(null);
 	const trabajo = conversationId ?? (onTrabajo ? trabajoFilter : picked) ?? undefined;
@@ -153,7 +217,8 @@ export function AgentChats({
 	};
 	const [error, setError] = useState('');
 	const [query, setQuery] = useState('');
-	const [filter, setFilter] = useState<'all' | 'real' | 'sim'>('all');
+	const q = useSettled(query.trim(), 250);
+	const searching = q.length >= 2;
 	// The list, expanded or a narrow column of avatars; remembered in this browser.
 	// Folded for a just-created agent's first job (lib/left-panels.ts).
 	const [compact, setCompact] = useState(() => isFresh(agentId) || readCompact());
@@ -167,13 +232,29 @@ export function AgentChats({
 			}
 			return !v;
 		});
+	const listUrl = (extra: Record<string, string | number | undefined>) => {
+		const params = new URLSearchParams();
+		const all = {
+			conversation: trabajo,
+			q: q || undefined,
+			...extra,
+		};
+		for (const [k, v] of Object.entries(all)) if (v !== undefined && v !== '') params.set(k, String(v));
+		return `/agents/${agentId}/chats?${params}`;
+	};
+	// Its first pages, refreshed every 5 s as many as are loaded (a page scrolled to stays).
+	const loadedCount = useRef(PAGE);
+	const filtersKey = `${agentId}|${trabajo ?? ''}|${q}`;
 	useEffect(() => {
 		let gone = false;
+		loadedCount.current = PAGE;
+		setChats(null);
 		const load = () =>
-			api<{ chats: ChatRow[] }>(`/agents/${agentId}/chats${trabajo ? `?conversation=${trabajo}` : ''}`)
+			api<ListPage>(listUrl({ limit: loadedCount.current }))
 				.then((r) => {
 					if (gone) return;
 					setChats(r.chats);
+					setNext(r.next);
 					setError('');
 				})
 				.catch((e) => !gone && setError((e as Error).message));
@@ -183,17 +264,80 @@ export function AgentChats({
 			gone = true;
 			clearInterval(timer);
 		};
-	}, [agentId, trabajo]);
-	const anySim = !!chats?.some((c) => c.simulated);
-	const shown = useMemo(() => {
-		const q = fold(query.trim());
-		return (chats ?? []).filter(
-			(c) =>
-				(filter === 'all' || (filter === 'sim') === c.simulated) &&
-				(!q || fold(`${c.name} ${c.last?.text ?? ''}`).includes(q)),
-		);
-	}, [chats, query, filter]);
-	const open = pinnedOpen ? null : (chats?.find((c) => c.id === chat) ?? null);
+	}, [filtersKey]);
+	const loadingMore = useRef(false);
+	const more = () => {
+		if (next === null || loadingMore.current) return;
+		loadingMore.current = true;
+		api<ListPage>(listUrl({ before: next, limit: PAGE }))
+			.then((r) => {
+				setChats((cur) => {
+					const merged = [...(cur ?? []), ...r.chats.filter((c) => !cur?.some((x) => x.id === c.id))];
+					loadedCount.current = Math.max(PAGE, merged.length);
+					return merged;
+				});
+				setNext(r.next);
+			})
+			.catch((e) => setError((e as Error).message))
+			.finally(() => (loadingMore.current = false));
+	};
+	const moreRef = useSeen(more, next !== null && !compact);
+	// Searching: its messages that say it, across its chats, paged as it scrolls.
+	const [hits, setHits] = useState<Hit[] | null>(null);
+	const [hitsNext, setHitsNext] = useState<number | null>(null);
+	useEffect(() => {
+		setHits(null);
+		setHitsNext(null);
+		if (!searching) return;
+		let gone = false;
+		api<{ hits: Hit[]; next: number | null }>(`/agents/${agentId}/messages/search?q=${encodeURIComponent(q)}`)
+			.then((r) => {
+				if (gone) return;
+				setHits(r.hits);
+				setHitsNext(r.next);
+			})
+			.catch((e) => !gone && setError((e as Error).message));
+		return () => {
+			gone = true;
+		};
+	}, [agentId, q, searching]);
+	const loadingHits = useRef(false);
+	const moreHits = () => {
+		if (hitsNext === null || loadingHits.current) return;
+		loadingHits.current = true;
+		api<{ hits: Hit[]; next: number | null }>(
+			`/agents/${agentId}/messages/search?q=${encodeURIComponent(q)}&before=${hitsNext}`,
+		)
+			.then((r) => {
+				setHits((cur) => [...(cur ?? []), ...r.hits.filter((h) => !cur?.some((x) => x.id === h.id))]);
+				setHitsNext(r.next);
+			})
+			.catch((e) => setError((e as Error).message))
+			.finally(() => (loadingHits.current = false));
+	};
+	const moreHitsRef = useSeen(moreHits, hitsNext !== null && !compact);
+	/** A row or a result, picked: a web conversation opens in Chat; a WhatsApp chat, here. */
+	const openRow = (id: string, anchor?: string) => {
+		if (anchor) jumpTo(id, anchor);
+		const conv = id.match(/^c:(\d+)$/)?.[1];
+		if (conv) location.hash = `#/agent/${agentId}/chat/${conv}`;
+		else onChat(id);
+	};
+	const shown = chats ?? [];
+	// The chat open, also when it is not on a loaded page (a search result, a link): fetched alone.
+	const [alone, setAlone] = useState<ChatRow | null>(null);
+	const listed = chats?.find((c) => c.id === chat) ?? null;
+	useEffect(() => {
+		if (!chat || listed || pinnedOpen || !chats) return;
+		let gone = false;
+		api<ListPage>(`/agents/${agentId}/chats?id=${encodeURIComponent(chat)}`)
+			.then((r) => !gone && setAlone(r.chats[0] ?? null))
+			.catch(() => {});
+		return () => {
+			gone = true;
+		};
+	}, [agentId, chat, !!listed, pinnedOpen, !!chats]);
+	const open = pinnedOpen ? null : (listed ?? (alone?.id === chat ? alone : null));
 	// The open chat is a screen that slides in over the pane, and out on going back.
 	const paneOpen = !!(open || pinnedOpen);
 	const slide = useSlidePhase(paneOpen);
@@ -226,31 +370,6 @@ export function AgentChats({
 			<TooltipContent side="right">{name}</TooltipContent>
 		</Tooltip>
 	);
-	const filterMenu = anySim && (
-		<DropdownMenu>
-			<DropdownMenuTrigger asChild>
-				<Button
-					variant="outline"
-					size={filter === 'all' ? 'icon' : 'default'}
-					className="shrink-0"
-					aria-label={`Filtrar chats: ${FILTERS[filter]}`}
-					title="Filtrar chats"
-				>
-					<ListFilter aria-hidden="true" />
-					{filter !== 'all' && <span>{FILTERS[filter]}</span>}
-				</Button>
-			</DropdownMenuTrigger>
-			<DropdownMenuContent align="end">
-				<DropdownMenuRadioGroup value={filter} onValueChange={(v) => setFilter(v as typeof filter)}>
-					{(Object.keys(FILTERS) as (keyof typeof FILTERS)[]).map((f) => (
-						<DropdownMenuRadioItem key={f} value={f}>
-							{FILTERS[f]}
-						</DropdownMenuRadioItem>
-					))}
-				</DropdownMenuRadioGroup>
-			</DropdownMenuContent>
-		</DropdownMenu>
-	);
 	const compactToggle = (
 		<Button
 			variant="ghost"
@@ -277,6 +396,54 @@ export function AgentChats({
 			</button>
 		</span>
 	);
+	/** One chat of the list: a WhatsApp chat or a web conversation, its name marked while searching. */
+	const rowOf = (c: ChatRow) => (
+		<li key={c.id}>
+			{tip(
+				c.name,
+				<button
+					type="button"
+					className="chats-row"
+					aria-current={c.id === chat ? 'true' : undefined}
+					aria-label={compact ? c.name : undefined}
+					onClick={() => openRow(c.id)}
+				>
+					<span className="chats-avatar">
+						<span className={cn('encargo-avatar', c.simulated && 'is-sim')} aria-hidden="true">
+							{initials(c.name)}
+						</span>
+						<ChannelBadge origin={c.channel} />
+						{compact && c.active && <span className="chats-dot" aria-hidden="true" />}
+					</span>
+					<span className="chats-label min-w-0 flex-1">
+						<span className="chats-row-top">
+							<span className="chats-row-name">{searching ? marked(c.name, q) : c.name}</span>
+							{c.last && <span className="chats-row-when">{when(c.last.at)}</span>}
+						</span>
+						<span className="chats-row-bottom">
+							<span className="chats-row-last">
+								{c.last?.direction === 'out' && <CheckCheck aria-label="El agente:" />}
+								<span className="truncate">
+									{c.last
+										? `${c.last.direction === 'in' && c.kind === 'group' && c.last.author !== c.name ? `${c.last.author}: ` : ''}${c.last.text}`
+										: c.channel === 'web'
+											? c.shown
+											: 'Sin mensajes'}
+								</span>
+							</span>
+							{c.simulated && <FlaskConical className="chats-row-sim" aria-label="Simulado" />}
+							{c.active &&
+								(c.channel === 'web' ? (
+									<LoaderCircle className="chats-row-encargo animate-spin" aria-label="Trabajando" />
+								) : (
+									<Handshake className="chats-row-encargo" aria-label="Encargo activo" />
+								))}
+						</span>
+					</span>
+				</button>,
+			)}
+		</li>
+	);
 	return (
 		<div className="chats" data-open={paneOpen ? '' : undefined} data-compact={compact || undefined}>
 			<aside className="chats-list" aria-label="Chats">
@@ -294,7 +461,6 @@ export function AgentChats({
 									className="pl-8"
 								/>
 							</div>
-							{filterMenu}
 						</div>
 						{compactToggle}
 					</div>
@@ -306,8 +472,7 @@ export function AgentChats({
 					</p>
 				)}
 				{pinned &&
-					!query.trim() &&
-					filter !== 'sim' &&
+					!searching &&
 					tip(
 						pinned.title,
 						<a
@@ -345,59 +510,70 @@ export function AgentChats({
 					<p role="status" className="muted small px-3 py-2">
 						{compact ? '…' : 'Cargando sus chats…'}
 					</p>
+				) : searching && !compact ? (
+					<div className="chats-results">
+						{shown.length > 0 && (
+							<>
+								<p className="chats-section">Chats</p>
+								<ul className="chats-rows">{shown.map(rowOf)}</ul>
+								<div ref={moreRef} aria-hidden="true" />
+							</>
+						)}
+						{/* Its messages, from all of its chats (also while a trabajo filters the chats above). */}
+						<>
+							<p className="chats-section">Mensajes</p>
+							{!hits ? (
+								<p role="status" className="muted small px-3 py-2">
+									Buscando…
+								</p>
+							) : !hits.length ? (
+								<p className="muted small px-3 py-2">Ningún mensaje dice «{q}».</p>
+							) : (
+								<ul className="chats-rows">
+									{hits.map((h) => (
+										<li key={h.id}>
+											<button type="button" className="chats-row chats-hit" onClick={() => openRow(h.chat, h.anchor)}>
+												<span className="chats-label min-w-0 flex-1">
+													<span className="chats-row-top">
+														<span className="chats-row-name">{h.title}</span>
+														<span className="chats-row-when">{when(h.at)}</span>
+													</span>
+													<span className="chats-hit-text">
+														{h.direction === 'out' && <CheckCheck aria-label="El agente:" />}
+														<span>
+															{h.author && h.direction === 'in' && h.author !== h.title ? `${h.author}: ` : ''}
+															{marked(h.text, q)}
+														</span>
+													</span>
+												</span>
+											</button>
+										</li>
+									))}
+								</ul>
+							)}
+							<div ref={moreHitsRef} aria-hidden="true" />
+						</>
+					</div>
 				) : !shown.length ? (
 					!compact && (
 						<p className="muted small px-3 py-2">
-							{chats.length
+							{searching
 								? 'Ningún chat coincide.'
 								: trabajo
 									? 'En este trabajo el agente no ha hablado por WhatsApp con nadie.'
-									: 'El agente todavía no ha hablado por WhatsApp con nadie.'}
+									: 'El agente todavía no ha hablado con nadie por WhatsApp ni por la web.'}
 						</p>
 					)
 				) : (
-					<ul className="chats-rows">
-						{shown.map((c) => (
-							<li key={c.id}>
-								{tip(
-									c.name,
-									<button
-										type="button"
-										className="chats-row"
-										aria-current={c.id === chat ? 'true' : undefined}
-										aria-label={compact ? c.name : undefined}
-										onClick={() => onChat(c.id)}
-									>
-										<span className="chats-avatar">
-											<span className={cn('encargo-avatar', c.simulated && 'is-sim')} aria-hidden="true">
-												{initials(c.name)}
-											</span>
-											<ChannelBadge origin="whatsapp" />
-											{compact && c.active && <span className="chats-dot" aria-hidden="true" />}
-										</span>
-										<span className="chats-label min-w-0 flex-1">
-											<span className="chats-row-top">
-												<span className="chats-row-name">{c.name}</span>
-												{c.last && <span className="chats-row-when">{when(c.last.at)}</span>}
-											</span>
-											<span className="chats-row-bottom">
-												<span className="chats-row-last">
-													{c.last?.direction === 'out' && <CheckCheck aria-label="El agente:" />}
-													<span className="truncate">
-														{c.last
-															? `${c.last.direction === 'in' && c.kind === 'group' && c.last.author !== c.name ? `${c.last.author}: ` : ''}${c.last.text}`
-															: 'Sin mensajes'}
-													</span>
-												</span>
-												{c.simulated && <FlaskConical className="chats-row-sim" aria-label="Simulado" />}
-												{c.active && <Handshake className="chats-row-encargo" aria-label="Encargo activo" />}
-											</span>
-										</span>
-									</button>,
-								)}
-							</li>
-						))}
-					</ul>
+					<>
+						<ul className="chats-rows">{shown.map(rowOf)}</ul>
+						<div ref={moreRef} aria-hidden="true" />
+						{next !== null && !compact && (
+							<p role="status" className="muted small px-3 py-2">
+								Cargando más…
+							</p>
+						)}
+					</>
 				)}
 			</aside>
 			<section className="chats-pane" aria-label={open ? `Chat con ${open.name}` : 'Chat'}>
@@ -473,7 +649,9 @@ function ChatThread({
 		};
 	}, [agentId, chat.id, version]);
 	const visible = whole || !conversationId ? lines : lines.filter((l) => l.conversation_id === conversationId);
+	// To the end as lines come; to a search result's line once it shows (lib/chat-jump.ts).
 	useEffect(() => {
+		if (thread.current && takeJump(chat.id, thread.current)) return;
 		thread.current?.scrollTo({ top: thread.current.scrollHeight });
 	}, [visible.length, typing]);
 	const day = (ms: number) => new Date(ms).toDateString();
@@ -557,7 +735,10 @@ function ChatThread({
 										)}
 									</p>
 								)}
-								<div className={`encargo-row ${ours ? 'is-ours' : 'is-theirs'} ${grouped ? 'is-grouped' : ''}`}>
+								<div
+									className={`encargo-row ${ours ? 'is-ours' : 'is-theirs'} ${grouped ? 'is-grouped' : ''}`}
+									data-mid={`line:${m.id}`}
+								>
 									{!ours && (
 										<span className="encargo-avatar is-small" aria-hidden="true">
 											{grouped ? '' : initials(m.author)}

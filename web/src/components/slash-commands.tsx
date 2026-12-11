@@ -4,7 +4,7 @@
 // Typing after «/» searches every category, with a title per category when several match.
 // Skills, MCP and recipes come from lib/agent-commands.ts. Picking a skill leaves «/skill:<name> » first in the
 // composer (pi loads those skills and the harness tells the agent what that prefix means); an MCP server or a
-// recipe leaves its words where «/» was; /reload (Comandos) runs.
+// recipe leaves its words where «/» was; /reload and /clear (Comandos) run.
 import { Fragment, useEffect, useMemo, useRef } from 'react';
 import {
 	ComposerPrimitive,
@@ -17,39 +17,48 @@ import type { Harness } from '@/api';
 import { SLASH_KINDS, useAgentCommands, type SlashItem } from '@/lib/agent-commands';
 
 type Kind = SlashItem['kind'] | 'command';
-/** Comandos last: /reload stops a live run, so a bare «/» + Enter never picks it (it enters Skills). */
+/** Comandos last: /reload and /clear stop a live run, so a bare «/» + Enter never picks it (it enters Skills). */
 const CATEGORIES: { kind: Kind; label: string; icon: LucideIcon; empty: string }[] = [
 	...SLASH_KINDS,
 	{ kind: 'command', label: 'Comandos', icon: Terminal, empty: 'Sin comandos.' },
 ];
-const RELOAD: TriggerItem = {
-	id: 'reload',
-	type: 'command',
-	label: '/reload',
-	description: 'Recargar la configuración vigente (contrato, herramientas, MCP); reinicia el turno en curso',
-};
+const COMMANDS: TriggerItem[] = [
+	{
+		id: 'reload',
+		type: 'command',
+		label: '/reload',
+		description: 'Recargar la configuración vigente (contrato, herramientas, MCP); reinicia el turno en curso',
+	},
+	{
+		id: 'clear',
+		type: 'command',
+		label: '/clear',
+		description: 'Reiniciar el contexto del agente en esta conversación; el historial se queda',
+	},
+];
+export type WorkCommand = 'reload' | 'clear';
 
 export function useWorkCommands({
 	agentId,
 	harness,
-	onReload,
+	onCommand,
 	onSkill,
 	onInsert,
 }: {
 	agentId: number;
 	harness?: Harness;
-	onReload: () => void;
+	onCommand: (command: WorkCommand) => void;
 	onSkill: (name: string) => void;
 	/** An MCP server's or a recipe's words, where «/» was (the menu already removed what was typed). */
 	onInsert: (text: string) => void;
 }) {
 	const commands = useAgentCommands(agentId, harness);
-	const latest = useRef({ commands, onReload, onSkill, onInsert });
-	latest.current = { commands, onReload, onSkill, onInsert };
+	const latest = useRef({ commands, onCommand, onSkill, onInsert });
+	latest.current = { commands, onCommand, onSkill, onInsert };
 	const adapter = useMemo<TriggerAdapter>(() => {
 		const items = (kind: Kind): TriggerItem[] =>
 			kind === 'command'
-				? [RELOAD]
+				? COMMANDS
 				: commands
 						.filter((c) => c.kind === kind)
 						.map((c) => ({ id: c.id, type: c.kind, label: c.label, description: c.description }));
@@ -63,8 +72,8 @@ export function useWorkCommands({
 		() => ({
 			removeOnExecute: true,
 			onExecute: (item: TriggerItem) => {
-				const { commands, onReload, onSkill, onInsert } = latest.current;
-				if (item.type === 'command') return onReload();
+				const { commands, onCommand, onSkill, onInsert } = latest.current;
+				if (item.type === 'command') return onCommand(item.id as WorkCommand);
 				if (item.type === 'skill') return onSkill(item.id.replace(/^skill:/, ''));
 				const found = commands.find((c) => c.id === item.id);
 				if (found) onInsert(found.insert);
@@ -73,7 +82,7 @@ export function useWorkCommands({
 		[],
 	);
 	const counts = useMemo(() => {
-		const n: Record<string, number> = { command: 1 };
+		const n: Record<string, number> = { command: COMMANDS.length };
 		for (const c of commands) n[c.kind] = (n[c.kind] ?? 0) + 1;
 		return n;
 	}, [commands]);

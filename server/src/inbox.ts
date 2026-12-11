@@ -331,8 +331,7 @@ async function routeOnce(agentId: number) {
 				continue;
 			}
 			try {
-				await checkRunnable(agent);
-				await startRun(agent, m.id, 10);
+				await startRun({ ...agent, runModel: await checkRunnable(agent) }, m.id, 10);
 			} catch (err) {
 				if (err instanceof ComputerUpdating) return; // Reserved after the precheck: keep the original message pending.
 				if (err instanceof ProxyUnreachable && (await waitForProxy(agentId, m.id, err))) return;
