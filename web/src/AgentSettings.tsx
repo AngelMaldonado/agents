@@ -38,6 +38,7 @@ export function AgentSettings({
 	onChanged,
 	onDeleted,
 	tab: wanted,
+	item,
 	backHref,
 	shareAt,
 }: {
@@ -49,6 +50,8 @@ export function AgentSettings({
 	onChanged: () => void;
 	onDeleted: () => void;
 	tab?: AgentSettingsTab;
+	/** Aprendizajes: the lesson to open (#/agent/:id/ajustes/aprendizajes/:lesson). */
+	item?: number;
 	/** Where «Volver» goes: the view Ajustes was opened from. */
 	backHref: string;
 	/** «Compartir» (the header's or the sidebar's): a new value shows General at its Compartir section. */
@@ -130,7 +133,7 @@ export function AgentSettings({
 			)}
 			{mine && visited.has('aprendizajes') && (
 				<SettingsPanel value="aprendizajes" active={tab}>
-					<AgentLessons agentId={agent.id} mine={mine} />
+					<AgentLessons agentId={agent.id} mine={mine} focus={tab === 'aprendizajes' ? item : undefined} />
 				</SettingsPanel>
 			)}
 			{mine && visited.has('historial') && (

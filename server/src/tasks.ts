@@ -1040,6 +1040,14 @@ async function finish(runId: number, end: End): Promise<Status | null> {
 	);
 	// Messages that waited for this run to end (a new conversation, a lost follow-up) go now.
 	requestRoute(t.agent_id);
+	// A turn of the Principal ended: what its owner said there may be a note (a trabajo's, when it closes).
+	if (
+		await row(
+			"select 1 from runs r join conversations c on c.id = r.conversation_id where r.id = $1 and c.is_default and r.kind = 'task'",
+			[runId],
+		)
+	)
+		void lessons.reflectSoon(t.agent_id);
 	return status;
 }
 
@@ -1478,26 +1486,50 @@ function onSupervisor(l: Live, raw: string) {
 				break;
 			}
 			case 'memory': {
-				// learn: a lesson it saves while it works (Aprendizajes). Older images still send mem_save
-				// (kept as a lesson) and mem_search/mem_forget, which are gone.
+				// Aprendizajes (lessons.ts, BW-30 M9): learn saves a procedure; remember keeps its owner's lasting
+				// facts as notes (only from its owner's messages, cited); forget archives what its owner asks to
+				// forget; recall searches them. Older images send mem_save (kept as a procedure).
 				const op = String(msg.op ?? '');
 				const args = (msg.args ?? {}) as Record<string, unknown>;
 				const run = await row<{ agent_id: number; conversation_id: number }>(
 					'select agent_id, conversation_id from runs where id = $1',
 					[ref.id],
 				);
-				const result =
-					!run || (op !== 'learn' && op !== 'save')
-						? {
-								ok: false,
-								error: 'Tu memoria ahora son tus aprendizajes: guarda con learn; tu playbook ya trae lo que sirve.',
-							}
-						: await lessons.learn(
-								run.agent_id,
-								run.conversation_id,
-								op === 'learn' ? args.aprendizaje : [args.titulo, args.contenido].filter(Boolean).join(': '),
-							);
-				if (result.ok) await event(ref, 'system', { message: 'Guardó un aprendizaje.' });
+				let result: { ok: boolean; error?: string; [k: string]: unknown };
+				try {
+					result = !run
+						? { ok: false, error: 'Esta corrida ya no existe.' }
+						: op === 'learn' || op === 'save'
+							? await lessons.learn(run.agent_id, run.conversation_id, {
+									titulo: args.titulo,
+									pasos: args.pasos ?? args.contenido,
+									aprendizaje: args.aprendizaje,
+								})
+							: op === 'remember'
+								? await lessons.remember(ref.id, args)
+								: op === 'forget'
+									? await lessons.forget(ref.id, args)
+									: op === 'recall'
+										? await lessons.recall(run.agent_id, args)
+										: { ok: false, error: `No existe «${op}»: usa learn, remember, forget o recall.` };
+				} catch (err) {
+					console.error(`memoria (${op}) de la corrida ${ref.id}:`, (err as Error).message);
+					result = { ok: false, error: 'No se pudo ahora; no lo repitas en este turno.' };
+				}
+				if (result.ok && op !== 'recall') {
+					const saved = Array.isArray(result.guardadas) ? result.guardadas.length : 0;
+					const gone = Array.isArray(result.olvidadas) ? result.olvidadas.length : 0;
+					await event(ref, 'system', {
+						message:
+							op === 'remember'
+								? saved
+									? `Guardó ${saved} ${saved === 1 ? 'nota' : 'notas'} de lo que le dijiste.`
+									: 'No había nada duradero que guardar.'
+								: op === 'forget'
+									? `Olvidó ${gone} ${gone === 1 ? 'aprendizaje' : 'aprendizajes'}.`
+									: 'Guardó un procedimiento.',
+					});
+				}
 				l.sup?.send(JSON.stringify({ t: 'memory_res', id: msg.id, result }));
 				break;
 			}

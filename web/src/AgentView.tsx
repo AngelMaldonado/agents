@@ -111,6 +111,7 @@ const JOB_TAB_LABEL: Record<JobTab, string> = {
 	saga: 'Saga',
 	conversaciones: 'Conversaciones',
 	encargos: 'Encargos',
+	aprendizajes: 'Aprendizajes',
 };
 type Resource = 'browser' | 'terminal' | 'desktop';
 const RESOURCES: Record<Resource, { label: string; hint: string; icon: LucideIcon }> = {
@@ -147,6 +148,7 @@ export function AgentView({
 	artifact = null,
 	section,
 	settingsTab,
+	settingsItem,
 }: {
 	agent: Agent;
 	me: Person;
@@ -170,6 +172,8 @@ export function AgentView({
 	/** #/agent/:id/artefactos|programado|apps|canales|boveda|trabajos|ajustes[/<tab>]: that section of its sidebar. */
 	section?: PageSection;
 	settingsTab?: AgentSettingsTab;
+	/** #/agent/:id/ajustes/aprendizajes/:lesson: that lesson opened. */
+	settingsItem?: number;
 	/** Goes to another view of this agent: '' (Chat), '/chat/<id>', '/job/<id>', '/browser', '/<section>'. */
 	onRoute: (suffix: string) => void;
 }) {
@@ -869,6 +873,7 @@ export function AgentView({
 								onBack();
 							}}
 							tab={lastSettingsTab.current}
+							item={settingsItem}
 							backHref={`#/agent/${agent.id}${suffixOf(lastView.current)}`}
 							shareAt={shareAt}
 						/>

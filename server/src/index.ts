@@ -661,13 +661,14 @@ app.get('/api/agents/:id/rank', async (c) => {
 	if (!a) return c.json({ error: 'No es tuyo.' }, 404);
 	return c.json({ rank: await (await import('./evaluations')).rank(a.id) });
 });
-// Aprendizajes: what it learned by itself after each trabajo; its owner pins or deletes them.
+// Aprendizajes (lessons.ts, BW-30 M9): its notes (its owner's facts, with their quotes) and procedures; its owner
+// adds a note, edits, confirms, forgets (archived), brings back and deletes; each shows the trabajos it was in.
 app.get('/api/agents/:id/lessons', async (c) => {
 	const a = await ownAgent(c);
 	if (!a) return c.json({ error: 'No es tuyo.' }, 404);
 	return c.json({ lessons: await lessons.list(a.id) });
 });
-// Aprender: its owner teaches it something, from a trabajo (pinned, shown on that trabajo).
+// A note its owner writes (Confirmado), from Aprendizajes or from a trabajo (shown on that trabajo).
 app.post('/api/agents/:id/lessons', async (c) => {
 	const a = await ownAgent(c);
 	if (!a) return c.json({ error: 'No es tuyo.' }, 404);
@@ -695,6 +696,32 @@ app.post('/api/agents/:id/lessons/delete', async (c) => {
 		return fail(c, err);
 	}
 });
+app.put('/api/agents/:id/lessons/:lesson', async (c) => {
+	const a = await ownAgent(c);
+	if (!a) return c.json({ error: 'No es tuyo.' }, 404);
+	try {
+		await lessons.edit(a.id, Number(c.req.param('lesson')), await c.req.json().catch(() => ({})));
+		return c.json({ lessons: await lessons.list(a.id) });
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+app.post('/api/agents/:id/lessons/:lesson/:action{confirm|forget|restore}', async (c) => {
+	const a = await ownAgent(c);
+	if (!a) return c.json({ error: 'No es tuyo.' }, 404);
+	try {
+		const id = Number(c.req.param('lesson'));
+		const action = c.req.param('action');
+		await (action === 'confirm'
+			? lessons.confirm(a.id, id)
+			: action === 'forget'
+				? lessons.forgetByOwner(a.id, id)
+				: lessons.restore(a.id, id));
+		return c.json({ lessons: await lessons.list(a.id) });
+	} catch (err) {
+		return fail(c, err);
+	}
+});
 app.delete('/api/agents/:id/lessons/:lesson', async (c) => {
 	const a = await ownAgent(c);
 	if (!a) return c.json({ error: 'No es tuyo.' }, 404);
@@ -705,12 +732,12 @@ app.delete('/api/agents/:id/lessons/:lesson', async (c) => {
 		return fail(c, err);
 	}
 });
-app.put('/api/agents/:id/lessons/:lesson/pin', async (c) => {
+// «Usado en»: the trabajos that carried it in their playbook.
+app.get('/api/agents/:id/lessons/:lesson/used', async (c) => {
 	const a = await ownAgent(c);
 	if (!a) return c.json({ error: 'No es tuyo.' }, 404);
 	try {
-		await lessons.pin(a.id, Number(c.req.param('lesson')), (await c.req.json().catch(() => ({})))?.on === true);
-		return c.json({ lessons: await lessons.list(a.id) });
+		return c.json({ trabajos: await lessons.usedIn(a.id, Number(c.req.param('lesson'))) });
 	} catch (err) {
 		return fail(c, err);
 	}

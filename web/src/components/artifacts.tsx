@@ -269,16 +269,11 @@ function PreviewContent({ preview: p }: { preview: Preview }) {
 						HTML aislado: sin scripts, formularios, navegación ni recursos externos.
 					</p>
 					<div className="flex shrink-0 gap-1" role="group" aria-label="Vista del HTML">
-						<Button
-							size="xs"
-							variant={code ? 'ghost' : 'secondary'}
-							aria-pressed={!code}
-							onClick={() => setCode(false)}
-						>
+						<Button size="xs" variant={code ? 'ghost' : 'outline'} aria-pressed={!code} onClick={() => setCode(false)}>
 							<Eye aria-hidden="true" />
 							Vista
 						</Button>
-						<Button size="xs" variant={code ? 'secondary' : 'ghost'} aria-pressed={code} onClick={() => setCode(true)}>
+						<Button size="xs" variant={code ? 'outline' : 'ghost'} aria-pressed={code} onClick={() => setCode(true)}>
 							<Code2 aria-hidden="true" />
 							Código
 						</Button>

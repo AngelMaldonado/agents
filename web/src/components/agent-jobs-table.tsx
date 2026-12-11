@@ -7,6 +7,7 @@ import {
 	ArrowDown,
 	ArrowUp,
 	ArrowUpDown,
+	BookMarked,
 	Bot,
 	BriefcaseBusiness,
 	CalendarClock,
@@ -89,6 +90,7 @@ const COLUMNS: { label: string; sort?: JobSort; className?: string }[] = [
 	{ label: 'Estado', sort: 'state' },
 	{ label: 'Origen', sort: 'origin' },
 	{ label: 'Quién lo pidió', sort: 'requester' },
+	{ label: 'Aprendió' },
 	{ label: 'Inicio', sort: 'started' },
 	{ label: 'Duración' },
 	{ label: 'Última actividad', sort: 'lastActivity' },
@@ -276,7 +278,7 @@ export function AgentJobsTable({ agentId }: { agentId: number }) {
 				<DropdownMenu>
 					<DropdownMenuTrigger asChild>
 						<Button
-							variant={filters ? 'secondary' : 'ghost'}
+							variant={filters ? 'outline' : 'ghost'}
 							size="sm"
 							aria-label={filters ? `Filtros: ${filters} activos` : 'Filtrar'}
 						>
@@ -441,6 +443,21 @@ export function AgentJobsTable({ agentId }: { agentId: number }) {
 													{c.requester ? (c.requester.kind === 'owner' ? 'Tú' : c.requester.name) : '—'}
 												</span>
 											</span>
+										</TableCell>
+										<TableCell className="whitespace-nowrap tabular-nums">
+											{c.learned ? (
+												<a
+													href={`#/agent/${agentId}/job/${c.id}/aprendizajes`}
+													className="inline-flex items-center gap-1 text-foreground no-underline hover:underline"
+													title="Notas y procedimientos que salieron de este trabajo"
+													onClick={(e) => e.stopPropagation()}
+												>
+													<BookMarked className="size-3.5 text-muted-foreground" aria-hidden="true" />
+													{c.learned}
+												</a>
+											) : (
+												<span className="text-muted-foreground">—</span>
+											)}
 										</TableCell>
 										<TableCell className="whitespace-nowrap">{startText(c.started_at)}</TableCell>
 										<TableCell className="whitespace-nowrap tabular-nums">{duration(end(c) - c.started_at)}</TableCell>

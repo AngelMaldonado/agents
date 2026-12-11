@@ -2,8 +2,7 @@
 // (useJob), and how another agent evaluated it with the rubric (in a dialog).
 import { useEffect, useState } from 'react';
 import { CircleCheck, ClipboardCheck, BookMarked, LoaderCircle } from 'lucide-react';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { NEW_OPS, type PlaybookEntry, type Taught } from '@/components/job-playbook';
+import type { LessonView, PlaybookEntry, Taught } from '@/components/job-playbook';
 import { api, type Conversation } from '@/api';
 import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -45,8 +44,9 @@ type Evaluation = {
 type View = {
 	job: Job;
 	evaluation: Evaluation | null;
-	/** Its playbook (what its agent worked with) and what it taught (Aprendizajes). */
+	/** Its playbook (what its agent worked with), what came from it (as it is now) and what it taught (Aprendizajes). */
 	playbook?: PlaybookEntry[];
+	learned?: LessonView[];
 	taught?: Taught[];
 	canManage: boolean;
 	owner: boolean;
@@ -210,33 +210,14 @@ export function Evaluating() {
 	);
 }
 
-/** What the agent learned from this trabajo; nothing when it learned nothing. */
-export function Learned({ taught }: { taught?: Taught[] }) {
-	const lessons = [...new Set((taught ?? []).filter((t) => NEW_OPS.includes(t.op)).map((t) => t.text))];
-	if (!lessons.length) return null;
+/** What the agent learned from this trabajo (its «Aprendizajes» tab); nothing when it learned nothing. */
+export function Learned({ learned, onOpen }: { learned?: LessonView[]; onOpen: () => void }) {
+	const n = learned?.filter((l) => !l.archived_at).length ?? 0;
+	if (!n) return null;
 	return (
-		<Popover>
-			<PopoverTrigger asChild>
-				<button
-					type="button"
-					className="job-learned"
-					aria-label={`Aprendió ${lessons.length} ${lessons.length === 1 ? 'cosa' : 'cosas'}`}
-				>
-					<BookMarked aria-hidden="true" />
-					Aprendió {lessons.length}
-				</button>
-			</PopoverTrigger>
-			<PopoverContent className="w-80 text-sm" align="start">
-				<p className="font-medium">Lo que aprendió de este trabajo</p>
-				<ul className="mt-2 grid list-disc gap-1.5 pl-4 text-muted-foreground">
-					{lessons.map((l) => (
-						<li key={l}>{l}</li>
-					))}
-				</ul>
-				<p className="mt-2 text-2xs text-muted-foreground">
-					Entra a sus siguientes trabajos por su playbook. Lo ves y lo borras en la pestaña Aprendizajes.
-				</p>
-			</PopoverContent>
-		</Popover>
+		<button type="button" className="job-learned" onClick={onOpen} title="Ver lo que aprendió y lo que usó">
+			<BookMarked aria-hidden="true" />
+			Aprendió {n}
+		</button>
 	);
 }

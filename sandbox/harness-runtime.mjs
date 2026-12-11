@@ -61,7 +61,19 @@ export function prepareHarness(value, dir, granted = [], selfMaintenance = true)
 	const tools = [
 		...runtimeToolNames(h),
 		...(selfMaintenance
-			? ['self_maintenance', 'job_done', 'job_goal', 'task_plan', 'task_update', 'task_ask', 'task_list', 'learn']
+			? [
+					'self_maintenance',
+					'job_done',
+					'job_goal',
+					'task_plan',
+					'task_update',
+					'task_ask',
+					'task_list',
+					'learn',
+					'remember',
+					'forget',
+					'recall',
+				]
 			: []),
 		...mcp.map((s) => `${mcpPrefix(s.name)}*`),
 	];

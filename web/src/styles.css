@@ -608,9 +608,7 @@
 		@apply size-3.5;
 	}
 	.job-card-mark.is-learned {
-		@apply rounded-md px-1.5 py-0.5 font-medium;
-		background: color-mix(in oklab, var(--warning) 14%, transparent);
-		color: var(--warning-on-soft);
+		@apply rounded-md bg-muted px-1.5 py-0.5 font-medium text-foreground;
 	}
 	.job-card-title {
 		@apply line-clamp-2 text-sm font-medium;
@@ -1303,19 +1301,22 @@
 	.job-playbook-icon {
 		@apply mt-0.5 size-3.5 shrink-0 text-muted-foreground;
 	}
-	.job-playbook-icon.is-fijado,
+	.job-playbook-icon.is-confirmada,
 	.job-playbook-icon.is-good {
 		@apply text-primary;
 	}
 	.job-playbook-icon.is-relevante,
 	.job-playbook-icon.is-útil {
-		color: var(--warning-on-soft);
+		@apply text-foreground;
 	}
 	.job-playbook-icon.is-bad {
 		@apply text-destructive;
 	}
 	.job-playbook-meta {
 		@apply shrink-0 text-2xs text-muted-foreground;
+	}
+	.job-playbook-quote {
+		@apply text-xs text-muted-foreground;
 	}
 	.brain-section {
 		@apply flex min-w-0 items-center gap-1 rounded-card border bg-card pr-1 pl-2.5 transition-[opacity,border-color,box-shadow];
@@ -1502,12 +1503,10 @@
 	}
 	.job-learned {
 		@apply ml-1.5 inline-flex items-center gap-1 rounded-md border px-1.5 py-1 text-xs font-medium shadow-xs transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring;
-		border-color: color-mix(in oklab, var(--warning) 45%, transparent);
-		background: color-mix(in oklab, var(--warning) 12%, transparent);
-		color: var(--warning-on-soft);
+		@apply border-border bg-background text-foreground;
 	}
 	.job-learned:hover {
-		background: color-mix(in oklab, var(--warning) 20%, transparent);
+		@apply bg-muted;
 	}
 	.job-learned > svg {
 		@apply size-3.5;
@@ -1615,7 +1614,7 @@
 	}
 	.lessons-book-ribbon {
 		@apply absolute top-0 right-3 h-1/3 w-2.5;
-		background: #f2c14e;
+		background: color-mix(in oklab, white 85%, var(--book));
 		clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 80%, 0 100%);
 	}
 	/* What it says: above the book while it is lifted (from its left edge, so the first column is not cut);
@@ -1646,21 +1645,60 @@
 			transform: none;
 		}
 	}
-	.lessons-book[data-state='pinned'],
-	.lessons-state[data-state='pinned'] {
+	.lessons-book[data-state='confirmada'],
+	.lessons-state[data-state='confirmada'] {
 		--book: oklch(0.48 0.16 295);
 	}
-	.lessons-book[data-state='useful'],
-	.lessons-state[data-state='useful'] {
+	.lessons-book[data-state='aprendida'],
+	.lessons-state[data-state='aprendida'] {
 		--book: oklch(0.52 0.11 165);
 	}
-	.lessons-book[data-state='harmful'],
-	.lessons-state[data-state='harmful'] {
-		--book: oklch(0.56 0.16 15);
+	.lessons-book[data-state='mencionada'],
+	.lessons-state[data-state='mencionada'] {
+		--book: oklch(0.55 0.09 230);
 	}
-	.lessons-book[data-state='new'],
-	.lessons-state[data-state='new'] {
-		--book: oklch(0.48 0.04 260);
+	.lessons-book[data-state='procedimiento'],
+	.lessons-state[data-state='procedimiento'] {
+		--book: oklch(0.46 0.03 60);
+	}
+	.lessons-book[data-state='archivada'],
+	.lessons-state[data-state='archivada'] {
+		--book: oklch(0.55 0.02 260);
+	}
+	.lessons-book[data-state='archivada'] .lessons-book-cover {
+		opacity: 0.6;
+	}
+	/* Filters by state, above the shelf. */
+	.lessons-filters {
+		@apply flex flex-wrap gap-1;
+	}
+	.lessons-filters button {
+		@apply gap-1.5;
+	}
+	/* The owner's words a note came from, and the trabajos that used it. */
+	.lessons-quotes {
+		@apply grid gap-2;
+	}
+	.lessons-quote {
+		@apply grid gap-1 border-l-2 py-0.5 pl-3 text-sm;
+		border-color: var(--book, var(--border));
+	}
+	.lessons-quote footer {
+		@apply text-xs text-muted-foreground;
+	}
+	.lessons-used {
+		@apply grid max-h-40 gap-1 overflow-y-auto;
+		list-style: none;
+		padding-left: 0;
+	}
+	.lessons-used > li {
+		@apply flex min-w-0 items-baseline justify-between gap-3;
+	}
+	.lessons-used a {
+		@apply truncate;
+	}
+	.lessons-used span {
+		@apply shrink-0 whitespace-nowrap;
 	}
 	/* Its state in the opened lesson: the book's color and icon. */
 	.lessons-state {
@@ -2620,7 +2658,7 @@
 			),
 			radial-gradient(
 				ellipse 50% 40% at 70% 105%,
-				color-mix(in oklab, var(--secondary) 14%, transparent),
+				color-mix(in oklab, var(--primary) 10%, transparent),
 				transparent 70%
 			);
 	}

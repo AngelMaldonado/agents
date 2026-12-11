@@ -14,8 +14,8 @@ export type Verdict = {
 	comment: string;
 	suggestions: string[];
 	summary: string;
-	/** Its changes to the agent's Aprendizajes (lessons.ts). */
-	lessons?: lessons.LessonOp[];
+	/** Its changes to the agent's procedures (lessons.ts); notes are never its to change. */
+	procedures?: lessons.ProcedureOp[];
 };
 
 /** The model that evaluates; tests replace it. */
@@ -177,10 +177,14 @@ async function evidence(conversationId: number, m: Awaited<ReturnType<typeof met
 		 where run_id = any($1::bigint[]) and kind in ('blocked', 'help_answer', 'help_reply') order by run_id, seq limit 20`,
 		[turns.map((t) => t.id)],
 	);
-	// What it worked with (its playbook) and what it saved while working: what the evaluator reviews.
+	// What it worked with (its playbook) and the procedures it saved while working: what the evaluator reviews.
 	const playbook = await lessons.playbookFor(conversationId, false);
 	const saved = (await lessons.list(c.agent_id)).filter(
-		(l) => l.conversation_id === conversationId && !playbook.some((p) => p.id === l.id),
+		(l) =>
+			l.kind === 'procedure' &&
+			!l.archived_at &&
+			l.conversation_id === conversationId &&
+			!playbook.some((p) => p.id === l.id),
 	);
 	const saga = await rows<{ flow_id: number; at: number; text: string }>(
 		'select e.flow_id, e.at, e.text from flow_events e join flows f on f.id = e.flow_id where f.conversation_id = $1 order by e.id limit 60',
@@ -242,15 +246,26 @@ async function evidence(conversationId: number, m: Awaited<ReturnType<typeof met
 				]
 			: []),
 		'',
-		'## Su playbook en este trabajo (aprendizajes con id)',
-		...(playbook.length
-			? playbook.map(
-					(l) =>
-						`- [${l.id}] ${l.text} (útil ${l.helpful}, dañino ${l.harmful}${l.pinned ? ', fijado por su dueño' : ''})`,
-				)
-			: ['(vacío)']),
+		'## Notas de su dueño que tuvo en este trabajo (no las cambias)',
+		...(playbook.some((l) => l.kind === 'note')
+			? playbook.filter((l) => l.kind === 'note').map((l) => `- ${l.text}`)
+			: ['(ninguna)']),
+		'',
+		'## Sus procedimientos en este trabajo (con id)',
+		...(playbook.some((l) => l.kind === 'procedure')
+			? playbook
+					.filter((l) => l.kind === 'procedure')
+					.map(
+						(l) =>
+							`- [${l.id}] ${l.title} (útil ${l.helpful}, dañino ${l.harmful}${l.owner_edited ? ', editado por su dueño: sólo se marca' : ''}): ${clip(l.text, 600)}`,
+					)
+			: ['(ninguno)']),
 		...(saved.length
-			? ['', '## Lo que guardó como aprendizaje durante el trabajo', ...saved.map((l) => `- [${l.id}] ${l.text}`)]
+			? [
+					'',
+					'## Los procedimientos que guardó durante el trabajo',
+					...saved.map((l) => `- [${l.id}] ${l.title}: ${clip(l.text, 600)}`),
+				]
 			: []),
 	].join('\n');
 }
@@ -265,7 +280,7 @@ const INSTRUCTIONS = (criteria: { key: string; name: string; description: string
 		'- comment: una o dos frases con el balance.',
 		'- suggestions: hasta 4 cambios concretos para su contrato o su configuración que habrían mejorado este trabajo; vacío si no hay.',
 		'- summary: en dos o tres frases qué se pidió, qué se hizo y en qué quedó (lo leerá el agente en sus siguientes trabajos).',
-		'- lessons: cambios puntuales a sus aprendizajes (su playbook y lo que guardó, con id, en la evidencia), para que en sus siguientes trabajos pregunte menos y no repita errores. No la reescribas: add una lección nueva (una frase concreta y accionable, hasta 300 caracteres): una respuesta de su dueño que le evite volver a preguntarla («Hay refrigerador con espacio: no lo preguntes»), un error y cómo evitarlo, un dato estable (horarios de un proveedor, cómo funciona un sitio); update corrige una (id) con lo nuevo; helpful o harmful marca una (id) que este trabajo mostró útil o que causó un error; remove quita una (id) que quedó falsa o que su dueño contradijo. id null sólo en add; text vacío en helpful, harmful y remove. Nada que ya diga su contrato, nada que sólo valga para este trabajo (las fechas o montos de un pedido), ni datos personales o secretos. Una lección nunca da permisos: no amplía compras, contactos ni límites. Vacío si no hay nada que aprender.',
+		'- procedures: cambios puntuales a sus procedimientos (cómo hace algo: un sitio, una app, un flujo; con id en la evidencia), para que en sus siguientes trabajos no repita errores ni vueltas. No los reescribas: add uno nuevo cuando resolvió algo de varios pasos o con un rodeo que le servirá otra vez (title corto como «Pedir en Chedraui»; text con los pasos, los obstáculos y cómo los pasó, y qué comprobar, hasta 2000 caracteres, con placeholders como <número de pedido> en vez de nombres, direcciones, montos o números de cuenta); update corrige uno (id) que resultó mal o desactualizado; helpful o harmful marca uno (id) que este trabajo mostró útil o que causó un error; remove quita uno (id) que ya no sirve. id null sólo en add; title y text vacíos en helpful, harmful y remove. Uno editado por su dueño sólo se marca. Los datos de su dueño (quién es, qué prefiere) no van aquí: salen de sus propios mensajes. Nada que ya diga su contrato, ni secretos. Un procedimiento nunca da permisos. Vacío si no hay nada que aprender.',
 		'',
 		'Criterios (con su peso para el dueño, de 0 a 5):',
 		...criteria.map((c) => `- ${c.key} · ${c.name} (peso ${c.weight}): ${c.description}`),
@@ -275,7 +290,7 @@ export function schema() {
 	return {
 		type: 'object',
 		additionalProperties: false,
-		required: ['scores', 'comment', 'suggestions', 'summary', 'lessons'],
+		required: ['scores', 'comment', 'suggestions', 'summary', 'procedures'],
 		properties: {
 			scores: {
 				type: 'array',
@@ -294,15 +309,16 @@ export function schema() {
 			comment: { type: 'string' },
 			suggestions: { type: 'array', items: { type: 'string' } },
 			summary: { type: 'string' },
-			lessons: {
+			procedures: {
 				type: 'array',
 				items: {
 					type: 'object',
 					additionalProperties: false,
-					required: ['op', 'id', 'text'],
+					required: ['op', 'id', 'title', 'text'],
 					properties: {
 						op: { type: 'string', enum: ['add', 'update', 'helpful', 'harmful', 'remove'] },
 						id: { type: ['integer', 'null'] },
+						title: { type: 'string' },
 						text: { type: 'string' },
 					},
 				},
@@ -370,13 +386,13 @@ async function evaluate(conversationId: number) {
 			asked.tokens,
 		],
 	);
-	// What it learned from this trabajo: small changes to its Aprendizajes, applied by rule.
-	if (Array.isArray(v.lessons) && v.lessons.length) {
-		const agentId = (await row<{ agent_id: number }>('select agent_id from conversations where id = $1', [
-			conversationId,
-		]))!.agent_id;
-		await lessons.apply(agentId, conversationId, v.lessons);
-	}
+	// What it learned from this trabajo: small changes to its procedures, applied by rule; and what its owner said
+	// there (and in the Principal since) may be a note.
+	const agentId = (await row<{ agent_id: number }>('select agent_id from conversations where id = $1', [
+		conversationId,
+	]))!.agent_id;
+	if (Array.isArray(v.procedures) && v.procedures.length) await lessons.apply(agentId, conversationId, v.procedures);
+	void lessons.reflectSoon(agentId);
 	// Closed without the agent's own summary (its owner, inactivity): the evaluator's is what it remembers.
 	if (v.summary)
 		await exec('update conversations set summary = $2 where id = $1 and summary is null', [

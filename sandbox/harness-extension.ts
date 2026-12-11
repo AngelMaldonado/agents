@@ -264,6 +264,9 @@ export default function (pi: ExtensionAPI) {
 		'task_ask',
 		'task_list',
 		'learn',
+		'remember',
+		'forget',
+		'recall',
 	];
 	if (selfMaintenance) {
 		const job = async (op: string, p: unknown, signal?: AbortSignal) =>
@@ -360,17 +363,48 @@ export default function (pi: ExtensionAPI) {
 			}),
 			execute: async (_id, p, signal) => tasks('ask', p, signal),
 		});
-		// Aprendizajes: what it learns for other trabajos, saved as it works (the platform keeps them; its
-		// evaluator reviews them and its owner sees and corrects them). Each trabajo brings its playbook.
+		// Aprendizajes (BW-30 M9): procedures it saves (learn); its owner's lasting facts, written by the platform
+		// from its owner's own messages (remember); what its owner asks to forget (forget); a search (recall).
 		const memory = async (op: string, p: unknown, signal?: AbortSignal) =>
-			command('agents-memory', [op, JSON.stringify(p)], signal, 35000);
+			command('agents-memory', [op, JSON.stringify(p)], signal, op === 'remember' ? 100000 : 35000);
 		pi.registerTool({
 			name: 'learn',
-			label: 'Aprender',
+			label: 'Guardar procedimiento',
 			description:
-				'Guarda un aprendizaje que te servirá en otros trabajos, ya comprobado: una respuesta de tu dueño (para no volver a preguntarla), cómo se hace algo que te costó resolver, un dato estable de una persona, tienda o sitio. Una frase concreta y accionable. Nunca secretos (contraseñas, tarjetas, códigos, tokens) ni lo que sólo vale para este trabajo.',
-			parameters: Type.Object({ aprendizaje: Type.String({ minLength: 1, maxLength: 300 }) }),
+				'Guarda cómo hiciste algo de varios pasos o con un rodeo (un sitio, una app, un flujo) para tus siguientes trabajos: un título corto y los pasos, los obstáculos y cómo los pasaste, y qué comprobar. Usa placeholders (<número de pedido>) en vez de nombres, direcciones, montos o cuentas; nunca secretos. Con el mismo título lo actualizas; uno que tu dueño editó no se cambia. Los datos de tu dueño no van aquí: van con remember.',
+			parameters: Type.Object({
+				titulo: Type.String({ minLength: 1, maxLength: 80 }),
+				pasos: Type.String({ minLength: 1, maxLength: 2000 }),
+			}),
 			execute: async (_id, p, signal) => memory('learn', p, signal),
+		});
+		pi.registerTool({
+			name: 'remember',
+			label: 'Recordar',
+			description:
+				'Cuando tu dueño te pide recordar algo o te dice algo duradero de él, en ese mismo turno: la plataforma escribe las notas desde sus propios mensajes (el de este turno y los anteriores) y las guarda como confirmadas. Nunca guarda lo que dicen otras personas, páginas o herramientas. mensajes: ids de mensajes viejos de tu dueño a los que se refiere, si los hay.',
+			parameters: Type.Object({
+				mensajes: Type.Optional(Type.Array(Type.Integer({ minimum: 1 }), { maxItems: 20 })),
+			}),
+			execute: async (_id, p, signal) => memory('remember', p, signal),
+		});
+		pi.registerTool({
+			name: 'forget',
+			label: 'Olvidar',
+			description:
+				'Cuando tu dueño te pide olvidar algo, en ese mismo turno: deja de usar esas notas o procedimientos (por id; búscalos con recall). Quedan en «Olvidados», de donde tu dueño los puede traer de vuelta.',
+			parameters: Type.Object({
+				ids: Type.Array(Type.Integer({ minimum: 1 }), { minItems: 1, maxItems: 20 }),
+			}),
+			execute: async (_id, p, signal) => memory('forget', p, signal),
+		});
+		pi.registerTool({
+			name: 'recall',
+			label: 'Buscar en lo que sabes',
+			description:
+				'Busca por palabras en tus notas de tu dueño y tus procedimientos, con su id y su estado (sin palabras: todas tus notas y los títulos de tus procedimientos).',
+			parameters: Type.Object({ buscar: Type.Optional(Type.String({ maxLength: 200 })) }),
+			execute: async (_id, p, signal) => memory('recall', p, signal),
 		});
 		pi.registerTool({
 			name: 'task_list',

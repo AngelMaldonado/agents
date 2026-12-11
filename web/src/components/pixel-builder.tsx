@@ -127,17 +127,17 @@ export function PixelBuilder({
 			<g className="pb-l3">{rects([[22, 16, 6, 2]], 'var(--primary)')}</g>
 			<g className="pb-l4">
 				{rects([[24, 14, 2, 2]], 'var(--primary)')}
-				{rects([[24, 13, 2, 1]], 'var(--secondary)')}
+				{rects([[24, 13, 2, 1]], 'var(--primary-foreground)')}
 			</g>
 			{/* Sparks, one per tap, where the hammer lands. */}
 			<g className="pb-spark" style={{ '--k': 0 } as CSSProperties}>
-				{rects(spark(21, 13), 'var(--secondary)')}
+				{rects(spark(21, 13), 'var(--primary-foreground)')}
 			</g>
 			<g className="pb-spark" style={{ '--k': 1 } as CSSProperties}>
-				{rects(spark(23, 11), 'var(--secondary)')}
+				{rects(spark(23, 11), 'var(--primary-foreground)')}
 			</g>
 			<g className="pb-spark" style={{ '--k': 2 } as CSSProperties}>
-				{rects(spark(29, 13), 'var(--secondary)')}
+				{rects(spark(29, 13), 'var(--primary-foreground)')}
 			</g>
 		</svg>
 	);

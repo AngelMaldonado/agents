@@ -1157,23 +1157,27 @@ createServer((req, res) => {
 			send({ t: 'self_adjust', id, op: selfOp[1], args });
 			return;
 		}
-		const memoryOp = req.method === 'POST' && req.url?.match(/^\/memory\/(learn)$/);
+		const memoryOp = req.method === 'POST' && req.url?.match(/^\/memory\/(learn|remember|forget|recall)$/);
 		if (memoryOp) {
-			// Aprendizajes (learn): the server keeps what the agent learns for other trabajos.
+			// Aprendizajes (learn, remember, forget, recall): the server keeps its notes and procedures.
 			let args = {};
 			try {
 				args = JSON.parse(body);
 			} catch {}
 			const id = ++memorySeq;
-			const timer = setTimeout(() => {
-				memoryWaiters.delete(id);
-				res.end(
-					JSON.stringify({
-						ok: false,
-						error: 'La plataforma no respondió a tiempo; no repitas el mismo aprendizaje.',
-					}),
-				);
-			}, 25_000);
+			const timer = setTimeout(
+				() => {
+					memoryWaiters.delete(id);
+					res.end(
+						JSON.stringify({
+							ok: false,
+							error: 'La plataforma no respondió a tiempo; no lo repitas en este turno.',
+						}),
+					);
+					// remember waits for the memory model.
+				},
+				memoryOp[1] === 'remember' ? 95_000 : 25_000,
+			);
 			memoryWaiters.set(id, (r) => {
 				clearTimeout(timer);
 				res.end(JSON.stringify(r ?? { ok: false, error: 'Sin respuesta.' }));

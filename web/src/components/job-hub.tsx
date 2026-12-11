@@ -7,6 +7,7 @@
 import { lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import {
 	ArrowLeft,
+	BookMarked,
 	CalendarDays,
 	ChevronRight,
 	CircleDot,
@@ -35,13 +36,13 @@ import { CLOSE_JOB, Evaluating, JobStatusBadge, Learned, RubricDialog, scoreClas
 import { useConfirm } from '@/components/confirm-dialog';
 import { SlideStack } from '@/components/slide-stack';
 import { SmoothHeight } from '@/components/smooth-height';
-import { JobPlaybook } from '@/components/job-playbook';
+import { JobLessons } from '@/components/job-playbook';
 import { AgentDelegations, DelegationDetail } from '@/components/agent-delegations';
 
 // The canvas (React Flow) loads only when a page shows it.
 const FlowDetail = lazy(() => import('@/components/agent-flows').then((m) => ({ default: m.FlowDetail })));
 
-export type JobTab = 'flujo' | 'saga' | 'conversaciones' | 'encargos';
+export type JobTab = 'flujo' | 'saga' | 'conversaciones' | 'encargos' | 'aprendizajes';
 type FlowItem = { id: number; title: string; status: string; conversation_id: number | null; created_at: string };
 type FlowInfo = {
 	flow: {
@@ -295,12 +296,12 @@ export function JobHub({
 							) : (
 								<span className="text-muted-foreground">Sin evaluación</span>
 							)}
-							<Learned taught={v?.taught} />
+							<Learned learned={v?.learned} onOpen={() => go('aprendizajes')} />
 							{v?.owner && j && (
 								<span className="ml-1 inline-flex items-center">
 									<Button
 										size="icon-sm"
-										variant={j.rating === 1 ? 'secondary' : 'ghost'}
+										variant={j.rating === 1 ? 'outline' : 'ghost'}
 										aria-label="Me sirvió"
 										aria-pressed={j.rating === 1}
 										disabled={busy}
@@ -310,7 +311,7 @@ export function JobHub({
 									</Button>
 									<Button
 										size="icon-sm"
-										variant={j.rating === -1 ? 'secondary' : 'ghost'}
+										variant={j.rating === -1 ? 'outline' : 'ghost'}
 										aria-label="No me sirvió"
 										aria-pressed={j.rating === -1}
 										disabled={busy}
@@ -349,11 +350,15 @@ export function JobHub({
 							onOpen={() => go('conversaciones')}
 						/>
 					)}
+					{mine && (
+						<QuickCard
+							icon={BookMarked}
+							title="Aprendizajes"
+							sub={!v ? '…' : `Aprendió ${v.learned?.length ?? 0} · usó ${v.playbook?.length ?? 0}`}
+							onOpen={() => go('aprendizajes')}
+						/>
+					)}
 				</nav>
-
-				<section className="job-desc-section" aria-label="Playbook">
-					<JobPlaybook playbook={v?.playbook} taught={v?.taught} />
-				</section>
 			</div>
 
 			<Dialog open={!!shown} onOpenChange={(o) => !o && onRoute(`/job/${id}`)}>
@@ -436,6 +441,9 @@ export function JobHub({
 								)}
 							</>
 						)}
+						{mine && shown === 'aprendizajes' && (
+							<JobLessons agentId={agentId} jobId={id} playbook={v?.playbook} learned={v?.learned} taught={v?.taught} />
+						)}
 						{mine && shown === 'encargos' && (
 							<SlideStack
 								list={<AgentDelegations agentId={agentId} conversationId={id} onOpen={(d) => go('encargos', d)} />}
@@ -459,6 +467,10 @@ const MODAL: Record<JobTab, { title: string; description: string }> = {
 	saga: { title: 'Saga', description: 'Todo lo que pasó en la lista; clic en una línea la muestra en el flujo.' },
 	conversaciones: { title: 'Conversaciones', description: 'Sus chats de WhatsApp en este trabajo.' },
 	encargos: { title: 'Encargos', description: 'Lo que el agente delegó a sus contactos por WhatsApp.' },
+	aprendizajes: {
+		title: 'Aprendizajes',
+		description: 'Lo que aprendió en este trabajo y las notas y procedimientos con los que trabajó.',
+	},
 };
 
 /** A quick access: its icon, name and one line; it opens its modal. */

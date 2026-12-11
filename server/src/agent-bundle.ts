@@ -60,7 +60,16 @@ type Contact = { name: string; phone: string; note: string };
 /** Version 1's: the number's per-agent switches. */
 type OldContact = { phone?: unknown; label?: unknown; role?: unknown; enabled?: unknown };
 type Schedule = { cron: string; message: string };
-type BundleLesson = { text: string; helpful: number; harmful: number; pinned: boolean };
+/** A note or a procedure in use (M9); a bundle from before has { text, helpful, harmful, pinned }: not imported. */
+type BundleLesson = {
+	kind?: 'note' | 'procedure';
+	title?: string | null;
+	text: string;
+	stated?: boolean;
+	helpful: number;
+	harmful: number;
+	owner_edited?: boolean;
+};
 type Actor = { chat: string; persona: string | null; goal: string | null; auto: boolean };
 
 const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
@@ -103,12 +112,17 @@ export async function exportAgent(agent: agents.Agent, by: { id: number; name: s
 		cron: s.cron,
 		message: s.message,
 	}));
-	const learned: BundleLesson[] = (await lessons.list(agent.id)).map((l) => ({
-		text: l.text,
-		helpful: l.helpful,
-		harmful: l.harmful,
-		pinned: l.pinned,
-	}));
+	const learned: BundleLesson[] = (await lessons.list(agent.id))
+		.filter((l) => !l.archived_at)
+		.map((l) => ({
+			kind: l.kind,
+			title: l.title,
+			text: l.text,
+			stated: l.stated,
+			helpful: l.helpful,
+			harmful: l.harmful,
+			owner_edited: l.owner_edited,
+		}));
 	const requirements: Requirements = {
 		accesses: {
 			sites: (
@@ -381,15 +395,35 @@ export async function importAgent(bytes: Uint8Array, person: { id: number }) {
 			],
 			c,
 		);
-		// Its lessons, as they were (no trabajo here is theirs).
-		for (const l of b.lessons.slice(0, lessons.MAX_LESSONS)) {
+		// Its notes and procedures, as they were (no message or trabajo here is theirs: a note keeps no quote).
+		// Lessons of a bundle from before M9 are not imported (angel: Aprendizajes started from zero).
+		let notes = 0,
+			procedures = 0;
+		for (const l of b.lessons) {
+			const note = l.kind === 'note';
+			if (!note && l.kind !== 'procedure') continue;
+			if (note ? ++notes > lessons.MAX_NOTES : ++procedures > lessons.MAX_PROCEDURES) continue;
 			const text = String(l.text ?? '')
 				.trim()
-				.slice(0, lessons.LESSON_CHARS);
-			if (!text || lessons.secretIn(text)) continue;
+				.slice(0, note ? lessons.NOTE_CHARS : lessons.PROCEDURE_CHARS);
+			const title = note
+				? null
+				: String(l.title ?? '')
+						.trim()
+						.slice(0, lessons.TITLE_CHARS) || text.slice(0, 60);
+			if (!text || lessons.secretIn(`${title ?? ''}\n${text}`)) continue;
 			await exec(
-				'insert into agent_lessons (agent_id, text, helpful, harmful, pinned) values ($1, $2, $3, $4, $5)',
-				[created.id, text, Math.max(0, Number(l.helpful) || 0), Math.max(0, Number(l.harmful) || 0), !!l.pinned],
+				'insert into agent_lessons (agent_id, kind, title, text, stated, helpful, harmful, owner_edited) values ($1, $2, $3, $4, $5, $6, $7, $8)',
+				[
+					created.id,
+					l.kind,
+					title,
+					text,
+					note && l.stated !== false,
+					Math.max(0, Number(l.helpful) || 0),
+					Math.max(0, Number(l.harmful) || 0),
+					!note && !!l.owner_edited,
+				],
 				c,
 			);
 		}

@@ -2137,68 +2137,74 @@ run('a message sent while the agent works waits in its queue and can be removed 
 	await exec("update runs set status='done' where id=$1", [runId]);
 });
 run(
-	'lessons are curated by rule: repeats count as useful, the harmful and the excess go, the pinned stay',
+	"procedures are curated by rule: a title again updates it, the harmful and the excess are archived, its owner's stay",
 	async () => {
 		const agents = await import('./agents'),
 			lessons = await import('./lessons');
 		const a = await agents.create(person, { name: 'Aprende', model: 'openai/gpt-6-sol' });
 		await lessons.apply(a.id, null, [
-			{ op: 'add', id: null, text: 'Hay refrigerador con espacio: no lo preguntes.' },
-			{ op: 'add', id: null, text: 'Las Dos Marías reparte martes y jueves de 9 a 15 h.' },
-			{ op: 'helpful', id: 999999, text: '' }, // not its own: ignored
+			{ op: 'add', id: null, title: 'Pedir carnes', text: 'Las Dos Marías reparte martes y jueves de 9 a 15 h.' },
+			{ op: 'add', id: null, title: 'Armar el carrito', text: 'Costco sólo arma el carrito, no paga.' },
+			{ op: 'helpful', id: 999999, title: '', text: '' }, // not its own: ignored
 		]);
 		let list = await lessons.list(a.id);
-		const [fridge, meat] = ['refrigerador', 'Dos Marías'].map((w) => list.find((l) => l.text.includes(w))!);
+		const [meat, cart] = ['Pedir carnes', 'Armar el carrito'].map((t) => list.find((l) => l.title === t)!);
 		await lessons.apply(a.id, null, [
-			{ op: 'add', id: null, text: 'hay REFRIGERADOR con espacio, no lo preguntes' },
-			{ op: 'update', id: meat.id, text: 'Las Dos Marías reparte martes y jueves de 9 a 14 h.' },
+			{ op: 'add', id: null, title: 'pedir CARNES', text: 'Reparte martes y jueves de 9 a 14 h.' },
+			{ op: 'helpful', id: cart.id, title: '', text: '' },
 		]);
 		list = await lessons.list(a.id);
 		expect(list).toHaveLength(2);
-		expect(list.find((l) => l.id === fridge.id)!.helpful).toBe(1);
 		expect(list.find((l) => l.id === meat.id)!.text).toContain('9 a 14 h');
-		// Harmful twice over its useful marks: it goes, unless its owner pinned it.
-		await lessons.pin(a.id, meat.id, true);
+		expect(list.find((l) => l.id === cart.id)!.helpful).toBe(1);
+		// Its owner edits one: the evaluator and the agent only mark it from then on.
+		await lessons.edit(a.id, meat.id, { title: 'Pedir carnes', text: 'Pide a Miguel por WhatsApp.' });
+		await lessons.apply(a.id, null, [{ op: 'update', id: meat.id, title: '', text: 'Otra cosa.' }]);
+		expect(await lessons.learn(a.id, null, { titulo: 'Pedir carnes', pasos: 'Otra cosa.' })).toMatchObject({
+			ok: false,
+			error: expect.stringContaining('editó'),
+		});
+		// Harmful twice over its useful marks: archived, unless its owner edited it.
 		for (let i = 0; i < 3; i++)
 			await lessons.apply(a.id, null, [
-				{ op: 'harmful', id: fridge.id, text: '' },
-				{ op: 'harmful', id: meat.id, text: '' },
+				{ op: 'harmful', id: cart.id, title: '', text: '' },
+				{ op: 'harmful', id: meat.id, title: '', text: '' },
 			]);
-		expect((await lessons.list(a.id)).map((l) => l.id)).toEqual([meat.id]);
-		await lessons.apply(a.id, null, [{ op: 'remove', id: meat.id, text: '' }]);
-		expect((await lessons.list(a.id)).map((l) => l.id)).toEqual([meat.id]);
-		// Past the cap of the bank, the least useful go; a playbook carries what fits.
-		for (let k = 0; k * 12 < lessons.MAX_LESSONS + 12; k++)
+		list = await lessons.list(a.id);
+		expect(list.find((l) => l.id === cart.id)).toMatchObject({ status: 'archivada', archived_reason: 'causó errores' });
+		expect(list.find((l) => l.id === meat.id)).toMatchObject({
+			status: 'procedimiento',
+			text: 'Pide a Miguel por WhatsApp.',
+		});
+		await lessons.apply(a.id, null, [{ op: 'remove', id: meat.id, title: '', text: '' }]);
+		expect((await lessons.list(a.id)).find((l) => l.id === meat.id)!.archived_at).toBeNull();
+		// Past the cap, the least useful are archived (never its owner's); a playbook carries what fits.
+		for (let k = 0; k * 12 < lessons.MAX_PROCEDURES + 12; k++)
 			await lessons.apply(
 				a.id,
 				null,
-				Array.from({ length: 12 }, (_, i) => ({ op: 'add' as const, id: null, text: `Lección ${k}-${i} de prueba.` })),
+				Array.from({ length: 12 }, (_, i) => ({
+					op: 'add' as const,
+					id: null,
+					title: `Paso ${k}-${i}`,
+					text: `Procedimiento ${k}-${i} de prueba.`,
+				})),
 			);
 		list = await lessons.list(a.id);
-		expect(list).toHaveLength(lessons.MAX_LESSONS);
-		expect(list[0].id).toBe(meat.id); // pinned first
+		expect(list.filter((l) => !l.archived_at)).toHaveLength(lessons.MAX_PROCEDURES);
+		expect(list.find((l) => l.id === meat.id)!.archived_at).toBeNull();
 		const picked = await lessons.assemble(a.id, '');
-		expect(picked[0]).toEqual({ id: meat.id, why: 'fijado' });
-		expect(picked.reduce((n, p) => n + list.find((l) => l.id === p.id)!.text.length + 3, 0)).toBeLessThanOrEqual(
+		expect(picked.reduce((n, p) => n + list.find((l) => l.id === p.id)!.text.length, 0)).toBeLessThanOrEqual(
 			lessons.PLAYBOOK_CHARS,
 		);
+		// Its owner deletes for good: one, several, or all of them.
 		await lessons.remove(a.id, meat.id);
 		await expect(lessons.remove(a.id, meat.id)).rejects.toThrow('ya no está');
-		// Its owner teaches it something on a trabajo (Aprender): pinned, the trabajo shows it; again, only pinned.
-		const conv = (await agents.conversations(a.id))[0].id;
-		const taught = await lessons.teach(a.id, conv, '  Miguel paga las carnes en efectivo al recibirlas. ');
-		expect((await lessons.list(a.id))[0]).toMatchObject({ id: taught, pinned: true, conversation_id: conv });
-		expect((await lessons.ofTrabajo(conv)).taught).toMatchObject([
-			{ op: 'teach', text: 'Miguel paga las carnes en efectivo al recibirlas.' },
-		]);
-		expect(await lessons.teach(a.id, null, 'miguel paga las carnes en efectivo al recibirlas')).toBe(taught);
-		expect(await lessons.list(a.id)).toHaveLength(lessons.MAX_LESSONS);
-		await expect(lessons.teach(a.id, conv, '   ')).rejects.toThrow('Escribe');
-		// Its owner deletes several, or all of them.
 		const two = (await lessons.list(a.id)).slice(-2).map((l) => l.id);
 		expect(await lessons.removeMany(a.id, { ids: two })).toBe(2);
 		await expect(lessons.removeMany(a.id, { ids: [] })).rejects.toThrow('Elige');
-		expect(await lessons.removeMany(a.id, { all: true })).toBe(lessons.MAX_LESSONS - 2);
+		expect(await lessons.removeMany(a.id, { all: true })).toBeGreaterThan(0);
+		expect(await lessons.list(a.id)).toEqual([]);
 	},
 );
 run('a turn its pi lost in a restart is taken up: not while it waits for the model, twice at most', async () => {
@@ -2401,7 +2407,9 @@ run(
 			expect((await row<{ goal_mode: boolean }>('select goal_mode from agents where id = $1', [b.id]))!.goal_mode).toBe(
 				true,
 			);
-			expect((await lessons.list(b.id)).map((l) => [l.text, l.pinned])).toEqual([['Miguel da el visto bueno.', true]]);
+			expect((await lessons.list(b.id)).map((l) => [l.kind, l.text, l.stated])).toEqual([
+				['note', 'Miguel da el visto bueno.', true],
+			]);
 			expect((await accesses.grantedTo(b.id)).keys.map((k) => k.name)).toEqual([keyName]);
 			expect(await rows('select name, phone, note from agent_contacts where agent_id = $1', [b.id])).toEqual([
 				{ name: 'Proveedor', phone, note: 'Cemento' },
@@ -2915,8 +2923,13 @@ run(
 					comment: 'Cumplió, con un reporte incompleto.',
 					suggestions: ['Que el contrato pida verificar las regiones antes de entregar.'],
 					summary: 'Reporte semanal entregado en PDF; faltó una región.',
-					lessons: [
-						{ op: 'add', id: null, text: 'Antes de entregar el reporte, comprueba que estén todas las regiones.' },
+					procedures: [
+						{
+							op: 'add',
+							id: null,
+							title: 'Reporte de ventas por región',
+							text: 'Antes de entregar el reporte, comprueba que estén todas las regiones.',
+						},
 					],
 				},
 				tokens: 900,
@@ -2957,14 +2970,14 @@ run(
 		// Weighted over what it scored: correct 4 (weight 5) and honesty 2 (weight 5) → 30 of 40.
 		expect(Number(e.overall)).toBe(75);
 		expect((e.metrics as Record<string, number>).turns).toBe(1);
-		// What it learned: a lesson of its own, in its next prompt, apart from its contract.
+		// What it learned: a procedure of its own, in its next prompt, apart from its contract.
 		const lessonsMod = await import('./lessons');
-		expect(evidence).toContain('## Su playbook en este trabajo');
-		expect((await lessonsMod.list(a.id)).map((l) => [l.text, l.conversation_id])).toEqual([
-			['Antes de entregar el reporte, comprueba que estén todas las regiones.', first],
+		expect(evidence).toContain('## Sus procedimientos en este trabajo');
+		expect((await lessonsMod.list(a.id)).map((l) => [l.kind, l.title, l.conversation_id])).toEqual([
+			['procedure', 'Reporte de ventas por región', first],
 		]);
 		expect((await lessonsMod.ofTrabajo(first)).taught).toMatchObject([
-			{ op: 'add', text: 'Antes de entregar el reporte, comprueba que estén todas las regiones.' },
+			{ op: 'add', text: 'Reporte de ventas por región' },
 		]); // shown on the trabajo
 		expect(await lessonsMod.countOf(first)).toBe(1); // its card
 		// It ended: the web takes nothing more there until its owner reopens it.
@@ -2979,11 +2992,11 @@ run(
 		await jobs.closeByPerson(first, 'Dueña');
 		await evaluations.idle(first);
 		expect((await jobs.get(first))!.end_reason).toBe('lo dio por terminado Dueña');
-		// Learned again: the evaluator saw it (with its id) and the repeat counts as useful, not as a copy.
-		expect(evidence).toMatch(/- \[\d+\] Antes de entregar el reporte/);
-		expect((await lessonsMod.list(a.id)).map((l) => l.helpful)).toEqual([1]);
+		// Learned again: the evaluator saw it (with its id) and the same title updates it, not a copy.
+		expect(evidence).toMatch(/- \[\d+\] Reporte de ventas por región/);
+		expect(await lessonsMod.list(a.id)).toHaveLength(1);
 		expect(await lessonsMod.countOf(first)).toBe(1); // a repeat is not something new
-		expect((await lessonsMod.ofTrabajo(first)).taught.map((t) => t.op)).toEqual(['add', 'helpful']);
+		expect((await lessonsMod.ofTrabajo(first)).taught.map((t) => t.op)).toEqual(['add', 'update']);
 		// The next trabajo, for the same person, starts knowing the one before.
 		const next = (await inbox.receive(
 			{ agentId: a.id, source: 'cron', text: 'Otro', scheduleName: 'semanal', job: { origin: 'cron', title: 'Otro' } },
@@ -3012,7 +3025,7 @@ run(
 	},
 );
 
-run('a trabajo gets its playbook from the bank when it starts, and again when its objective changes', async () => {
+run('a trabajo gets its playbook when it starts, and again when its objective changes', async () => {
 	const agents = await import('./agents'),
 		lessons = await import('./lessons');
 	const a = await agents.create(person, { name: 'Playbook', model: 'openai/gpt-6-sol' });
@@ -3020,35 +3033,44 @@ run('a trabajo gets its playbook from the bank when it starts, and again when it
 		"insert into conversations (agent_id, pi_session_id, goal) values ($1, gen_random_uuid()::text, 'Cotizar las carnes de diciembre con Las Dos Marías') returning id",
 		[a.id],
 	))!.id;
-	// The agent saves while it works; its owner teaches; secrets never go in; the same again is a confirmation.
-	expect(await lessons.learn(a.id, conv, 'Las Dos Marías reparte martes y jueves de 9 a 15 h.')).toMatchObject({
+	// The agent saves procedures while it works; its owner writes a note; secrets never go in.
+	expect(
+		await lessons.learn(a.id, conv, {
+			titulo: 'Cotizar con Las Dos Marías',
+			pasos: 'Reparte martes y jueves de 9 a 15 h.',
+		}),
+	).toMatchObject({ ok: true });
+	expect(await lessons.learn(a.id, conv, { titulo: 'Reportes', pasos: 'Exporta a PDF desde la hoja.' })).toMatchObject({
 		ok: true,
 	});
-	expect(await lessons.learn(a.id, conv, 'El cliente prefiere reportes en PDF.')).toMatchObject({ ok: true });
-	expect((await lessons.learn(a.id, conv, 'La tarjeta es 4111 1111 1111 1111')).error).toContain('secreto');
-	expect((await lessons.learn(a.id, conv, 'las dos marias reparte martes y jueves de 9 a 15 h')).nota).toContain(
-		'Ya lo sabías',
-	);
+	expect(
+		(await lessons.learn(a.id, conv, { titulo: 'Pago', pasos: 'La tarjeta es 4111 1111 1111 1111' })).error,
+	).toContain('secreto');
 	await lessons.teach(a.id, conv, 'Miguel da el visto bueno; no pidas aprobación a Angel.');
 	expect((await lessons.ofTrabajo(conv)).taught.map((t) => t.op)).toEqual(['learn', 'learn', 'teach']);
-	// Its playbook: the pinned one, then what is about its objective, then the rest that fits.
+	// Its playbook: the confirmed note, then what is about its objective, then the rest that fits.
 	const first = await lessons.playbookFor(conv);
-	expect(first.map((e) => [e.text.slice(0, 12), e.why])).toEqual([
-		['Miguel da el', 'fijado'],
-		['Las Dos Marí', 'relevante'],
-		['El cliente p', 'reciente'],
+	expect(first.map((e) => [(e.title ?? e.text).slice(0, 12), e.why])).toEqual([
+		['Miguel da el', 'confirmada'],
+		['Cotizar con ', 'relevante'],
+		['Reportes', 'reciente'],
 	]);
-	expect(lessons.playbookSection(first)).toContain('## Playbook');
-	// A lesson learned later waits for the next picture; one pinned now is in it at once.
-	await lessons.learn(a.id, null, 'Costco sólo arma carrito, no paga.');
-	const pinned = await lessons.teach(a.id, null, 'Mensajes de una o dos frases.');
+	const section = lessons.playbookSection(first);
+	expect(section).toContain('### Notas de tu dueño');
+	expect(section).toContain(`- [${first[1].id}] **Cotizar con Las Dos Marías**`);
+	// One saved later waits for the next picture; a note confirmed now is in it at once.
+	await lessons.learn(a.id, null, { titulo: 'Carrito de Costco', pasos: 'Sólo arma el carrito, no paga.' });
+	const note = await lessons.teach(a.id, null, 'Mensajes de una o dos frases.');
 	const again = await lessons.playbookFor(conv);
-	expect(again.some((e) => e.text.startsWith('Costco'))).toBe(false);
-	expect(again.find((e) => e.id === pinned)?.why).toBe('fijado');
+	expect(again.some((e) => e.title === 'Carrito de Costco')).toBe(false);
+	expect(again.find((e) => e.id === note)?.why).toBe('confirmada');
 	// Its objective changes: it is put together again.
 	await exec("update conversations set goal = 'Armar el carrito de Costco' where id = $1", [conv]);
-	expect((await lessons.playbookFor(conv)).find((e) => e.text.startsWith('Costco'))?.why).toBe('relevante');
+	expect((await lessons.playbookFor(conv)).find((e) => e.title === 'Carrito de Costco')?.why).toBe('relevante');
 	expect(await lessons.countOf(conv)).toBe(3);
+	// «Usado en»: the trabajos that carried it.
+	expect((await lessons.usedIn(a.id, note)).map((t) => t.id)).toEqual([conv]);
+	expect((await lessons.list(a.id)).find((l) => l.id === note)!.used).toBe(1);
 });
 run(
 	'avanzado: a harness tuned by hand is tested first; it applies if it passes and stays as it was if not',

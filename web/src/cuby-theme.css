@@ -19,8 +19,6 @@
 	--primary: #0986c7;
 	--primary-foreground: #ffffff;
 	/* Darker than nova's #e07c00 (and #d97706 for warning): white text on it reaches 4.5:1 (AA). */
-	--secondary: #b85c00;
-	--secondary-foreground: #ffffff;
 	--muted: #f4f6f8;
 	--muted-foreground: #606d80;
 	--selected: #e3e8ee;
@@ -80,8 +78,6 @@
 	--shell-header-border: #313a49;
 	--primary: #3aa3de;
 	--primary-foreground: #0b1220;
-	--secondary: #f6a440;
-	--secondary-foreground: #1a1206;
 	--muted: #212936;
 	--muted-foreground: #9aa6b8;
 	--selected: #2a3446;
@@ -185,8 +181,6 @@
 	--color-muted-foreground: var(--muted-foreground);
 	--color-muted: var(--muted);
 	--color-selected: var(--selected);
-	--color-secondary-foreground: var(--secondary-foreground);
-	--color-secondary: var(--secondary);
 	--color-primary-foreground: var(--primary-foreground);
 	--color-primary: var(--primary);
 	--color-popover-foreground: var(--popover-foreground);

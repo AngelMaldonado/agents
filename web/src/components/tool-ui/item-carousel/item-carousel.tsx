@@ -153,7 +153,7 @@ function CarouselNavButton({
 	return (
 		<Button
 			type="button"
-			variant="secondary"
+			variant="outline"
 			size="icon-sm"
 			className={cn(
 				'pointer-events-none scale-90 border-none opacity-0',

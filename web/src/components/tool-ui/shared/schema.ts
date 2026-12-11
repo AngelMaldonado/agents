@@ -70,7 +70,11 @@ export const ActionSchema = z.object({
 	 */
 	sentence: z.string().optional(),
 	confirmLabel: z.string().optional(),
-	variant: z.enum(['default', 'destructive', 'secondary', 'ghost', 'outline']).optional(),
+	// «secondary» (the old complementary color) is gone: a tool that still asks for it gets outline.
+	variant: z
+		.enum(['default', 'destructive', 'secondary', 'ghost', 'outline'])
+		.transform((v) => (v === 'secondary' ? 'outline' : v))
+		.optional(),
 	icon: z.custom<ReactNode>().optional(),
 	loading: z.boolean().optional(),
 	disabled: z.boolean().optional(),

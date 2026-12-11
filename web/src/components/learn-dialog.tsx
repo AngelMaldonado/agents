@@ -1,5 +1,5 @@
-// Aprender (Angel 12-nov-2026): its owner teaches the agent something from a trabajo, in their own words.
-// It becomes one of its Aprendizajes, pinned (its owner said it), and the trabajo shows it.
+// Agregar nota (BW-30 M9): its owner writes a lasting fact for the agent, in their own words. It is a note marked
+// Confirmado (its owner said it), in every trabajo's playbook; from a trabajo, that trabajo shows it.
 import { useState, type FormEvent } from 'react';
 import { api } from '@/api';
 import { Button } from '@/components/ui/button';
@@ -47,17 +47,17 @@ export function LearnDialog({
 			<DialogContent className="sm:max-w-lg">
 				<form onSubmit={save} className="grid gap-4">
 					<DialogHeader>
-						<DialogTitle>Aprender</DialogTitle>
+						<DialogTitle>Agregar nota</DialogTitle>
 						<DialogDescription>
 							{job?.id
 								? `Qué debe recordar de ${job.title ? `«${job.title}»` : 'este trabajo'} para los siguientes.`
-								: 'Qué debe saber en todos sus trabajos.'}{' '}
-							Queda fijado: entra en el playbook de cada trabajo.
+								: 'Un hecho de ti que debe saber en todos sus trabajos.'}{' '}
+							Queda como confirmado. Cómo hacer algo, pídeselo en el chat: lo guarda como procedimiento.
 						</DialogDescription>
 					</DialogHeader>
 					<Textarea
 						aria-label="Lo que debe aprender"
-						placeholder="Por ejemplo: Miguel da el visto bueno; no me pidas aprobación a mí."
+						placeholder="Por ejemplo: Miguel da el visto bueno de las compras, no yo."
 						value={text}
 						maxLength={300}
 						rows={3}
