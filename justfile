@@ -40,6 +40,8 @@ dev verb="session" arg="":
         ;;
       stop|down)
         tmux kill-session -t "$s" 2>/dev/null && echo "closed $s" || echo "$s was not running"
+        # The proxy's `docker run` client dies with its window, not its container on reko-2.
+        docker --context "$SBX_CTX" rm -f "$PROXY_NAME" >/dev/null 2>&1 && echo "removed $PROXY_NAME" || true
         # Postgres survives the SIGHUP of kill-session; stop it explicitly.
         if pg_ctl -D "$PG_DATA" status >/dev/null 2>&1; then pg_ctl -D "$PG_DATA" -m fast -w stop >/dev/null && echo "stopped Postgres"; fi
         ;;
