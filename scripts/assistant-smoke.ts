@@ -61,7 +61,11 @@ function businessResponse(body: any) {
 				'task_update',
 				'task_ask',
 				'task_list',
+				// Aprendizajes (M9): procedures, and its owner's notes.
 				'learn',
+				'remember',
+				'forget',
+				'recall',
 			].sort(),
 		);
 		assert(JSON.stringify(body.input).includes('Harness aprobado'));

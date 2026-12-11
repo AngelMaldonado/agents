@@ -284,6 +284,13 @@ export function structured(body: any) {
 					: [],
 			};
 			break;
+		// Aprendizajes (M9): nothing to remember and nothing to reflect on, so a fake turn leaves no notes.
+		case 'memoria_recordar':
+			value = { notes: [] };
+			break;
+		case 'memoria_reflexion':
+			value = { ops: [] };
+			break;
 		default:
 			return Response.json({ error: `fake LLM: no canned answer for ${body.text.format.name}` }, { status: 400 });
 	}
