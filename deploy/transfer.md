@@ -11,7 +11,7 @@ just transfer recover <run>     # sólo recuperación explícita ANTES de intent
 just transfer resume <run>      # sólo continuar el preboot verificado tras el LF final añadido por Komodo
 ```
 
-`just cutover plan|rehearse` conserva su papel de modelo local histórico; su `apply` no es este ejecutor. `just deploy` continúa siendo preparación. No invocar `just release` para trasladar datos.
+`just cutover plan|rehearse` conserva su papel de modelo local histórico; su `apply` no es este ejecutor. `just transfer prepare` continúa siendo preparación. No invocar `just deploy` para trasladar datos.
 
 Las operaciones remotas requieren `cuby-agents-prod` visible. El job vive además en tmux de reko-3, `agents-transfer-<run>`, para sobrevivir a una desconexión del coordinador. Estado durable privado `~/.local/state/agents-transfer/<run>/status.json`, escrito/renombrado con fsync. Un resultado incierto exige leer ese estado, **no repetir apply**. No hay reintento ni rollback automático de operaciones de escritura.
 

@@ -1,14 +1,14 @@
 # Desplegar
 
-`just release` (desde `wip`) compila en reko-5, prueba, firma, mueve `:beta`, sube [`agents.compose.yaml`](agents.compose.yaml) del commit al stack `agents` de Komodo, despliega y espera a que `https://agents.cubytest.space/healthz` diga ese commit: ya no hay Pull + Deploy ni copia del compose a mano. Las migraciones corren al arrancar. `just release <sha12>` vuelve a una versión anterior. El detalle: [release/README.md](../release/README.md).
+`just deploy` (desde `wip`) pregunta la versión de cada imagen que cambió (app, computadora, proxy), compila en reko-5, prueba, firma, mueve `:beta`, sube [`agents.compose.yaml`](agents.compose.yaml) del commit al stack `agents` de Komodo, despliega y espera a que `https://agents.cubytest.space/healthz` responda: ya no hay Pull + Deploy ni copia del compose a mano. Las migraciones corren al arrancar. `just deploy volver` vuelve a versiones anteriores. El detalle: [release/README.md](../release/README.md).
 
 Proxy de salida de las API keys (#24, desde v0.0.6-beta): la release publica también `agents-proxy:beta` (Repo `agents-proxy` en Komodo, con Write para `agents-release`). Para activarlo una vez: `just prod proxyca` genera en `.env.production` (0600, sin mostrar valores) la CA y el secreto; cópialos al Environment del stack como `AGENTS_PROXY_CA_PEM_B64`, `AGENTS_PROXY_CA_CERT_B64` y `AGENTS_PROXY_SECRET`, y el compose ya trae el servicio `proxy` y las tres variables del servidor. Sin esas variables el stack no arranca (`:?`), así que van antes del Deploy. No regeneres la CA: los sandboxes confían en ella.
 
 Servicios internos (076/077, por agente): el servicio `proxy` del compose está en la red del sandbox (donde lo alcanzan los sandboxes; ese bridge no llega a la LAN) y en la red externa `proxy` (la de Traefik), que es su ruta por defecto (`gw_priority: 1`) y el host no bloquea: así llega a los servicios internos de la LAN. `AGENTS_PROXY_INTERNAL_UPSTREAM: traefik` manda ahí los web en 80/443 sin destino. Quien decide es el addon: cada corrida sólo al host:puerto concedidos a su agente, y ningún otro destino no público. Los define una persona con la bandera «dev» (Administración → Personas) desde las Apps de su agente; la lista global de antes ya no existe. Una IP de la tailnet sólo funciona si el host enruta el tráfico de Docker hacia Tailscale. Llega con el compose del release.
 
-En la configuración del stack: «Auto update» apagado (despliega `just release`) e «Ignore Services» = `sandbox` (ese servicio nunca corre, sólo baja la imagen; sin eso Komodo marca el stack unhealthy).
+En la configuración del stack: «Auto update» apagado (despliega `just deploy`) e «Ignore Services» = `sandbox` (ese servicio nunca corre, sólo baja la imagen; sin eso Komodo marca el stack unhealthy).
 
-Rollback: `just release promote <versión>` vuelve a apuntar `:beta` a esa release (verifica las firmas otra vez) y luego Pull + Deploy. El compose del stack es [`agents.compose.yaml`](agents.compose.yaml) y no cambia entre releases. Los agentes siguen en la imagen exacta con la que se validaron; la imagen del sandbox de Administración sólo se guarda si un admin pone otra distinta.
+Rollback: `just deploy volver` vuelve a apuntar `:beta` de cada imagen elegida a esa versión (verifica las firmas otra vez) y despliega. El compose del stack es [`agents.compose.yaml`](agents.compose.yaml) y no cambia entre releases. Los agentes siguen en la imagen exacta con la que se validaron; la imagen del sandbox de Administración sólo se guarda si un admin pone otra distinta.
 
 # Preparación del traslado a v0.0.1-beta
 
@@ -40,9 +40,9 @@ Datos/volúmenes (readonly) ── tar ──► restaurar y comparar ACL/xattrs
 En `~/dev/work/agents-release-setup`:
 
 ```sh
-just deploy plan
-just deploy inspect
-just deploy rehearse
+just transfer prepare plan
+just transfer prepare inspect
+just transfer prepare rehearse
 ```
 
 **Autorización vigente:** Angel permite la copia local previa al traslado en reko-3; S3 y automatización siguen pendientes. La operación real toma su propio snapshot final con escritores detenidos: no promover un ensayo online anterior. No activar S3 ni usar `just backup init|push|verify`, ni cambiar el backup diario existente. `just cutover rehearse` continúa siendo un modelo con fixtures, no evidencia de un corte real.
@@ -52,7 +52,7 @@ just deploy rehearse
 - Helpers/base/app de ensayo usan referencias fijas, `--pull=never`, límites y etiquetas de pertenencia. Las transformaciones/restauraciones y el arranque de app tienen `--network none`, sin socket Docker. La app sólo accede a una tercera copia, sin trabajo pendiente y con cron pausado antes de arrancarla.
 - Hay dos probes de red explícitos: GET `/v1/models` desde el namespace del backend prod, con claves descifradas sólo en reko-3; y checks TCP desde la red sandbox prod, sin secretos ni perfiles. No hay inferencia ni mutaciones de configuración. Los resultados no incluyen claves, URLs privadas de proxies ni catálogos completos.
 - Manifiesto: asset publicado de GitHub, SHA-256 `52c9dbd1124134774806312a53e3aff81766af6da440654db6d56d2fae383b3c`. Se usa `.release/verify-first-release/release-manifest.json` o autenticación habitual `gh` para descargarlo; se valida su hash antes de usarlo.
-- El entrypoint de preparación no tiene `apply` y no cambia bases vivas, pins, rutas, llaves ni stacks. El traslado autorizado utiliza `just transfer`, con su autorización específica y gate de despliegue. No usar `just release` para trasladar datos.
+- El entrypoint de preparación no tiene `apply` y no cambia bases vivas, pins, rutas, llaves ni stacks. El traslado autorizado utiliza `just transfer`, con su autorización específica y gate de despliegue. No usar `just deploy` para trasladar datos.
 
 ## Lo que verifica el ensayo
 

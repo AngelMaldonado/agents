@@ -139,7 +139,7 @@ check:
     cd web && bunx tsc --noEmit
     cd server && bun test
     cd web && bun test
-    bun test scripts/deploy
+    bun test scripts/deploy scripts/release
     python3 -B scripts/backup/s3_test.py
     python3 -B proxy/swap_test.py
     python3 -B proxy/egress_test.py
@@ -174,22 +174,29 @@ ci:
     just check
     cd web && bun run build
 
-# `just release`: desde wip, en esta Mac sólo las revisiones rápidas; el commit (git archive) se compila en reko-5,
-# ahí corren las pruebas con base y los E2E contra esas imágenes, se firma en Komodo (stack de un solo uso
-# agents-firma), se verifica, se mueve :beta, se despliega el stack agents hasta que /healthz diga el commit y se
-# sube el tag v0.0.N-beta. `just release <sha12|vX.Y.Z-beta>` vuelve a una versión ya publicada. Ver scripts/release/release.ts.
-release *args:
-    bun scripts/release/release.ts {{args}}
+# `just deploy`: publicar y desplegar, todo a mano desde esta Mac (scripts/release/deploy.ts). Cada imagen tiene su
+# versión (app/vX.Y.Z, sandbox/vX.Y.Z, proxy/vX.Y.Z; scripts/release/versions.ts): si cambió lo que entra a una desde
+# su última versión, pregunta cuál publicar (o «no publicar»); muestra lo que va a producción y pide escribir «prod».
+# Luego compila en reko-5 sólo lo elegido, corre las pruebas con base y los E2E, sube wip, firma en Komodo, mueve
+# :beta, despliega el stack `agents` (reko-5) hasta que /healthz responda y crea los tags.
+# `just deploy plan`: lo mismo sin preguntar ni tocar nada. `just deploy volver`: elige a qué versión vuelve cada imagen.
+# La receta instala sola lo único que usa (scripts/release/package.json: @clack/prompts).
+[doc('Desplegar: just deploy. Vista previa: just deploy plan. Volver atrás: just deploy volver')]
+deploy *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (cd scripts/release && salida=$(bun install --frozen-lockfile 2>&1)) || { echo "$salida" >&2; echo "No pude instalar scripts/release (bun install)" >&2; exit 1; }
+    exec bun scripts/release/deploy.ts {{args}}
 
-# ---- production (Komodo stack `agents` on reko-3) ----
-
-# Preparation ONLY. No apply/cutover exists; publication stays in `just release`.
-deploy verb="plan":
-    python3 scripts/deploy/prepare.py {{verb}}
+# ---- the reko-3 → reko-5 move (historical) ----
 
 # Operación beta1 explícitamente autorizada; no reutilizar como deploy genérico.
+# `just transfer prepare [plan|inspect|rehearse]`: la preparación del traslado (antes `just deploy`); sólo prepara.
 transfer action="audit" run="":
-    python3 -B scripts/deploy/transfer.py {{quote(action)}} {{if run != "" { quote(run) } else { "" }}}
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ {{quote(action)}} = prepare ]; then exec python3 scripts/deploy/prepare.py {{if run != "" { quote(run) } else { "plan" }}}; fi
+    exec python3 -B scripts/deploy/transfer.py {{quote(action)}} {{if run != "" { quote(run) } else { "" }}}
 
 # Catálogo y ensayo LOCAL de control; no usa SSH ni implementa apply.
 cutover action="plan":

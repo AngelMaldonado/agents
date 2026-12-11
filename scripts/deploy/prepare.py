@@ -16,8 +16,8 @@ def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "plan"
     if mode == "plan":
         print("Preparación solamente: desarrollo -> producción; excluir Test sólo del destino.")
-        print("just deploy inspect: metadatos y búsqueda de imágenes; sin modificar stacks.")
-        print("just deploy rehearse: respaldo privado en reko-3 y restauración aislada, sin corte.")
+        print("just transfer prepare inspect: metadatos y búsqueda de imágenes; sin modificar stacks.")
+        print("just transfer prepare rehearse: respaldo privado en reko-3 y restauración aislada, sin corte.")
         print("Imágenes: reutilizar app/sandbox publicados de v0.0.1-beta por digest; sin rebuild.")
         print("Angel autoriza nuevas revisiones sólo de agentes activos en la copia; retirados intactos.")
         print("Las copias online NO son el respaldo definitivo de un corte coordinado.")

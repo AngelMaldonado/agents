@@ -1,29 +1,46 @@
-# Release de Agents
+# Despliegue de Agents
 
-`just release` (desde `wip`) es la autorización para publicar **y desplegar**: no pide confirmación. Todo lo dispara ese comando desde la Mac; nada en Komodo escucha pushes ni webhooks, y no hace falta `just dev` arriba. El código: [`scripts/release/release.ts`](../scripts/release/release.ts).
+`just deploy` (desde `wip`) publica **y despliega**, todo a mano desde la Mac; nada en Komodo escucha pushes ni webhooks, y no hace falta `just dev` arriba. Es interactivo ([@clack/prompts](https://github.com/bombshell-dev/clack)): pregunta la versión de cada artefacto que cambió y no toca producción hasta que escribes `prod`. El código: [`scripts/release/deploy.ts`](../scripts/release/deploy.ts) y [`versions.ts`](../scripts/release/versions.ts).
+
+- `just deploy plan`: lo que cambió desde la última versión de cada artefacto, la versión sugerida, las migraciones nuevas y el diff del compose del stack. Sólo lee.
+- `just deploy volver`: elige, por artefacto, a qué versión publicada vuelve; verifica sus firmas, mueve `:beta` y despliega el compose del commit de esa app. **No deshace migraciones.**
+
+## Artefactos y versiones
+
+Cada imagen tiene su propia versión semver, en un tag anotado de git que guarda su digest y el commit del que salió:
+
+| Artefacto   | Imagen           | Lo que entra (cambia → pide versión)                                                                                       | Tags             |
+| ----------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------- | ---------------- |
+| App         | `agents-app`     | `Dockerfile`, `.dockerignore`, `package.json`, `bun.lock`, `server/`, `web/`, `shared/`, `whatsapp/`, `sandbox/harness.ts` | `app/vX.Y.Z`     |
+| Computadora | `agents-sandbox` | `sandbox/`                                                                                                                 | `sandbox/vX.Y.Z` |
+| Proxy       | `agents-proxy`   | `proxy/`                                                                                                                   | `proxy/vX.Y.Z`   |
+
+- Las pruebas (`*.test.ts`, `*_test.py`, `web/tests`) no cuentan como cambio.
+- La sugerida sale de los commits convencionales de esas rutas: en 0.x, lo que rompe (`feat!:` o `BREAKING CHANGE`) sube la menor y todo lo demás el parche; desde 1.0, semver estricto. Se puede elegir otra (`patch`, `minor`, `major` u «Otra») o **no publicar**: esa imagen se queda en su `:beta` y las pruebas corren contra ella.
+- Hasta `v0.0.10-beta` las tres compartían un tag `vX.Y.Z-beta`; un artefacto sin tag propio **hereda** el último (`0.0.10`, su commit y la imagen `:<sha12>`).
+- La versión va en la etiqueta `org.opencontainers.image.version` de su imagen («Computadora → Versiones» la muestra) y, en la app, en `/healthz` (`version` y `sha`). En Zot cada imagen queda con `:<sha12>`, `:<versión>` y `:beta`.
 
 ## Flujo
 
 ```text
-Mac   wip limpio y no detrás de origin/wip · API key de Komodo (1Password) · ve los stacks agents y agents-firma
-Mac   just sanitize history · format check · lint · check            (rápido, sin base de datos)
-reko-5  git archive <sha> | buildx build --push                    agents-app, agents-sandbox, agents-proxy :<sha12>
-reko-5  scripts/ci/e2e.sh contra ESAS imágenes                     red propia en el bridge bloqueado agents-dev-sbx,
-        PostgreSQL desechable, la app real arranca y /healthz, pruebas del servidor con base, E2E de diseño y de compartir
-Mac   git push wip
-Komodo  stack de un solo uso agents-firma: cosign sign -a git_sha=<sha> con la llave de sus variables; se destruye
-reko-5  cosign verify contra release/cosign.pub (llave, digest y git_sha) · :beta → ese digest
+Mac     wip limpio y no detrás de origin/wip · API key de Komodo (1Password)
+Mac     por artefacto: ¿cambió desde su versión? → elegir versión (o no publicar)
+Mac     resumen: versiones, compose (diff), migraciones nuevas · escribir «prod»
+Mac     just sanitize history · format check · lint · check            (rápido, sin base de datos)
+reko-5  git archive <sha> | buildx build --push                        sólo lo elegido, :<sha12>
+reko-5  scripts/ci/e2e.sh contra las imágenes que quedarían            lo nuevo, o el :beta de lo que no cambia;
+        PostgreSQL desechable, la app real arranca y /healthz, pruebas del servidor con base, E2E del asistente y de compartir
+Mac     git push wip
+Komodo  stack de un solo uso agents-firma: cosign sign -a git_sha=<sha> de lo nuevo; se destruye
+reko-5  cosign verify contra release/cosign.pub (llave, digest y git_sha) · :beta y :<versión> → ese digest
 Komodo  deploy/agents.compose.yaml del commit → stack agents (sólo el compose; el Environment no se toca) · Deploy
-Mac   espera a que https://agents.cubytest.space/healthz diga ready y el sha del commit
+Mac     espera a que https://agents.cubytest.space/healthz diga ready (y el sha, si la app es nueva)
+Mac     tags anotados <artefacto>/vX.Y.Z (digest, commit y lo que trae) → origin
 ```
 
-Si algo falla se detiene ahí: antes de la firma no hay nada publicado (sólo imágenes `:<sha12>` sin firma en Zot, que nadie usa); después, el mensaje dice en qué paso quedó. El diff entre el compose que tiene Komodo y el del commit se imprime antes de aplicarlo.
+Si algo falla se detiene ahí: antes de la firma no hay nada publicado (sólo imágenes `:<sha12>` sin firma en Zot, que nadie usa); después, el mensaje dice en qué paso quedó. Hasta los tags, un despliegue que falla no gasta números de versión. Las migraciones corren al arrancar la app y ninguna se deshace al volver atrás.
 
-**Volver atrás**: `just release <sha12>` o `just release v0.0.9-beta` verifica las firmas de las imágenes de ese commit, mueve `:beta` a ellas y despliega el compose de ese commit.
-
-**Versión**: semver beta en tags de git, sin releases de GitHub. El release toma la siguiente después del último tag `vX.Y.Z-beta` (`v0.0.8-beta` → `0.0.9-beta`), o la que ya tenga el commit si es un reintento; compila la app con ella (`/healthz` dice `version` y `sha`), la pone en la etiqueta `org.opencontainers.image.version` de las tres imágenes (la muestra «Computadora → Versiones») y, ya desplegada, crea el tag anotado `v<versión>` en el commit y lo sube a origin. Las imágenes en Zot se etiquetan por commit (`:<sha12>`) y `:beta`. Hasta el tag, un release que falla no gasta número.
-
-El CI de GitHub (`.github/workflows/checks.yml`) sigue igual para PRs y pushes a `main`, pero el release no depende de él.
+El CI de GitHub (`.github/workflows/checks.yml`) sigue igual para PRs y pushes a `main`, pero el despliegue no depende de él.
 
 ## Runners de CI (reko-3)
 

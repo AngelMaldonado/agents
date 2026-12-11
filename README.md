@@ -9,7 +9,7 @@ Código: [AngelMaldonado/agents](https://github.com/AngelMaldonado/agents) (priv
 - `bun install --frozen-lockfile`: dependencias fijadas y hook Lefthook (en CI, `LEFTHOOK=0`). No requiere instalaciones globales de ESLint/Prettier/Lefthook.
 - `just sanitize staged|history`, `just format check|write`, `just lint`, `just check`. El hook sólo comprueba: no reescribe ni hace staging.
 - `just ci`: exige PostgreSQL `_test` aislado mediante `AGENTS_TEST_DATABASE_URL` y `AGENTS_DATABASE_URL` idénticas. Nunca apuntar a una base con usuarios.
-- `just release plan`: explica sin operar. `just release`: calidad → PR/checks → merge protegido sin confirmación interactiva → dos ejecutores Komodo (`agents-app`, `agents-sandbox`) → prerelease GitHub. Sin runner ni servidor Git temporal. Nunca despliega ni migra; la preparación no ejecuta el comando de publicación.
+- `just deploy plan`: qué cambió y qué versión se sugiere, sin operar. `just deploy`: pregunta la versión de cada imagen que cambió (app, computadora, proxy), confirma con «prod», compila y prueba en reko-5, firma en Komodo y despliega. `just deploy volver`: vuelve a versiones anteriores. Ver [release/README.md](release/README.md).
 - [Operación, activación, firma en Komodo y recuperación](release/README.md). Builds app+sandbox `linux/amd64`; clave privada Cosign sólo en Komodo. Primer baseline previsto: `v0.0.1-beta`, todavía NO publicado.
 - WhatsApp está fuera del producto beta por un feature gate compartido. Se conserva código/migración para después; no se alteran los servicios ni los datos actuales.
 
@@ -183,7 +183,7 @@ Código: `server/src/assistant.ts`, `assistant-drafts.ts`, `agent-changes.ts`, `
 
 ## Producción
 
-- Stack actual `agents` de Komodo en reko-3, sin auto-update y conservado durante la preparación. `just release` sólo publica artefactos por SHA/digest; los antiguos `just deploy image|sandbox|whatsapp` están retirados y fallan sin operar. El despliegue/corte se autoriza y prepara aparte. `just deploy plan|inspect|rehearse` prepara el traslado de datos de la primera beta, sin aplicar el corte; límites y respaldos en [deploy/README.md](deploy/README.md).
+- Stack actual `agents` de Komodo en reko-3, sin auto-update y conservado durante la preparación. `just deploy` publica y despliega por digest firmado. `just transfer prepare plan|inspect|rehearse` prepara el traslado de datos de la primera beta, sin aplicar el corte; límites y respaldos en [deploy/README.md](deploy/README.md).
 - Datos: `/srv/agents/{data,cliproxy,postgres}`; respaldos: `/srv/agents/backups/agents-AAAA-MM-DD.dump`. El primer `pg_dump` espera a las tablas de la app y DBOS para no respaldar una base recién creada todavía vacía; luego corre cada 24 h y conserva 14 días.
 - `just transfer audit|apply|recover`: [ejecutor puntual del traslado beta1](deploy/transfer.md), tras autorización de Angel para trasladar usuarios/agentes y tomar copia local previa. Exige CI exact-head; preserva origen, Angelk separado y el backup diario existente. S3 y automatización de backup de la DB nueva siguen pendientes. `just cutover plan|rehearse` conserva el catálogo/modelo local histórico, sin SSH/DB/Docker; su `apply` no es el ejecutor real.
 - `just backup plan|check|init|push|verify`: transporte S3/S3-compatible cifrado con restic para respaldos existentes, **deshabilitado por defecto**. Configuración/secrets en Komodo, sin cambiarlos en la app; [activación, comandos y límites](deploy/backup-s3.md). No crea calendario nuevo ni convierte los dumps diarios en backup completo de perfiles/archivos.

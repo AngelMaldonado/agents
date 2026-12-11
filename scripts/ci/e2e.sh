@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Dedicated project/network/volumes. Never uses dev/prod compose, DB, routing or credentials.
 #
-# GitHub's Sandbox E2E runs it as is. `just release` (scripts/release/release.ts) runs it against reko-5 with:
+# GitHub's Sandbox E2E runs it as is. `just deploy` (scripts/release/deploy.ts) runs it against reko-5 with:
 #   AGENTS_CI_ID            the name of everything it creates (default: from the GitHub run)
 #   AGENTS_CI_APP_IMAGE     test these images instead of building them (and leave them: they are the release's)
 #   AGENTS_CI_SANDBOX_IMAGE

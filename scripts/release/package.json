@@ -1,0 +1,9 @@
+{
+	"name": "@agents/release",
+	"private": true,
+	"type": "module",
+	"description": "Lo único que necesita `just deploy`: se instala solo desde la receta, sin el resto del repo.",
+	"dependencies": {
+		"@clack/prompts": "1.9.0"
+	}
+}
