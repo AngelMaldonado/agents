@@ -204,7 +204,8 @@ export class DockerSandbox implements SandboxProvider {
 		const host = process.env.AGENTS_PROXY_URL ? new URL(process.env.AGENTS_PROXY_URL).hostname : '';
 		if (!host) return null;
 		const byName = await call('GET', `/containers/${encodeURIComponent(host)}/json`, undefined, [404], 5000);
-		if (byName) return byName;
+		// A 404 still parses: Docker's {"message":"No such container"} has no Id (in prod the host is only an alias).
+		if (byName?.Id) return byName;
 		const filters = encodeURIComponent(JSON.stringify({ network: [NETWORK] }));
 		for (const c of (await call('GET', `/containers/json?filters=${filters}`, undefined, [], 5000)) ?? []) {
 			const info = await call('GET', `/containers/${c.Id}/json`, undefined, [404], 5000);
