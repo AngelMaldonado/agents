@@ -1,5 +1,4 @@
-import { JobBar } from '@/components/job-bar';
-import { JobTasks } from '@/components/job-tasks';
+import { cn } from '@/lib/utils';
 import {
 	createContext,
 	useCallback,
@@ -66,6 +65,8 @@ type Props = {
 	onRefresh: () => Promise<void>;
 	conversation?: Conversation;
 	conversations?: Conversation[];
+	/** The agent's Principal: where a trabajo's snapshot sends you to talk to it. */
+	principalId?: number;
 	records?: WorkRecord[];
 	inputs?: ConversationInput[];
 	loading?: boolean;
@@ -269,6 +270,10 @@ function WorkSteps({ steps, live }: { steps: TaskEvent[]; live: boolean }) {
 }
 export function WorkChat(props: Props) {
 	const { agent, task, historical, active, onRefresh, conversation } = props;
+	// A trabajo's chat is a snapshot of what runs in the background (angel, 10-dic-2026): nothing is written here.
+	// Its prompts (keys, questions) are answered here and it can be stopped; anything else, talking to the agent.
+	// Its objective, tasks and evaluation live on its page (job-hub.tsx).
+	const job = !!conversation && !conversation.is_default;
 	const instanceId = useId();
 	const viewport = useRef<HTMLDivElement>(null),
 		scrollMemory = useRef<{ top: number; atBottom: boolean } | null>(null);
@@ -373,6 +378,7 @@ export function WorkChat(props: Props) {
 				p.historical ||
 				!p.active ||
 				!p.conversation ||
+				!p.conversation.is_default ||
 				p.conversation.archived_at ||
 				p.loading
 			)
@@ -535,6 +541,17 @@ export function WorkChat(props: Props) {
 		}, []),
 	});
 	const runtimeRef = useRef<ReturnType<typeof useExternalStoreRuntime> | null>(null);
+	const stop = async () => {
+		const t = current.current.task;
+		if (!t || !isLive(t)) return;
+		setError('');
+		try {
+			await api(`/tasks/${t.id}/cancel`, { method: 'POST' });
+			await current.current.onRefresh().catch(() => {});
+		} catch (e) {
+			setError((e as Error).message);
+		}
+	};
 	const runtime = useExternalStoreRuntime({
 		messages: transcript.messages,
 		convertMessage: (m) => m,
@@ -544,22 +561,13 @@ export function WorkChat(props: Props) {
 			historical ||
 			!active ||
 			!conversation ||
+			job ||
 			!!props.loading ||
 			!!props.loadError ||
 			!!conversation?.archived_at,
 		onNew: newMessage,
 		// Stop: ends the live work of this chat (the server checks who may).
-		onCancel: async () => {
-			const t = current.current.task;
-			if (!t || !isLive(t)) return;
-			setError('');
-			try {
-				await api(`/tasks/${t.id}/cancel`, { method: 'POST' });
-				await current.current.onRefresh().catch(() => {});
-			} catch (e) {
-				setError((e as Error).message);
-			}
-		},
+		onCancel: stop,
 		adapters: {
 			...(queue ? { queue } : {}),
 			...(list
@@ -701,6 +709,29 @@ export function WorkChat(props: Props) {
 				: ds,
 		);
 	}, [records]);
+	// The help round waiting for its person, in a pile above the composer (or the trabajo's foot).
+	const helpPile = openHelp && (
+		<HelpPile
+			key={`${openHelp.task.id}:${openHelp.round}`}
+			id={`${instanceId}:pile:${openHelp.task.id}:${openHelp.round}`}
+			round={openHelp.round}
+			help={openHelp.help}
+			states={openHelp.states}
+			disabled={busy || unsent || !agent.mine || !props.active || (!!props.directs && !props.directs(openHelp.task))}
+			owns={!!props.owns}
+			working={busy}
+			unsent={unsent}
+			drafts={Object.fromEntries(
+				openHelp.help.questions.map((q) => [
+					q.id,
+					drafts[`${openHelp.task.id}:${openHelp.round}:${q.id}`] ?? { value: {}, other: {} },
+				]),
+			)}
+			update={(q, patch) => updateDraft(`${openHelp.task.id}:${openHelp.round}:${q}`, patch)}
+			onSecret={(name, value, domains) => onSecret(openHelp.task.id, openHelp.round, name, value, domains)}
+			onItem={(item, body) => onItem(openHelp.task.id, openHelp.round, item, body)}
+		/>
+	);
 	return (
 		<AssistantRuntimeProvider runtime={runtime}>
 			<Context.Provider
@@ -714,14 +745,11 @@ export function WorkChat(props: Props) {
 					error,
 				}}
 			>
-				<ThreadPrimitive.Root className="work-chat designer-thread" data-empty={transcript.messages.length === 0}>
+				<ThreadPrimitive.Root
+					className={cn('work-chat designer-thread', job && 'is-job')}
+					data-empty={transcript.messages.length === 0}
+				>
 					{list && <ConversationTabs readOnly={!agent.mine} disabled={busy} />}
-					{conversation && !conversation.is_default && !historical && (
-						<>
-							<JobBar agentId={agent.id} conversation={conversation} onChanged={onRefresh} />
-							<JobTasks agentId={agent.id} conversation={conversation} />
-						</>
-					)}
 					<ScrollArea type="auto" className="designer-thread-scroll" viewportProps={{ asChild: true }}>
 						<ThreadPrimitive.Viewport
 							ref={viewport}
@@ -771,27 +799,24 @@ export function WorkChat(props: Props) {
 									<div className="work-chat-empty">
 										<MessageSquare aria-hidden="true" />
 										<h2>
-											{historical
-												? 'Conversación guardada'
-												: ideas.length
-													? '¿Por dónde empezamos?'
-													: '¿Qué quieres resolver?'}
+											{job
+												? 'Sin mensajes todavía'
+												: historical
+													? 'Conversación guardada'
+													: ideas.length
+														? '¿Por dónde empezamos?'
+														: '¿Qué quieres resolver?'}
 										</h2>
 										<p>
-											{historical
-												? 'Este turno no tiene mensajes.'
-												: ideas.length
-													? `Toca una idea para pedírsela a ${agent.name}, o escríbele lo que quieras.`
-													: `Escribe a ${agent.name}. Puedes continuar aquí después de cada ejecución.`}
+											{job
+												? 'Aquí verás lo que el agente hace en este trabajo.'
+												: historical
+													? 'Este turno no tiene mensajes.'
+													: ideas.length
+														? `Toca una idea para pedírsela a ${agent.name}, o escríbele lo que quieras.`
+														: `Escribe a ${agent.name}. Puedes continuar aquí después de cada ejecución.`}
 										</p>
 										<IdeaCards ideas={ideas} disabled={busy} onPick={(idea) => runtime.thread.append(idea.title)} />
-										{conversation && !conversation.is_default && (
-											<p>
-												Este chat tiene su propio contexto. Comparte archivos y navegador con las demás conversaciones;
-												el agente trabaja en una a la vez. Los webhooks y horarios continúan en Principal; cada chat de
-												WhatsApp tiene la suya.
-											</p>
-										)}
 									</div>
 								)}
 								<ThreadPrimitive.Messages components={{ UserMessage: WorkMessage, AssistantMessage: WorkMessage }} />
@@ -836,42 +861,34 @@ export function WorkChat(props: Props) {
 							</p>
 						) : conversation.archived_at ? (
 							<p className="text-sm text-muted-foreground">Tab cerrado. Reábrelo desde Recientes para continuar.</p>
-						) : conversation.status && conversation.status !== 'open' && !conversation.is_default ? (
-							<p className="text-sm text-muted-foreground">
-								Este trabajo terminó. Reábrelo arriba para seguir en él, o empieza un trabajo nuevo.
-							</p>
+						) : job ? (
+							<>
+								{helpPile}
+								<div className="work-job-foot">
+									<p className="text-xs text-muted-foreground">
+										{conversation.status && conversation.status !== 'open'
+											? 'Este trabajo terminó.'
+											: 'Este trabajo corre en segundo plano.'}{' '}
+										Para pedirle algo,{' '}
+										<a
+											href={`#/agent/${agent.id}/chat${props.principalId ? `/${props.principalId}` : ''}`}
+											className="underline underline-offset-2"
+										>
+											háblale a {agent.name}
+										</a>
+										.
+									</p>
+									{task && isLive(task) && task.kind !== 'browser' && !historical && (
+										<Button type="button" size="sm" variant="outline" onClick={() => void stop()}>
+											<Square className="size-3 fill-current" aria-hidden="true" />
+											Detener
+										</Button>
+									)}
+								</div>
+							</>
 						) : (
 							<>
-								{openHelp && (
-									<HelpPile
-										key={`${openHelp.task.id}:${openHelp.round}`}
-										id={`${instanceId}:pile:${openHelp.task.id}:${openHelp.round}`}
-										round={openHelp.round}
-										help={openHelp.help}
-										states={openHelp.states}
-										disabled={
-											busy ||
-											unsent ||
-											!agent.mine ||
-											!props.active ||
-											(!!props.directs && !props.directs(openHelp.task))
-										}
-										owns={!!props.owns}
-										working={busy}
-										unsent={unsent}
-										drafts={Object.fromEntries(
-											openHelp.help.questions.map((q) => [
-												q.id,
-												drafts[`${openHelp.task.id}:${openHelp.round}:${q.id}`] ?? { value: {}, other: {} },
-											]),
-										)}
-										update={(q, patch) => updateDraft(`${openHelp.task.id}:${openHelp.round}:${q}`, patch)}
-										onSecret={(name, value, domains) =>
-											onSecret(openHelp.task.id, openHelp.round, name, value, domains)
-										}
-										onItem={(item, body) => onItem(openHelp.task.id, openHelp.round, item, body)}
-									/>
-								)}
+								{helpPile}
 								{attach.error && (
 									<p role="alert" className="error mb-2">
 										{attach.error}

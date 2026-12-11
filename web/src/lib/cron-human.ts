@@ -133,9 +133,9 @@ export function describeCron(cron: string): CronHuman | null {
 	};
 }
 
-/** The schedule form's fields for a cron it can show as such; anything else opens as «Cron avanzado». */
+/** The schedule form's fields for a cron its presets cover; anything else is «custom»: shown, not edited. */
 export function draftFromCron(cron: string): {
-	frequency: 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'custom';
+	frequency: 'daily' | 'weekdays' | 'weekends' | 'weekly' | 'monthly' | 'custom';
 	hour: number;
 	minute: number;
 	days: number[];
@@ -153,6 +153,7 @@ export function draftFromCron(cron: string): {
 	if (/^\d+$/.test(f[2]) && f[4] === '*' && Number(f[2]) >= 1 && Number(f[2]) <= 31)
 		return { ...base, frequency: 'monthly', dayOfMonth: Number(f[2]) };
 	const days = f[2] === '*' ? values(f[4].replace(/\b7\b/g, '0'), 0, 6, DAY_NAMES) : null;
+	if (days?.join(',') === '0,6') return { ...base, frequency: 'weekends' };
 	return days?.length ? { ...base, frequency: 'weekly', days } : custom;
 }
 

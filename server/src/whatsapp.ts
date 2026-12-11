@@ -23,6 +23,7 @@ import { TZ } from './channels';
 import * as aliases from './aliases';
 import { inQuietHours, quietHours, settings } from './settings';
 import type { Person } from './people';
+import { quietNote } from '../../shared/schedules';
 
 // Read on each use: the bridge's address and secret come from the environment.
 const URL_ = () => process.env.AGENTS_WHATSAPP_URL ?? '';
@@ -1587,6 +1588,8 @@ export async function onRun(
 			 from messages where run_id = $1`,
 			[runId],
 		);
+		// A schedule that found nothing new tells no one: its tile says so (shared/schedules.ts).
+		if (event === 'done' && quietNote(r.answer) !== null && sources.every((s) => s.source === 'cron')) return;
 		const ids = [...new Set(sources.map((s) => s.group_id).filter((x): x is string => !!x))].map(Number);
 		let groups = ids.length
 			? await rows<GroupRow>("select * from whatsapp_groups where id = any($1::bigint[]) and status = 'open'", [ids])

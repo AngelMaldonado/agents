@@ -2,14 +2,15 @@
 // and the same schedules as an agenda. DBOS remains authoritative for schedule execution.
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { DateTime } from 'luxon';
-import { CalendarClock, Pause, Plus, Repeat, Settings2 } from 'lucide-react';
+import { CalendarClock, Pause, Play, Plus, Repeat, Settings2, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAgentChannels } from './Channels';
 import { api, type Harness } from './api';
 import { keepOpenForMiniEditor } from '@/components/markdown-mini';
 import { useAgentCommands, type SlashItem } from '@/lib/agent-commands';
 import { cronPhrase, describeCron, withWeekdays } from '@/lib/cron-human';
-import { nextRuns, zoneLabel, type Schedule } from '@/lib/schedules';
+import { nextRuns, zoneLabel, type Schedule, type ScheduleRun } from '@/lib/schedules';
+import { quietNote } from '../../shared/schedules';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
@@ -58,6 +59,66 @@ function human(cron: string, timezone: string) {
 	};
 }
 
+const LIVE = new Set(['queued', 'starting', 'running']);
+/** «10 dic · », «10 de diciembre de 2026: », «2026-12-10 — » at the start of an answer. */
+const LEADING_DATE =
+	/^(?:\d{1,2}(?:\s+de)?\s+(?:ene|feb|mar|abr|may|jun|jul|ago|sep|oct|nov|dic)[a-záéíóú]*\.?(?:\s+(?:de\s+)?\d{4})?|\d{4}-\d{2}-\d{2})\s*[·:,—–-]\s*/i;
+const ago = new Intl.RelativeTimeFormat('es-MX', { numeric: 'auto' });
+/** «hace 5 min», «ayer»… */
+function since(at: number) {
+	const s = (at - Date.now()) / 1000;
+	for (const [unit, size] of [
+		['day', 86400],
+		['hour', 3600],
+		['minute', 60],
+	] as const)
+		if (Math.abs(s) >= size) return ago.format(Math.round(s / size), unit);
+	return 'ahora';
+}
+/** What one firing did, in a line: its answer, «Revisado — nada que enviar», or how it is going. */
+function outcome(r: ScheduleRun) {
+	if (r.quiet) {
+		const note = quietNote(r.answer);
+		return `Revisado — nada que enviar${note ? `. ${note}` : ''}`;
+	}
+	// Its first line, as text: links keep their words, no markdown marks, and no leading date («10 dic · …»):
+	// «hace …» already says when.
+	const first = (r.answer ?? '')
+		.trim()
+		.split('\n')[0]
+		.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+		.replace(/\*\*|__|`/g, '')
+		.replace(/^[#>\-\s]+/, '')
+		.replace(LEADING_DATE, '');
+	const by: Record<string, string> = {
+		queued: 'En espera…',
+		starting: 'Corriendo…',
+		running: 'Corriendo…',
+		blocked: 'Espera tu respuesta',
+		cancelled: 'Se canceló',
+		incomplete: first || 'No terminó',
+		error: 'Falló',
+	};
+	return by[r.status] ?? (first || 'Terminó');
+}
+
+function RunLine({ agentId, run, className }: { agentId: number; run: ScheduleRun; className?: string }) {
+	const text = `${since(run.at)} · ${outcome(run)}`;
+	const tone = cn('schedule-run', run.quiet && 'is-quiet', run.status === 'error' && 'is-error', className);
+	return run.conversation_id ? (
+		<a
+			href={`#/agent/${agentId}/job/${run.conversation_id}/conversaciones`}
+			className={tone}
+			onClick={(e) => e.stopPropagation()}
+			title="Abrir este trabajo"
+		>
+			{text}
+		</a>
+	) : (
+		<span className={tone}>{text}</span>
+	);
+}
+
 /** Owner-only content; DBOS remains authoritative for schedule execution. */
 export function AgentSchedules({ agentId, harness }: { agentId: number; harness?: Harness }) {
 	const { v, error, call } = useAgentChannels(agentId);
@@ -65,6 +126,13 @@ export function AgentSchedules({ agentId, harness }: { agentId: number; harness?
 	const commands = useAgentCommands(agentId, harness);
 	const [creating, setCreating] = useState(false);
 	const [tab, setTab] = useState('horarios');
+	// While a firing waits or runs, its tile follows it.
+	const live = !!v?.schedules.some((s) => s.runs?.some((r) => LIVE.has(r.status)));
+	useEffect(() => {
+		if (!live) return;
+		const t = setInterval(() => void call('/channels', 'GET'), 4000);
+		return () => clearInterval(t);
+	}, [live, agentId]);
 	if (!v)
 		return (
 			<div className="py-4">
@@ -89,6 +157,7 @@ export function AgentSchedules({ agentId, harness }: { agentId: number; harness?
 			'POST',
 		);
 	const remove = (schedule: Schedule) => call(`/schedules/${encodeURIComponent(schedule.name)}`, 'DELETE');
+	const runNow = (schedule: Schedule) => call(`/schedules/${encodeURIComponent(schedule.name)}/run`, 'POST');
 	// `when`: the phrase the tiles show, for the agent's history of changes.
 	const edit = (schedule: Schedule, cron: string, message: string) =>
 		call(`/schedules/${encodeURIComponent(schedule.name)}`, 'PUT', {
@@ -130,6 +199,8 @@ export function AgentSchedules({ agentId, harness }: { agentId: number; harness?
 			)}
 			<TabsContent value="horarios" className="min-w-0">
 				<ScheduleTiles
+					agentId={agentId}
+					runNow={runNow}
 					schedules={v.schedules}
 					timezone={v.timezone}
 					toggle={toggle}
@@ -188,6 +259,8 @@ export function AgentSchedules({ agentId, harness }: { agentId: number; harness?
 type Op = (schedule: Schedule) => Promise<string | null>;
 
 function ScheduleTiles({
+	agentId,
+	runNow,
 	schedules,
 	timezone,
 	toggle,
@@ -196,6 +269,8 @@ function ScheduleTiles({
 	setDays,
 	commands,
 }: {
+	agentId: number;
+	runNow: Op;
 	schedules: Schedule[];
 	timezone: string;
 	toggle: Op;
@@ -306,8 +381,10 @@ function ScheduleTiles({
 										Debe quedar al menos un día
 									</span>
 								)}
-								{h.time && h.label && <span className="text-2xs text-muted-foreground">{h.label}</span>}
+								{/* The day chips already say which days: the phrase only when there are none. */}
+								{h.time && h.label && !h.days && <span className="text-2xs text-muted-foreground">{h.label}</span>}
 								<span className="schedule-tile-label">{s.message}</span>
+								{s.runs?.[0] && <RunLine agentId={agentId} run={s.runs[0]} />}
 							</div>
 							<div className="schedule-tile-foot">
 								<span className="flex items-center gap-1 text-2xs text-muted-foreground">
@@ -320,12 +397,20 @@ function ScheduleTiles({
 										'Activo'
 									)}
 								</span>
-								<Switch
-									checked={!paused}
-									disabled={busy === s.name}
-									aria-label={`${paused ? 'Reanudar' : 'Pausar'}: ${s.message}`}
-									onCheckedChange={() => void run(s, toggle)}
-								/>
+								<span className="flex items-center gap-1">
+									<IconButton
+										icon={Play}
+										label="Correr ahora"
+										disabled={busy === s.name || LIVE.has(s.runs?.[0]?.status ?? '')}
+										onClick={() => void run(s, runNow)}
+									/>
+									<Switch
+										checked={!paused}
+										disabled={busy === s.name}
+										aria-label={`${paused ? 'Reanudar' : 'Pausar'}: ${s.message}`}
+										onCheckedChange={() => void run(s, toggle)}
+									/>
+								</span>
 							</div>
 						</li>
 					);
@@ -361,6 +446,20 @@ function ScheduleTiles({
 									add={(cron, message) => edit(selected, cron, message)}
 									onBusy={() => {}}
 									onDone={() => setOpen(null)}
+									below={
+										!!selected.runs?.length && (
+											<section className="grid gap-1" aria-label="Últimas corridas">
+												<h3 className="text-xs font-medium text-muted-foreground">Últimas corridas</h3>
+												<ul className="grid gap-0.5">
+													{selected.runs.slice(0, 3).map((r, i) => (
+														<li key={r.run_id ?? `q${i}`} className="min-w-0">
+															<RunLine agentId={agentId} run={r} className="is-listed" />
+														</li>
+													))}
+												</ul>
+											</section>
+										)
+									}
 									actions={
 										<>
 											<Button
@@ -379,6 +478,7 @@ function ScheduleTiles({
 														if (await run(selected, remove)) setOpen(null);
 												}}
 											>
+												<Trash2 aria-hidden="true" />
 												Eliminar
 											</Button>
 											<Button
@@ -387,6 +487,7 @@ function ScheduleTiles({
 												disabled={busy === selected.name}
 												onClick={() => void run(selected, toggle)}
 											>
+												{selected.status === 'PAUSED' ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}
 												{selected.status === 'PAUSED' ? 'Reanudar' : 'Pausar'}
 											</Button>
 										</>

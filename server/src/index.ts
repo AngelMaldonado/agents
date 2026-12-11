@@ -1220,7 +1220,7 @@ async function channelsView(agentId: number, owner: people.Person) {
 	return {
 		...(await channels.view(agentId)),
 		deliveries: await channels.deliveries(agentId),
-		schedules: await channels.schedules(agentId),
+		schedules: await channels.schedulesWithRuns(agentId),
 		timezone: channels.TZ,
 		whatsapp: await whatsapp.agentView(agentId, owner),
 	};
@@ -1542,7 +1542,11 @@ app.post('/api/agents/:id/schedules/:name/:action', async (c) => {
 	const a = await ownAgent(c);
 	if (!a) return c.json({ error: 'No es tuyo.' }, 403);
 	try {
-		await channels.pauseSchedule(a.id, c.req.param('name'), c.req.param('action') === 'pause');
+		const action = c.req.param('action');
+		if (action === 'run') await channels.runSchedule(a.id, c.req.param('name'));
+		else if (action === 'pause' || action === 'resume')
+			await channels.pauseSchedule(a.id, c.req.param('name'), action === 'pause');
+		else return c.json({ error: 'Acción desconocida.' }, 404);
 		return c.json(await channelsView(a.id, c.get('me')));
 	} catch (err) {
 		return fail(c, err);

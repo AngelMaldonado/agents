@@ -112,7 +112,7 @@ button.schedule-day:disabled {
 	display: -webkit-box;
 	overflow: hidden;
 	-webkit-box-orient: vertical;
-	-webkit-line-clamp: 2;
+	-webkit-line-clamp: 1;
 	font-size: 0.8125rem;
 	color: var(--foreground);
 	overflow-wrap: anywhere;
@@ -125,6 +125,27 @@ button.schedule-day:disabled {
 	gap: 0.5rem;
 	border-top: 1px solid var(--border);
 	padding-top: 0.5rem;
+}
+/* A firing of the schedule: when and what it did; opens its trabajo. */
+.schedule-run {
+	overflow: hidden;
+	font-size: 0.75rem;
+	color: var(--muted-foreground);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	text-decoration: none;
+}
+.schedule-run.is-listed {
+	display: block;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+a.schedule-run:hover {
+	color: var(--foreground);
+	text-decoration: underline;
+}
+.schedule-run.is-error {
+	color: var(--destructive);
 }
 
 /* Artefactos: title, search bar, category tiles (one hue per file type) and the list or grid. */

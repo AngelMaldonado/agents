@@ -1,5 +1,12 @@
 import type { ThreadMessageLike } from '@assistant-ui/react';
 import type { ConversationInput, TaskEvent, WorkRecord } from '@/api';
+import { quietNote } from '../../../shared/schedules';
+
+/** A schedule's answer with nothing new («[nada que enviar] …», shared/schedules.ts), as people read it. */
+export const shown = (text: string) => {
+	const note = quietNote(text);
+	return note === null ? text : `Revisado — nada que enviar.${note ? ` ${note}` : ''}`;
+};
 export type WorkBinding = {
 	record?: WorkRecord;
 	event?: TaskEvent;
@@ -130,7 +137,13 @@ export function workTranscript(records: WorkRecord[], inputs: ConversationInput[
 			if (['text', 'blocked', 'help_reply', 'steer', 'follow_up'].includes(e.kind)) flush();
 			const binding = { record, event: e };
 			if (e.kind === 'text' || e.kind === 'blocked')
-				add(prefix + `event:${e.id}`, 'assistant', e.kind === 'blocked' ? e.data.reason : e.data.text, e.at, binding);
+				add(
+					prefix + `event:${e.id}`,
+					'assistant',
+					e.kind === 'blocked' ? e.data.reason : shown(e.data.text),
+					e.at,
+					binding,
+				);
 			// Structured help is already rendered as a receipt on the question. Do not echo its transport text.
 			if (
 				e.kind === 'help_reply' ||
@@ -141,7 +154,7 @@ export function workTranscript(records: WorkRecord[], inputs: ConversationInput[
 		flush();
 		const lastText = [...events].reverse().find((e) => e.kind === 'text')?.data.text;
 		if (task.answer && lastText !== task.answer)
-			add(prefix + 'answer', 'assistant', task.answer, task.ended_at ?? task.created_at, { record });
+			add(prefix + 'answer', 'assistant', shown(task.answer), task.ended_at ?? task.created_at, { record });
 		if (task.end_reason)
 			add(prefix + 'end', 'assistant', task.end_reason, task.ended_at ?? task.created_at, { record });
 	}

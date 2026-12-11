@@ -975,6 +975,9 @@
 	.chats-filter-chip > button > svg {
 		@apply size-3;
 	}
+	.chats-filter-chip.is-icon {
+		@apply size-7 justify-center justify-self-center p-0 outline-none hover:bg-background focus-visible:ring-2 focus-visible:ring-ring;
+	}
 	/* A message's trabajo, beside its time: clicked, the list filters by it. */
 	.chats-msg-job {
 		@apply mr-1.5 inline-flex items-center gap-0.5 rounded-sm px-1 font-medium tabular-nums underline-offset-2 outline-none hover:bg-muted hover:text-foreground hover:underline focus-visible:ring-2 focus-visible:ring-ring;
@@ -3365,6 +3368,22 @@ html[data-sidebar-resize='drag'] {
 /* A platform note in the chat (the run used another model): small and muted, centered. */
 .work-notice {
 	@apply my-2 text-center text-xs text-muted-foreground;
+}
+/* A trabajo's Conversaciones (job-frame.tsx): its chats and its snapshot inside one frame, its band on top. */
+.job-frame {
+	@apply flex min-h-0 min-w-0 flex-1 flex-col;
+	border: 1px solid color-mix(in oklab, var(--primary) 45%, transparent);
+}
+.work-job-band {
+	@apply flex min-w-0 shrink-0 items-center gap-2 px-4 py-2 text-sm;
+	border-bottom: 1px solid color-mix(in oklab, var(--primary) 30%, transparent);
+	background: color-mix(in oklab, var(--primary) 10%, transparent);
+	& > svg {
+		@apply size-4 shrink-0 text-primary;
+	}
+}
+.work-job-foot {
+	@apply flex min-w-0 flex-wrap items-center justify-between gap-2;
 }
 /* /clear: a thin rule with its note in the middle, where the agent's context restarted. */
 .work-context-cut {

@@ -7,6 +7,7 @@
 //   [blocked]     gets stuck and asks for help        [vault]       logs in with "local-test"
 //   [cookie-set]  leaves a cookie on example.com      [cookie-get]  shows example.com's cookies
 //   [texto]       answers without tools or files    [lento]       ~20 s of work (to get messages mid-run)
+//   [nada]        a schedule with nothing new: «[nada que enviar] …» (BW-30 M4)
 //   [proxy]       curls httpbin.org with $TEST_KEY (the egress proxy of API keys, #24)
 //   [self]        schedules itself with agents-self (BW-30 M5): a Friday 17:00 schedule, undoable
 //   Structured calls (the assistant's json_schema, BW-30 M11/M12) get canned JSON: always 3 questions; «afinar»
@@ -109,6 +110,11 @@ const SCRIPTS: { match: RegExp; steps: Step[] }[] = [
 			},
 			{ text: (c) => `En example.com:\n\n\`\`\`\n${c.lastOutput.trim() || '(nada)'}\n\`\`\`` },
 		],
+	},
+	{
+		// A schedule that found nothing new (BW-30 M4): its answer goes to no one and its tile says so.
+		match: /\[nada\]/,
+		steps: [{ text: '[nada que enviar] Revisé el tipo de cambio: sigue igual.' }],
 	},
 	{
 		match: /\[texto\]/,

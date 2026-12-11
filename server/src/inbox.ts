@@ -16,6 +16,7 @@ import { row, rows, exec, tx, DATA_DIR } from './db';
 import { defaultConversation } from './conversations';
 import { maintenancePending, ComputerUpdating } from './computer-maintenance';
 import { ProxyUnreachable } from './providers';
+import { QUIET } from '../../shared/schedules';
 import {
 	checkRunnable,
 	startRun,
@@ -429,7 +430,7 @@ export function render(
 		m.source === 'hook'
 			? `Mensaje recibido por webhook${m.sender ? ` de ${m.sender}` : ''}:\n\n`
 			: m.source === 'cron'
-				? `Tarea programada:\n\n`
+				? `Tarea programada (la manda tu horario, no una persona). Si al hacerla no hay nada nuevo que tu dueño deba saber, empieza tu respuesta final con ${QUIET} y sigue en la misma línea con qué revisaste: así no se le envía.\n\n`
 				: m.source === 'flow'
 					? `De tus tareas (lo manda la plataforma, no una persona). Tu respuesta final de este turno no se envía a nadie: lo que cuenta es lo que registres con task_update.\n\n`
 					: m.source === 'delegation'

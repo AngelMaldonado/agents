@@ -12,6 +12,7 @@ import { seal, open } from './crypto';
 import { newSecret, signature, signedLink, publicUrl } from './sign';
 import { getTask, artifacts } from './tasks';
 import { receive } from './inbox';
+import { quietNote, type ScheduleRun } from '../../shared/schedules';
 
 export type Webhooks = {
 	agent_id: number;
@@ -308,6 +309,52 @@ export async function addSchedule(agentId: number, cron: string, message: string
 		throw new Error(`Horario inválido: ${(err as Error).message}`);
 	}
 	return schedules(agentId);
+}
+
+/** The latest firings of an agent's schedules (newest first), by stem: an edit keeps its stem, so its runs too. */
+export async function scheduleRuns(agentId: number, last = 5) {
+	const fired = await rows<{
+		stem: string;
+		run_id: number | null;
+		conversation_id: number | null;
+		at: number;
+		status: string;
+		answer: string | null;
+	}>(
+		`select stem, run_id::int, conversation_id::int, at::float8 as at, status, answer from (
+		   select regexp_replace(m.schedule_name, '^agent:\\d+:([^.]*).*$', '\\1') as stem, r.id as run_id, m.conversation_id,
+		     extract(epoch from m.received_at) * 1000 as at, coalesce(r.status, 'queued') as status, r.answer,
+		     row_number() over (partition by regexp_replace(m.schedule_name, '^agent:\\d+:([^.]*).*$', '\\1') order by m.id desc) as n
+		   from messages m left join runs r on r.id = m.run_id
+		   where m.agent_id = $1 and m.source = 'cron' and m.schedule_name like $2
+		 ) x where n <= $3 order by stem, n`,
+		[agentId, `${prefix(agentId)}%`, last],
+	);
+	const by = new Map<string, ScheduleRun[]>();
+	for (const { stem: key, ...f } of fired)
+		by.set(key, [...(by.get(key) ?? []), { ...f, quiet: f.status === 'done' && quietNote(f.answer) !== null }]);
+	return by;
+}
+
+/** Its schedules, each with its latest firings. */
+export async function schedulesWithRuns(agentId: number) {
+	const [list, runs] = await Promise.all([schedules(agentId), scheduleRuns(agentId)]);
+	return list.map((s) => ({ ...s, runs: runs.get(stem(s.name)) ?? [] }));
+}
+
+/** «Correr ahora»: its message arrives now, as a firing of its own (its own trabajo). */
+export async function runSchedule(agentId: number, name: string) {
+	await ownSchedule(agentId, name);
+	const s = (await schedules(agentId)).find((x) => x.name === name);
+	if (!s) throw new Error('Ese horario ya no existe.');
+	return receive({
+		agentId,
+		source: 'cron',
+		text: s.message,
+		scheduleName: name,
+		dedupeKey: `cron:${name}:now:${Date.now()}`,
+		job: { origin: 'cron', title: s.message.slice(0, 80) },
+	});
 }
 
 async function ownSchedule(agentId: number, name: string) {

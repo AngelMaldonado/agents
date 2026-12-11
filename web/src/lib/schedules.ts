@@ -1,8 +1,19 @@
 import { CronExpressionParser } from 'cron-parser';
+import type { ScheduleRun } from '../../../shared/schedules';
 
-export type Schedule = { name: string; cron: string; message: string; status: string; timezone?: string };
+export type { ScheduleRun };
+export type Schedule = {
+	name: string;
+	cron: string;
+	message: string;
+	status: string;
+	timezone?: string;
+	/** Its latest firings, newest first (GET /channels). */
+	runs?: ScheduleRun[];
+};
 export type ScheduleDraft = {
-	frequency: 'daily' | 'weekdays' | 'weekly' | 'monthly' | 'custom';
+	/** custom: a rule the presets do not cover; it is shown, never typed (agents#30 M4). */
+	frequency: 'daily' | 'weekdays' | 'weekends' | 'weekly' | 'monthly' | 'custom';
 	hour: number;
 	minute: number;
 	days: number[];
@@ -53,6 +64,7 @@ export function cronFromDraft(draft: ScheduleDraft) {
 	const time = `${draft.minute} ${draft.hour}`;
 	if (draft.frequency === 'daily') return `${time} * * *`;
 	if (draft.frequency === 'weekdays') return `${time} * * 1-5`;
+	if (draft.frequency === 'weekends') return `${time} * * 0,6`;
 	if (draft.frequency === 'weekly') {
 		if (!draft.days.length || draft.days.some((day) => !Number.isInteger(day) || day < 0 || day > 6))
 			throw new Error('Elige al menos un día de la semana.');

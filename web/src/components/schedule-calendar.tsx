@@ -9,7 +9,7 @@ import esLocale from '@fullcalendar/core/locales/es';
 import type { DatesSetArg } from '@fullcalendar/core';
 import { DateTime } from 'luxon';
 import { CalendarDays, ChevronLeft, ChevronRight, Plus } from 'lucide-react';
-import { cronPhrase, draftFromCron } from '@/lib/cron-human';
+import { cronPhrase, describeCron, draftFromCron } from '@/lib/cron-human';
 import { cronFromDraft, expandSchedules, zoneLabel, type Schedule, type ScheduleDraft } from '@/lib/schedules';
 import { Button } from '@/components/ui/button';
 import { SaveButton, useSaving } from '@/components/actions';
@@ -201,7 +201,7 @@ export function ScheduleCalendar({ schedules, timezone, add, toggle, remove, hei
 			)}
 			{!!preview.invalid.length && (
 				<p role="status" className="error mt-3 text-xs">
-					No se pudo proyectar {preview.invalid.length} horario(s): ábrelos abajo y revisa su cron.
+					No se pudo proyectar {preview.invalid.length} horario(s): ábrelos abajo.
 				</p>
 			)}
 			{/* Only those the calendar could not draw (an invalid cron): elsewhere, a click on its block opens it. */}
@@ -218,7 +218,8 @@ export function ScheduleCalendar({ schedules, timezone, add, toggle, remove, hei
 							<span className="min-w-0">
 								<span className="block break-words font-medium">{schedule.message}</span>
 								<span className="mt-1 block break-words text-2xs text-muted-foreground">
-									{schedule.status === 'PAUSED' ? 'En pausa' : 'Activo'} · <code>{schedule.cron}</code>
+									{schedule.status === 'PAUSED' ? 'En pausa' : 'Activo'} ·{' '}
+									{cronPhrase(schedule.cron) || 'Regla no válida'}
 								</span>
 							</span>
 						</Button>
@@ -287,12 +288,9 @@ export function ScheduleCalendar({ schedules, timezone, add, toggle, remove, hei
 							<p className="text-xs text-muted-foreground">
 								{schedule.status === 'PAUSED' ? 'En pausa' : 'Activo'} · {zoneLabel(schedule.timezone || timezone)}
 								<br />
-								<code className="break-words">{schedule.cron}</code>
+								{cronPhrase(schedule.cron) || 'Regla avanzada'}
 							</p>
-							<p className="text-2xs text-muted-foreground">
-								Para cambiar una regla, crea su reemplazo y elimina la anterior. No se transforma automáticamente un
-								cron existente.
-							</p>
+							<p className="text-2xs text-muted-foreground">Para cambiar cuándo se repite, ábrelo en Horarios.</p>
 							{error && (
 								<p role="alert" className="error">
 									{error}
@@ -342,6 +340,7 @@ export function ScheduleForm({
 	onBusy,
 	initial,
 	actions,
+	below,
 	commands,
 }: {
 	date: string;
@@ -353,8 +352,10 @@ export function ScheduleForm({
 	onBusy: (value: boolean) => void;
 	/** Editing: the schedule's current rule and message. */
 	initial?: { cron: string; message: string };
-	/** Before «Cancelar» in the action row (editing: «Eliminar» and «Pausar»). */
+	/** At the start of the action row (editing: «Eliminar» and «Pausar»). */
 	actions?: ReactNode;
+	/** Under the rule, before the action row (editing: its latest runs). */
+	below?: ReactNode;
 	/** What «/» offers in the message (the agent's skills, MCP servers and recipes). */
 	commands?: SlashItem[];
 }) {
@@ -372,7 +373,8 @@ export function ScheduleForm({
 	);
 	const [weekdays, setWeekdays] = useState(draft?.days.length ? draft.days : [selected.weekday % 7]);
 	const [monthDay, setMonthDay] = useState(draft?.frequency === 'monthly' ? draft.dayOfMonth : selected.day);
-	const [custom, setCustom] = useState(draft?.cron || '0 9 * * 1-5');
+	// A rule the presets do not cover (written by the agent): kept as is and only shown.
+	const custom = draft?.frequency === 'custom' ? draft.cron : '';
 	const [message, setMessage] = useState(initial?.message ?? '');
 	const formRef = useRef<HTMLFormElement>(null);
 	const [busy, setBusy] = useState(false);
@@ -435,22 +437,35 @@ export function ScheduleForm({
 		>
 			<fieldset disabled={busy} className="field-list min-w-0">
 				{initial && messageField}
-				<label className="field">
-					<span>Repetir</span>
-					<OptionSelect
-						label="Repetir horario"
-						value={frequency}
-						options={[
-							{ id: 'weekdays', label: 'De lunes a viernes' },
-							{ id: 'daily', label: 'Todos los días' },
-							{ id: 'weekly', label: 'Cada semana' },
-							{ id: 'monthly', label: 'Cada mes' },
-							{ id: 'custom', label: 'Cron avanzado' },
-						]}
-						onValueChange={(value) => setFrequency(value as ScheduleDraft['frequency'])}
-						disabled={busy}
-					/>
-				</label>
+				{frequency === 'custom' ? (
+					<div className="field">
+						<span>Repetir</span>
+						<p className="text-sm">
+							{describeCron(custom)?.label || cronPhrase(custom) || 'Regla avanzada'}
+							<span className="field-hint block text-2xs text-muted-foreground">
+								Esta regla no cabe en las opciones: aquí no se edita. Pídele al agente que la cambie, o crea otro
+								horario y elimina este.
+							</span>
+						</p>
+					</div>
+				) : (
+					<label className="field">
+						<span>Repetir</span>
+						<OptionSelect
+							label="Repetir horario"
+							value={frequency}
+							options={[
+								{ id: 'daily', label: 'Diario' },
+								{ id: 'weekdays', label: 'Días hábiles (lun a vie)' },
+								{ id: 'weekends', label: 'Fines de semana' },
+								{ id: 'weekly', label: 'Semanal' },
+								{ id: 'monthly', label: 'Mensual' },
+							]}
+							onValueChange={(value) => setFrequency(value as ScheduleDraft['frequency'])}
+							disabled={busy}
+						/>
+					</label>
+				)}
 				{frequency !== 'custom' && (
 					<label className="field">
 						<span>Hora</span>
@@ -504,17 +519,6 @@ export function ScheduleForm({
 						</span>
 					</label>
 				)}
-				{frequency === 'custom' && (
-					<label className="field">
-						<span>Expresión cron</span>
-						<Input
-							value={custom}
-							onChange={(event) => setCustom(event.target.value)}
-							placeholder="0 9 * * 1-5"
-							required
-						/>
-					</label>
-				)}
 				{!initial && messageField}
 			</fieldset>
 			{validation ? (
@@ -526,6 +530,7 @@ export function ScheduleForm({
 					{cronPhrase(cron) || 'Regla avanzada'} · {zoneLabel(timezone)}
 				</p>
 			)}
+			{below}
 			{error && (
 				<p role="alert" className="error">
 					{error}
@@ -533,9 +538,12 @@ export function ScheduleForm({
 			)}
 			<div className="flex flex-wrap justify-end gap-2">
 				{actions}
-				<Button type="button" variant="outline" disabled={busy} onClick={onDone}>
-					Cancelar
-				</Button>
+				{/* Editing closes with its X: no «Cancelar» (angel, 10-dic-2026). */}
+				{!initial && (
+					<Button type="button" variant="outline" disabled={busy} onClick={onDone}>
+						Cancelar
+					</Button>
+				)}
 				<SaveButton state={saving.state} disabled={busy || !!validation || !message.trim()}>
 					{initial ? 'Guardar cambios' : 'Crear horario'}
 				</SaveButton>

@@ -382,20 +382,34 @@ export function AgentChats({
 			{compact ? <PanelLeftOpen aria-hidden="true" /> : <PanelLeftClose aria-hidden="true" />}
 		</Button>
 	);
-	const trabajoChip = !conversationId && trabajo && (
-		<span className="chats-filter-chip">
-			<Briefcase aria-hidden="true" />
-			{compact ? `#${trabajo}` : `Trabajo #${trabajo}`}
+	// Compact, the list is only avatars: the chip is its icon (the trabajo in its tooltip), and a click removes it.
+	const trabajoChip =
+		!conversationId &&
+		trabajo &&
+		(compact ? (
 			<button
 				type="button"
-				aria-label={`Quitar el filtro del trabajo #${trabajo}`}
-				title="Quitar el filtro"
+				className="chats-filter-chip is-icon"
+				aria-label={`Trabajo #${trabajo}: quitar el filtro`}
+				title={`Trabajo #${trabajo}: quitar el filtro`}
 				onClick={() => pickTrabajo(null)}
 			>
-				<X aria-hidden="true" />
+				<Briefcase aria-hidden="true" />
 			</button>
-		</span>
-	);
+		) : (
+			<span className="chats-filter-chip">
+				<Briefcase aria-hidden="true" />
+				Trabajo #{trabajo}
+				<button
+					type="button"
+					aria-label={`Quitar el filtro del trabajo #${trabajo}`}
+					title="Quitar el filtro"
+					onClick={() => pickTrabajo(null)}
+				>
+					<X aria-hidden="true" />
+				</button>
+			</span>
+		));
 	/** One chat of the list: a WhatsApp chat or a web conversation, its name marked while searching. */
 	const rowOf = (c: ChatRow) => (
 		<li key={c.id}>

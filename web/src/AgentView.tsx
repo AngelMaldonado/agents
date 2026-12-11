@@ -6,6 +6,7 @@
 //   #/agent/:id/trabajos   its trabajos, as a table (owner).
 // A file (#/agent/:id/artifact/…) opens in a drawer over whichever of the first two it came from.
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { shown as readable } from '@/lib/work-transcript';
 import {
 	ago,
 	api,
@@ -76,6 +77,7 @@ import { AgentChats } from '@/components/agent-chats';
 import { Character } from '@/Character';
 import { stateOf } from '@/Gallery';
 import { ConversationMenu } from '@/components/conversation-menu';
+import { JobFrame } from '@/components/job-frame';
 import { HeaderSlot } from '@/components/header-slot';
 import { crewOf, usePeople } from '@/lib/use-people';
 import { WorkPeek } from '@/components/work-peek';
@@ -179,13 +181,15 @@ export function AgentView({
 	const directs = (t: Task) => directsTask(t, me.id);
 	const people = usePeople();
 
+	// A trabajo's Conversaciones with no chat picked: its snapshot, the same chat view, under Trabajos.
+	const jobSnapshot = !!jobId && jobTab === 'conversaciones' && !jobChat && mine;
 	// The view under an open file is the one it was opened from.
 	const routed = {
 		mode: (section && section !== 'ajustes'
 			? section
 			: computer
 				? 'browser'
-				: chatId
+				: chatId || jobSnapshot
 					? 'chat'
 					: jobId
 						? 'job'
@@ -195,9 +199,10 @@ export function AgentView({
 								mine
 								? 'whatsapp'
 								: 'hub') as Mode,
-		chatId,
+		chatId: chatId ?? (jobSnapshot ? jobId : undefined),
 		whatsappChat,
 		jobId,
+		job: jobSnapshot,
 		resource: computer ?? 'browser',
 	};
 	// Ajustes slides in over the view it was opened from, like a file's drawer.
@@ -207,9 +212,18 @@ export function AgentView({
 	const { mode, chatId: openChat, resource, jobId: openJob } = artifact || settingsOpen ? lastView.current : routed;
 	/** #/agent/:id itself: Chat, which reopens its owner's last chat (or the Principal). */
 	const chatHome = mine && !artifact && !section && !computer && !chatId && !jobId && !whatsapp;
-	const suffixOf = (v: { mode: Mode; chatId?: number; jobId?: number; resource?: Resource; whatsappChat?: string }) =>
+	const suffixOf = (v: {
+		mode: Mode;
+		chatId?: number;
+		jobId?: number;
+		job?: boolean;
+		resource?: Resource;
+		whatsappChat?: string;
+	}) =>
 		v.mode === 'chat'
-			? `/chat/${v.chatId}`
+			? v.job
+				? `/job/${v.chatId}/conversaciones`
+				: `/chat/${v.chatId}`
 			: v.mode === 'job'
 				? `/job/${v.jobId}`
 				: v.mode === 'browser'
@@ -683,8 +697,7 @@ export function AgentView({
 	const hasWork = !!chat && (chat.runs > 0 || records.length > 0 || !!baseTask);
 	const [workOpen, setWorkOpen] = useState(false);
 	useEffect(() => setWorkOpen(false), [openChat]);
-	// The chats list's trabajo filter (a message's trabajo, clicked); opening a trabajo's chat sets it.
-	const [trabajoFilter, setTrabajoFilter] = useState<number | null>(null);
+
 	const peekEvents = task?.id === taskId ? events : [];
 	const browserStep = (e: TaskEvent) =>
 		e.kind === 'tool' && (e.data.name === 'browser' || /agent-browser/.test(e.data.summary ?? ''));
@@ -777,7 +790,7 @@ export function AgentView({
 	const principal = conversations.find((c) => c.is_default);
 	/** The conversation with the agent, pinned on top of Conversaciones. */
 	const pinnedOf = (c: Conversation) => ({
-		href: `#/agent/${agent.id}/chat/${c.id}`,
+		href: c.is_default ? `#/agent/${agent.id}/chat/${c.id}` : `#/agent/${agent.id}/job/${c.id}/conversaciones`,
 		title: c.is_default ? 'Conversación principal' : 'Con el agente',
 		sub: `${c.is_default ? `Con ${agent.name}` : c.title}${c.last_at ? ` · ${ago(c.last_at)}` : ''}`,
 		principal: c.is_default,
@@ -799,20 +812,23 @@ export function AgentView({
 		if (!chatHome || !conversationsLoaded) return;
 		const last = readLastChat(agent.id);
 		const id = last?.match(/^\/chat\/(\d+)$/)?.[1];
-		const ok = last && (id ? conversations.some((c) => c.id === Number(id) && !c.archived_at) : true);
+		const ok = last && (id ? conversations.some((c) => c.id === Number(id) && !c.archived_at && c.is_default) : true);
 		const to = ok ? last : principal ? `/chat/${principal.id}` : null;
 		if (to) replaceRoute(to);
 	}, [chatHome, conversationsLoaded]);
 	const page = chatReady ? conversationState.pages[openChat!] : undefined;
 	const latest = page?.records?.[page.records.length - 1];
+	// Chat is for conversations: a trabajo's chat (an old link, a search result) opens under Trabajos, in its
+	// Conversaciones (angel, 10-dic-2026).
 	useEffect(() => {
-		if (mode === 'chat' && chat && !chat.is_default) setTrabajoFilter(chat.id);
-	}, [mode, chat?.id]);
-	const filterJob = trabajoFilter ? conversations.find((c) => c.id === trabajoFilter) : undefined;
+		if (mine && mode === 'chat' && !jobSnapshot && chat && !chat.is_default && !artifact && !settingsOpen)
+			replaceRoute(`/job/${chat.id}/conversaciones`);
+	}, [mode, chat?.id, jobSnapshot]);
+	const inTrabajos = mode === 'job' || (mode === 'chat' && mine && !!chat && !chat.is_default);
 
 	// ---------- the sidebar: its sections ----------
 	const isSection = PAGE_SECTIONS.includes(mode as PageSection);
-	const activeSection: AgentSection = isSection ? (mode as PageSection) : 'chat';
+	const activeSection: AgentSection = isSection ? (mode as PageSection) : inTrabajos ? 'trabajos' : 'chat';
 	const sections: AgentSection[] = mine
 		? ['chat', 'artefactos', 'programado', 'apps', 'canales', 'boveda', 'trabajos', 'ajustes']
 		: ['chat', 'artefactos', ...(me.admin ? (['ajustes'] as const) : [])];
@@ -982,14 +998,16 @@ export function AgentView({
 						{errors}
 						<div className={jobTab === 'conversaciones' && mine ? 'agent-chats-page' : 'agent-hub'}>
 							{jobOpen && jobTab === 'conversaciones' && mine ? (
-								<AgentChats
-									agentId={agent.id}
-									agentName={agent.name}
-									conversationId={jobOpen.id}
-									chat={jobChat}
-									onChat={(c) => onRoute(`/job/${jobOpen.id}/conversaciones${c ? `/${c}` : ''}`)}
-									pinned={pinnedOf(jobOpen)}
-								/>
+								<JobFrame agentId={agent.id} conversation={jobOpen}>
+									<AgentChats
+										agentId={agent.id}
+										agentName={agent.name}
+										conversationId={jobOpen.id}
+										chat={jobChat}
+										onChat={(c) => onRoute(`/job/${jobOpen.id}/conversaciones${c ? `/${c}` : ''}`)}
+										pinned={pinnedOf(jobOpen)}
+									/>
+								</JobFrame>
 							) : jobOpen ? (
 								<JobHub
 									agentId={agent.id}
@@ -1028,8 +1046,9 @@ export function AgentView({
 										<span className="text-muted-foreground" aria-hidden="true">
 											/
 										</span>
-										{/* A trabajo's conversation: under the trabajo it belongs to (the Principal is none). */}
-										{chat && !chat.is_default && (
+										{/* A trabajo: its number and title, cut with an ellipsis; it is not renamed, closed or switched from here
+										    (angel, 10-dic-2026). The Principal keeps its menu. */}
+										{chat && !chat.is_default ? (
 											<>
 												<a href={`#/agent/${agent.id}/job/${chat.id}`} className="breadcrumb-link shrink-0">
 													Trabajo #{chat.id}
@@ -1037,28 +1056,32 @@ export function AgentView({
 												<span className="text-muted-foreground" aria-hidden="true">
 													/
 												</span>
+												<span className="min-w-0 truncate font-medium" title={chat.title ?? undefined}>
+													{chat.title || 'Sin título'}
+												</span>
 											</>
+										) : (
+											<ConversationMenu
+												agentId={agent.id}
+												conversation={chat}
+												conversations={conversations}
+												canManage={canUse}
+												onRename={async (title) => {
+													const { conversation } = await api<{ conversation: Conversation }>(
+														`/agents/${agent.id}/conversations/${chat!.id}`,
+														{ method: 'PATCH', body: { title } },
+													);
+													setConversations((cs) => cs.map((c) => (c.id === conversation.id ? conversation : c)));
+												}}
+												onArchive={(archived) =>
+													action(async () => {
+														// Closing leaves the chat first, so nothing here reopens it.
+														if (archived) onRoute('/mensajes');
+														await conversationState.archive(chat!.id, archived);
+													})
+												}
+											/>
 										)}
-										<ConversationMenu
-											agentId={agent.id}
-											conversation={chat}
-											conversations={conversations}
-											canManage={canUse}
-											onRename={async (title) => {
-												const { conversation } = await api<{ conversation: Conversation }>(
-													`/agents/${agent.id}/conversations/${chat!.id}`,
-													{ method: 'PATCH', body: { title } },
-												);
-												setConversations((cs) => cs.map((c) => (c.id === conversation.id ? conversation : c)));
-											}}
-											onArchive={(archived) =>
-												action(async () => {
-													// Closing leaves the chat first, so nothing here reopens it.
-													if (archived) onRoute('/mensajes');
-													await conversationState.archive(chat!.id, archived);
-												})
-											}
-										/>
 									</>
 								)}
 							</nav>
@@ -1108,6 +1131,7 @@ export function AgentView({
 													busyWith={busyWith}
 													directs={directs}
 													conversation={chat}
+													principalId={principal?.id}
 													records={page?.records ?? []}
 													inputs={page?.inputs ?? []}
 													waitingForComputer={isLive(agentTask) && agentTask?.conversation_id !== chat.id}
@@ -1173,7 +1197,24 @@ export function AgentView({
 							// Whoever it is shared with sees the chat alone; its owner, among all of its chats (with people
 							// on WhatsApp and with the agent), always the same list so an opened chat slides in over it.
 							if (!mine) return view || <p className="muted">Sólo su dueño ve sus conversaciones de WhatsApp.</p>;
-							const pinnedConversation = filterJob ?? principal;
+							// A trabajo's snapshot: among its own chats, framed, under Trabajos.
+							if (jobSnapshot && chat && !chat.is_default)
+								return (
+									<div className="agent-chats-page">
+										<JobFrame agentId={agent.id} conversation={chat}>
+											<AgentChats
+												agentId={agent.id}
+												agentName={agent.name}
+												conversationId={chat.id}
+												onChat={(c) => onRoute(`/job/${chat.id}/conversaciones${c ? `/${c}` : ''}`)}
+												pinned={pinnedOf(chat)}
+												pinnedOpen
+											>
+												{view}
+											</AgentChats>
+										</JobFrame>
+									</div>
+								);
 							return (
 								<div className="agent-chats-page">
 									<AgentChats
@@ -1181,10 +1222,9 @@ export function AgentView({
 										agentName={agent.name}
 										chat={mode === 'whatsapp' ? whatsappChat : undefined}
 										onChat={(c) => onRoute(`/mensajes${c ? `/${c}` : ''}`)}
-										pinned={pinnedConversation ? pinnedOf(pinnedConversation) : undefined}
+										pinned={principal ? pinnedOf(principal) : undefined}
 										pinnedOpen={mode === 'chat'}
-										trabajo={trabajoFilter}
-										onTrabajo={setTrabajoFilter}
+										onTrabajo={(id) => id && onRoute(`/job/${id}/conversaciones`)}
 									>
 										{view}
 									</AgentChats>
@@ -1358,7 +1398,7 @@ function PeekActivity({ events, live }: { events: TaskEvent[]; live: boolean }) 
 function EventBody({ e }: { e: TaskEvent }) {
 	switch (e.kind) {
 		case 'text':
-			return <span className="say">{e.data.text}</span>;
+			return <span className="say">{readable(e.data.text)}</span>;
 		case 'tool': {
 			const Icon =
 				e.data.name === 'bash' && /agent-browser/.test(e.data.summary)

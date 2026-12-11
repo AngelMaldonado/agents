@@ -772,6 +772,49 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	waSent.length = 0;
 	await whatsapp.onRun(runId, 'done');
 	expect(waSent).toEqual([{ jid: pubJid, group: betoInAna.ref, text: '*Compras:* Listo, ya está.', files: [] }]);
+	// A message from the web is answered only there: nothing goes out by WhatsApp (agents#30 M3).
+	const webRun = (await row<{ id: number }>(
+		`insert into runs (agent_id, person_id, conversation_id, workflow_id, model, status, answer)
+		 values ($1, $2, (select conversation_id from messages where id = $3), $4, 'openai/gpt-6-sol', 'done', 'Desde la web.') returning id`,
+		[compras.id, ana.id, task.message_id, `web-run-${compras.id}`],
+	))!.id;
+	await exec(
+		`insert into messages (agent_id, source, person_id, text, conversation_id, run_id, routed_as, routed_at)
+		 values ($1, 'web', $2, 'Hola desde la web', (select conversation_id from messages where id = $3), $4, 'new_run', now())`,
+		[compras.id, ana.id, task.message_id, webRun],
+	);
+	waSent.length = 0;
+	await whatsapp.onRun(webRun, 'done');
+	expect(waSent).toEqual([]);
+	// A schedule that found nothing new tells no one; one with news reaches its owner (agents#30 M4). An edited
+	// schedule (same stem, new suffix) keeps its runs.
+	const { scheduleRuns } = await import('./channels');
+	await exec('update agents set whatsapp_notify = true where id = $1', [compras.id]);
+	const fire = async (name: string, answer: string) => {
+		const id = (await row<{ id: number }>(
+			`insert into runs (agent_id, person_id, conversation_id, workflow_id, model, status, answer)
+			 values ($1, $2, (select conversation_id from messages where id = $3), $4, 'openai/gpt-6-sol', 'done', $5) returning id`,
+			[compras.id, ana.id, task.message_id, `cron-run-${name}`, answer],
+		))!.id;
+		await exec(
+			`insert into messages (agent_id, source, schedule_name, text, conversation_id, run_id, routed_as, routed_at)
+			 values ($1, 'cron', $2, 'Revisa precios', (select conversation_id from messages where id = $3), $4, 'new_run', now())`,
+			[compras.id, name, task.message_id, id],
+		);
+		return id;
+	};
+	waSent.length = 0;
+	await whatsapp.onRun(await fire(`agent:${compras.id}:abc`, '[nada que enviar] Revisé 3 tiendas.'), 'done');
+	expect(waSent).toEqual([]);
+	await whatsapp.onRun(await fire(`agent:${compras.id}:abc.ff01`, 'Bajó el aceite.'), 'done');
+	expect(waSent.map((m) => [m.group, m.text])).toEqual([[anaGroup.ref, '*Compras:* Bajó el aceite.']]);
+	expect(
+		(await scheduleRuns(compras.id)).get('abc')!.map((r) => ({ answer: r.answer, quiet: r.quiet, status: r.status })),
+	).toEqual([
+		{ answer: 'Bajó el aceite.', quiet: false, status: 'done' },
+		{ answer: '[nada que enviar] Revisé 3 tiendas.', quiet: true, status: 'done' },
+	]);
+	await exec('update agents set whatsapp_notify = false where id = $1', [compras.id]);
 	// Stuck on a page: the picture of its browser goes too; the link to take control is only for its owner.
 	waSent.length = 0;
 	await whatsapp.onRun(runId, 'blocked', 'No carga el sitio.', { jpeg: 'AAAA', url: 'https://super.mx' });
