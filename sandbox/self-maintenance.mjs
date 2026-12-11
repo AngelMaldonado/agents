@@ -13,7 +13,7 @@ async function size(path) {
 	for (const name of await readdir(path)) n += await size(join(path, name));
 	return n;
 }
-export async function installAuthorized(plan, { work, env, run = exec }) {
+export async function installAuthorized(plan, { work, env, proxy = null, run = exec }) {
 	if (!/^[a-f0-9-]{36}$/.test(plan.id) || !Array.isArray(plan.packages) || !plan.packages.length)
 		throw new Error('Invalid installation plan');
 	const root = join(work, 'tools', '.agents-installs'),
@@ -91,8 +91,10 @@ export async function installAuthorized(plan, { work, env, run = exec }) {
 			await command('uv', ['pip', 'check', '--python', join(staging, 'venv', 'bin', 'python')]);
 		}
 		for (const p of plan.packages.filter((p) => p.kind === 'binary')) {
+			// Through the egress proxy when there is one: the binary may live on an internal service (076).
 			const response = await fetch(p.spec, {
 				signal: AbortSignal.timeout(Math.max(1, timeout - (Date.now() - started))),
+				...(proxy ? { proxy } : {}),
 			});
 			if (!response.ok || !response.body) throw new Error('Download failed');
 			const chunks = [];

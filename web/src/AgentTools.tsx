@@ -21,10 +21,12 @@ import { Button } from '@/components/ui/button';
 import { DeleteButton } from '@/components/actions';
 import { KeyDialog, KeysSection, McpServerDialog, useAccess } from './Access';
 import { Vault, VaultDialog } from './Settings';
-import { Plus } from 'lucide-react';
+import { Network, Plus, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { AppGallery, useAgentApps, type AppTile } from '@/components/app-gallery';
 import { ComputerLoginDialog } from '@/components/computer-login-dialog';
+import { ConnectOtherDialog } from '@/components/connect-other-dialog';
+import { InternalServiceDialog, type InternalService } from '@/components/internal-service-dialog';
 
 type Secret = { name: string; updated_at: number };
 type AgentAccess = AccessView & { conflicts: Secret[] };
@@ -37,6 +39,10 @@ export function AgentApps({ agent, onBrowser }: { agent: Agent; onBrowser: () =>
 		[signingIn, setSigningIn] = useState<{ task: Task; server: string } | null>(null),
 		// «Conectar MCP» (empty) or an app's «Agregar» (its name and URL): the MCP server dialog.
 		[connecting, setConnecting] = useState<{ name: string; url?: string } | null>(null),
+		// «Otra herramienta»: what is not in the catalog, asked of the agent (M6).
+		[other, setOther] = useState(false),
+		// «Servicio interno» (076, dev only): a new one (null) or a tile's gear.
+		[internal, setInternal] = useState<{ editing: InternalService | null } | null>(null),
 		// A connected app's gear: the edit dialog of the access behind it.
 		[editing, setEditing] = useState<
 			| { kind: 'mcp'; mcp: AccessMcp }
@@ -54,6 +60,15 @@ export function AgentApps({ agent, onBrowser }: { agent: Agent; onBrowser: () =>
 		if (id === undefined) return false;
 		setError('');
 		try {
+			if (a.kind === 'internal') {
+				const { services } = await api<{ services: InternalService[] }>('/internal-services');
+				const holders = services.find((s) => s.id === id)?.agents;
+				if (!holders) throw new Error('No se encontró ese servicio; recarga la página.');
+				const agents = on ? [...new Set([...holders, agent.id])] : holders.filter((x) => x !== agent.id);
+				await api(`/internal-services/${id}/grants`, { method: 'PUT', body: { agents } });
+				gallery.reload();
+				return true;
+			}
 			const base = a.kind === 'mcp' ? `/access/mcp/${id}` : a.kind === 'key' ? `/access/keys/${id}` : `/vault/${id}`;
 			const holders =
 				a.kind === 'site'
@@ -82,6 +97,14 @@ export function AgentApps({ agent, onBrowser }: { agent: Agent; onBrowser: () =>
 		const key = a.kind === 'key' ? access.view?.keys.find((k) => k.id === id) : undefined;
 		if (mcp) return setEditing({ kind: 'mcp', mcp });
 		if (key) return setEditing({ kind: 'key', key });
+		if (a.kind === 'internal')
+			try {
+				const { services } = await api<{ services: InternalService[] }>('/internal-services');
+				const service = services.find((s) => s.id === id);
+				if (service) return setInternal({ editing: service });
+			} catch (e) {
+				return setError((e as Error).message);
+			}
 		if (a.kind === 'site')
 			try {
 				const { credentials } = await api<{ credentials: Credential[] }>('/vault');
@@ -124,17 +147,46 @@ export function AgentApps({ agent, onBrowser }: { agent: Agent; onBrowser: () =>
 		<div className="min-w-0">
 			<header className="mb-4 flex min-w-0 items-center justify-between gap-3">
 				<h2 className="!m-0 text-lg font-semibold">Apps</h2>
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					className="shrink-0 rounded-full"
-					onClick={() => setConnecting({ name: '' })}
-				>
-					<Plus aria-hidden="true" />
-					Conectar MCP
-				</Button>
+				<div className="flex shrink-0 flex-wrap justify-end gap-2">
+					{gallery.dev && (
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							className="rounded-full"
+							onClick={() => setInternal({ editing: null })}
+						>
+							<Network aria-hidden="true" />
+							Servicio interno
+						</Button>
+					)}
+					<Button type="button" variant="outline" size="sm" className="rounded-full" onClick={() => setOther(true)}>
+						<Sparkles aria-hidden="true" />
+						Otra herramienta
+					</Button>
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						className="rounded-full"
+						onClick={() => setConnecting({ name: '' })}
+					>
+						<Plus aria-hidden="true" />
+						Conectar MCP
+					</Button>
+				</div>
 			</header>
+			<ConnectOtherDialog agent={agent} open={other} onOpenChange={setOther} />
+			<InternalServiceDialog
+				agent={agent}
+				open={!!internal}
+				onOpenChange={(open) => !open && setInternal(null)}
+				editing={internal?.editing ?? null}
+				onSaved={(message) => {
+					gallery.reload();
+					toast.success(message);
+				}}
+			/>
 			{(error || access.error || gallery.error) && (
 				<p role="alert" className="error mb-4">
 					{error || access.error || gallery.error}
@@ -161,6 +213,7 @@ export function AgentApps({ agent, onBrowser }: { agent: Agent; onBrowser: () =>
 					apps={gallery.apps}
 					busy={access.busy}
 					oauth={(a) => (a.harness ? !!mcp.find((s) => s.name === a.name)?.oauth : !!mcpOf(a)?.oauth)}
+					signedIn={(a) => gallery.signedIn.has(a.harness ? a.name : (mcpOf(a)?.name ?? ''))}
 					onGrant={grant}
 					onLogin={(a) => void login(a.harness ? a.name : (mcpOf(a)?.name ?? a.slug))}
 					onAddMcp={(a) => setConnecting({ name: a.slug, url: a.mcpUrl })}

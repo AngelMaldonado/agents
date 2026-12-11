@@ -8,7 +8,7 @@ FROM debian:bookworm-slim
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl git jq ripgrep tini python3 xvfb xauth x11vnc openbox tint2 xterm x11-xserver-utils jgmenu wmctrl htop pcmanfm librsvg2-common hsetroot mousepad \
+      ca-certificates curl git jq ripgrep tini python3 openssh-client postgresql-client xvfb xauth x11vnc openbox tint2 xterm x11-xserver-utils jgmenu wmctrl htop pcmanfm librsvg2-common hsetroot mousepad \
       libxcb-shm0 libx11-xcb1 libx11-6 libxcb1 libxext6 libxrandr2 libxcomposite1 libxcursor1 libxdamage1 \
       libxfixes3 libxi6 libgtk-3-0 libpangocairo-1.0-0 libpango-1.0-0 libatk1.0-0 libcairo-gobject2 libcairo2 \
       libgdk-pixbuf-2.0-0 libxrender1 libasound2 libfreetype6 libfontconfig1 libdbus-1-3 libnss3 libnss3-tools \
@@ -93,7 +93,7 @@ COPY desktop/ /opt/agents/desktop/
 RUN mkdir -p /opt/agents/owner-bin && ln -s /usr/local/bin/agents-pi /opt/agents/owner-bin/pi
 RUN sed -i 's#<number>4</number>#<number>1</number>#; s#<file>/var/lib/openbox/debian-menu.xml</file>##' /etc/xdg/openbox/rc.xml \
     && cp /opt/agents/desktop/mimeapps.list /etc/xdg/mimeapps.list
-COPY supervisor.mjs self-maintenance.mjs harness*.mjs harness*.ts /opt/agents/
+COPY supervisor.mjs self-maintenance.mjs internal.mjs harness*.mjs harness*.ts /opt/agents/
 # agent-browser as pi sees it (first in its PATH): it heals a lost tab and, in a simulated list of tasks,
 # intercepts clicks to pay.
 COPY --chmod=0755 browser-bin/ /opt/agents/browser-bin/

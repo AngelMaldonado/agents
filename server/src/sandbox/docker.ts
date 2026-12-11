@@ -199,6 +199,78 @@ export class DockerSandbox implements SandboxProvider {
 	}
 
 	/** Only platform-owned code, fresh tmpfs, no volumes/secrets/network/model requests. */
+	/** The egress proxy's container (AGENTS_PROXY_URL's host: its name in dev, an alias on the sandbox network in prod). */
+	private async proxyContainer() {
+		const host = process.env.AGENTS_PROXY_URL ? new URL(process.env.AGENTS_PROXY_URL).hostname : '';
+		if (!host) return null;
+		const byName = await call('GET', `/containers/${encodeURIComponent(host)}/json`, undefined, [404], 5000);
+		if (byName) return byName;
+		const filters = encodeURIComponent(JSON.stringify({ network: [NETWORK] }));
+		for (const c of (await call('GET', `/containers/json?filters=${filters}`, undefined, [], 5000)) ?? []) {
+			const info = await call('GET', `/containers/${c.Id}/json`, undefined, [404], 5000);
+			const net = info?.NetworkSettings?.Networks?.[NETWORK];
+			if ([...(net?.Aliases ?? []), ...(net?.DNSNames ?? [])].includes(host)) return info;
+		}
+		return null;
+	}
+
+	/**
+	 * «Probar conexión» of an internal service (076): proxy/probe.py in a throwaway container that shares the egress
+	 * proxy's network, so it reaches exactly what the agents would, by the same route. One JSON line back.
+	 */
+	async probeInternal(service: { host: string; port: number; kind: string; target: string | null }) {
+		const proxy = await this.proxyContainer();
+		if (!proxy) throw new Error('Esta instancia no tiene proxy de salida: los agentes no llegan a servicios internos.');
+		const upstream = (proxy.Config?.Env ?? []).find((e: string) => e.startsWith('AGENTS_PROXY_INTERNAL_UPSTREAM='));
+		const created = await call(
+			'POST',
+			'/containers/create',
+			{
+				Image: proxy.Image,
+				Entrypoint: ['python3', '/opt/agents-proxy/probe.py'],
+				Cmd: [JSON.stringify(service)],
+				Tty: true,
+				Env: upstream ? [upstream] : [],
+				Labels: { 'agents.instance': process.env.AGENTS_INSTANCE ?? 'dev', 'agents.internal-probe': 'true' },
+				HostConfig: {
+					NetworkMode: `container:${proxy.Id}`,
+					ReadonlyRootfs: true,
+					CapDrop: ['ALL'],
+					SecurityOpt: ['no-new-privileges'],
+					Memory: 64 * 1024 * 1024,
+					MemorySwap: 64 * 1024 * 1024,
+					NanoCpus: 5e8,
+					PidsLimit: 16,
+					LogConfig: { Type: 'json-file', Config: { 'max-size': '64k', 'max-file': '1' } },
+				},
+			},
+			[],
+			10000,
+		);
+		try {
+			await call('POST', `/containers/${created.Id}/start`, undefined, [], 10000);
+			const deadline = Date.now() + 30000;
+			while ((await call('GET', `/containers/${created.Id}/json`, undefined, [], 5000)).State.Running) {
+				if (Date.now() > deadline) throw new Error('La prueba agotó 30 segundos.');
+				await new Promise((r) => setTimeout(r, 200));
+			}
+			const logs = await (
+				await fetch(`${API}/containers/${created.Id}/logs?stdout=true&stderr=true&tail=20`, {
+					unix: SOCKET,
+					signal: AbortSignal.timeout(5000),
+				} as RequestInit)
+			).text();
+			const line = logs
+				.split(/\r?\n/)
+				.reverse()
+				.find((l) => l.startsWith('{'));
+			if (!line) throw new Error(`La prueba no respondió: ${logs.slice(-300)}`);
+			return JSON.parse(line) as { ok: boolean; tech: string | null; detail: string; warning?: string };
+		} finally {
+			await call('DELETE', `/containers/${created.Id}?force=true&v=true`, undefined, [404, 409], 10000);
+		}
+	}
+
 	async probeHarness(imageId: string, harness: unknown, instance: string) {
 		const created = await call(
 			'POST',

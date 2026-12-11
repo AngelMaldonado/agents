@@ -53,6 +53,22 @@ test('SSRF: private, loopback, link-local and metadata addresses are refused, li
 	expect(await iconFor('https://evil.example/', { resolve: rebinding })).toBeNull();
 });
 
+test("a dev's internal web service may resolve to the LAN; nothing else may", async () => {
+	const lan = (_h: string, cb: any) => cb(null, [{ address: '192.168.20.247', family: 4 }]);
+	const internal = (h: string) => h === 'tools.cubytest.space';
+	const lookup = (host: string) =>
+		new Promise<string>((done) =>
+			safeLookup(lan, internal)(host, {}, (e: Error | null, a?: string) => done(e ? 'refused' : a!)),
+		);
+	expect(await lookup('tools.cubytest.space')).toBe('192.168.20.247');
+	expect(await lookup('other.cubytest.space')).toBe('refused');
+	// Still HTTPS on 443, without credentials, and only internal names skip the «internal name» rule.
+	expect(refuseUrl('https://tools.cubytest.space/', internal)).toBeNull();
+	expect(refuseUrl('http://tools.cubytest.space/', internal)).toBe('Sólo HTTPS.');
+	expect(refuseUrl('https://svc.internal/', (h) => h === 'svc.internal')).toBeNull();
+	expect(refuseUrl('https://other.internal/', internal)).toBe('Nombre interno.');
+});
+
 test('size cap, image sniffing and icon links', async () => {
 	async function* chunks(n: number) {
 		for (let i = 0; i < n; i++) yield new Uint8Array(32 * 1024);

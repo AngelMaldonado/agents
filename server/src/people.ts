@@ -86,10 +86,11 @@ export function everyone() {
 		avatar_seed: string;
 		created_at: number;
 		run_quota: number;
+		dev: boolean;
 		agents: number;
 		tasks: number;
 	}>(
-		`select p.id, p.name, p.avatar_seed, p.created_at, p.run_quota,
+		`select p.id, p.name, p.avatar_seed, p.created_at, p.run_quota, p.dev,
 		        (select count(*) from agents a where a.person_id = p.id and a.deleted_at is null) as agents,
 		        (select count(*) from runs r where r.person_id = p.id) as tasks
 		 from people p order by lower(p.name)`,

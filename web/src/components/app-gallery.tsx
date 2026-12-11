@@ -48,6 +48,10 @@ export function useAgentApps(agent: Agent) {
 	return {
 		categories: data?.categories ?? [],
 		apps: data ? [...data.apps, ...harness] : null,
+		/** The MCP servers it holds an OAuth sign-in for, by name. */
+		signedIn: new Set(data?.signedIn ?? []),
+		/** Its owner may define internal services (an admin's «dev» flag). */
+		dev: !!data?.dev,
 		error,
 		reload: () => setVersion((v) => v + 1),
 	};
@@ -71,6 +75,7 @@ export function AppGallery({
 	apps,
 	busy,
 	oauth,
+	signedIn = () => false,
 	onGrant,
 	onLogin,
 	onAddMcp,
@@ -82,6 +87,8 @@ export function AppGallery({
 	busy: boolean;
 	/** Whether the person's MCP server with this id signs in with OAuth (the agent's browser). */
 	oauth: (app: AppTile) => boolean;
+	/** Its OAuth sign-in is held (the agent's computer has its tokens). */
+	signedIn?: (app: AppTile) => boolean;
 	/** Grants or takes away the access behind it; true when the server took it. */
 	onGrant: (app: AppTile, on: boolean) => Promise<boolean>;
 	onLogin: (app: AppTile) => void;
@@ -193,6 +200,7 @@ export function AppGallery({
 								// It just moved here: it fades in.
 								arrived={a.slug in arrived && !(a.slug in kept)}
 								oauth={oauth(a)}
+								signedIn={signedIn(a)}
 								onGrant={(app, on) => void toggle(app, on)}
 								onLogin={onLogin}
 								onAddMcp={onAddMcp}
@@ -213,6 +221,7 @@ function AppCard({
 	pending,
 	arrived,
 	oauth,
+	signedIn,
 	onGrant,
 	onLogin,
 	onAddMcp,
@@ -225,11 +234,13 @@ function AppCard({
 	pending: boolean;
 	arrived: boolean;
 	oauth: boolean;
+	signedIn: boolean;
 	onGrant: (app: AppTile, on: boolean) => void;
 	onLogin: (app: AppTile) => void;
 	onAddMcp: (app: AppTile) => void;
 	onEdit: (app: AppTile) => void;
 }) {
+	const session = a.connected && oauth && signedIn;
 	// Comes with the agent (its harness' MCP servers and CLIs): nothing to switch.
 	const fixed = a.harness || a.kind === 'cli';
 	const grantable = !fixed && a.accessId !== undefined;
@@ -252,7 +263,10 @@ function AppCard({
 			<div className="flex min-w-0 items-center gap-3">
 				<Logo url={a.logoUrl} />
 				<div className="grid min-w-0 flex-1">
-					<span className="truncate text-sm font-medium">{a.name}</span>
+					{/* Beside its switch and gear a tile is narrow: a long name takes two lines before it is cut. */}
+					<span className="line-clamp-2 text-sm leading-snug font-medium break-words" title={a.name}>
+						{a.name}
+					</span>
 					<span
 						className={cn('flex items-center gap-1 text-2xs', a.connected ? 'text-success' : 'text-muted-foreground')}
 					>
@@ -261,7 +275,13 @@ function AppCard({
 						) : (
 							<CircleDashed className="size-3" aria-hidden="true" />
 						)}
-						{a.connected ? 'Conectada' : a.accessId !== undefined ? 'No conectada' : 'Sin configurar'}
+						{session
+							? 'Sesión iniciada'
+							: a.connected
+								? 'Conectada'
+								: a.accessId !== undefined
+									? 'No conectada'
+									: 'Sin configurar'}
 					</span>
 				</div>
 				{grantable && (
@@ -292,8 +312,15 @@ function AppCard({
 					))}
 			</div>
 			{a.connected && oauth && (
-				<Button size="sm" variant="outline" className="self-end" disabled={busy} onClick={() => onLogin(a)}>
-					Iniciar sesión
+				// Signed in: only a quiet way to sign in again (another account, or an expired session).
+				<Button
+					size="sm"
+					variant={session ? 'ghost' : 'outline'}
+					className={cn('self-end', session && 'text-muted-foreground')}
+					disabled={busy}
+					onClick={() => onLogin(a)}
+				>
+					{session ? 'Volver a iniciar sesión' : 'Iniciar sesión'}
 				</Button>
 			)}
 		</li>

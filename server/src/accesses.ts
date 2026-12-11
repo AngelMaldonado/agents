@@ -240,12 +240,13 @@ export async function saveMcp(personId: number, input: Record<string, unknown>) 
 
 /** Agents that lose a granted MCP server get signed out of it at their next run (Q6). */
 async function logoutLost(c: Exec, server: string, agentIds: number[]) {
-	if (agentIds.length)
-		await exec(
-			'insert into mcp_logouts (agent_id, server) select a, $2 from unnest($1::bigint[]) a',
-			[agentIds, server],
-			c,
-		);
+	if (!agentIds.length) return;
+	await exec(
+		'insert into mcp_logouts (agent_id, server) select a, $2 from unnest($1::bigint[]) a',
+		[agentIds, server],
+		c,
+	);
+	await exec('delete from mcp_sessions where agent_id = any($1::bigint[]) and server = $2', [agentIds, server], c);
 }
 
 export async function removeMcp(personId: number, id: number) {
@@ -297,6 +298,31 @@ export async function grantMcp(personId: number, id: number, agentIds: unknown) 
 		);
 	});
 	return listMcp(personId);
+}
+
+/** The MCP servers this agent is signed in to (OAuth): its Apps show «Sesión iniciada» for them. */
+export const mcpSessions = async (agentId: number) =>
+	(await rows<{ server: string }>('select server from mcp_sessions where agent_id = $1', [agentId])).map(
+		(r) => r.server,
+	);
+/** A sign-in that just finished on the agent's computer. */
+export async function signedIn(agentId: number, server: string) {
+	await exec(
+		'insert into mcp_sessions (agent_id, server) values ($1, $2) on conflict (agent_id, server) do update set signed_at = now()',
+		[agentId, server],
+	);
+}
+/** What its computer holds at a run's start (after its sign-outs): the whole list, replaced. */
+export async function sessionsHeld(agentId: number, servers: unknown) {
+	const names = Array.isArray(servers) ? [...new Set(servers.filter((x): x is string => typeof x === 'string'))] : [];
+	await tx(async (c) => {
+		await exec('delete from mcp_sessions where agent_id = $1 and not (server = any($2::text[]))', [agentId, names], c);
+		await exec(
+			'insert into mcp_sessions (agent_id, server) select $1, s from unnest($2::text[]) s on conflict do nothing',
+			[agentId, names],
+			c,
+		);
+	});
 }
 
 /** Servers to sign out of at this run's start; marked done when the supervisor reports it. */
@@ -436,6 +462,17 @@ export async function rulesFor(proxyToken: string) {
 	);
 	if (!run) return null;
 	return (await resolve(run.agent_id, proxyToken)).rules;
+}
+
+/** The proxy's whole view of a live run: its swaps and the internal services its agent may reach (076). */
+export async function proxyView(proxyToken: string) {
+	const run = await row<{ agent_id: number }>(
+		`select agent_id from runs where proxy_token_hash = $1 and status in ('starting', 'running', 'blocked')`,
+		[hash(proxyToken)],
+	);
+	if (!run) return null;
+	const { forProxy } = await import('./internal-services');
+	return { rules: (await resolve(run.agent_id, proxyToken)).rules, internal: await forProxy(run.agent_id) };
 }
 
 /**

@@ -4,9 +4,10 @@ The sandboxes' bridge is locked away from the LAN by the host's firewall, and so
 leg on it. In production the proxy has a second leg on Traefik's network, which is not locked: so
 it decides here, for every upstream connection, what that leg may be used for.
 
-- A host in the admin's «Servicios internos» (internal hosts, on ports 80/443) goes to Traefik
-  (AGENTS_PROXY_INTERNAL_UPSTREAM), whatever its DNS says: services like sonos.cubytest.space
-  resolve to the LAN, which no sandbox may reach.
+- A run's internal services (Bubble agents 076: granted to its agent by an owner with the «dev» flag)
+  go where the backend says: their target (host or IP, optional port), or, for a web service on
+  80/443 without one, Traefik (AGENTS_PROXY_INTERNAL_UPSTREAM); otherwise the host as it resolves.
+  Only the exact host and port granted to that run.
 - Anything else must resolve only to public addresses, and the proxy connects to the address it
   checked (no second lookup for a DNS rebinding to slip through). Traefik's network, the other
   containers on it, the LAN, the tailnet, loopback and link-local stay out.
@@ -14,18 +15,32 @@ it decides here, for every upstream connection, what that leg may be used for.
 
 import ipaddress
 
-INTERNAL_PORTS = (80, 443)
+WEB_PORTS = (80, 443)
 
 
 def normalize_host(host: str) -> str:
     return host.lower().rstrip(".")
 
 
-def internal_target(host: str, port: int, internal_hosts, upstream: str | None):
-    """(upstream, port) when this connection goes to an internal service through Traefik; else None."""
-    if not upstream or port not in INTERNAL_PORTS:
-        return None
-    return (upstream, port) if normalize_host(host) in {normalize_host(h) for h in internal_hosts or ()} else None
+def find_service(host: str, port: int, services):
+    """The run's granted service for exactly this host and port, or None."""
+    h = normalize_host(host)
+    for s in services or ():
+        if isinstance(s, dict) and normalize_host(str(s.get("host", ""))) == h and s.get("port") == port:
+            return s
+    return None
+
+
+def service_target(service: dict, upstream: str | None) -> tuple[str, int]:
+    """Where to connect for a granted service: its target, Traefik for a plain web one, or its own host."""
+    port = int(service["port"])
+    target = (service.get("target") or "").strip()
+    if target:
+        host, _, p = target.partition(":")
+        return (host, int(p) if p else port)
+    if service.get("kind") == "web" and port in WEB_PORTS and upstream:
+        return (upstream, port)
+    return (normalize_host(service["host"]), port)
 
 
 def is_public(address: str) -> bool:

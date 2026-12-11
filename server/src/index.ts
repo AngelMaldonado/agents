@@ -15,6 +15,8 @@ import * as assistant from './assistant';
 import * as assistantDrafts from './assistant-drafts';
 import * as agentChanges from './agent-changes';
 import * as apps from './apps';
+import * as internalServices from './internal-services';
+import { DockerSandbox } from './sandbox/docker';
 import * as agentContacts from './agent-contacts';
 import { FILE_TYPES, type FileType } from '../../shared/files';
 import * as favicon from './favicon';
@@ -74,6 +76,7 @@ import { artifactHeaders, readPreview } from './artifact-preview';
 
 checkMasterKey();
 await migrate();
+await internalServices.refreshWebHosts();
 await loadSettings();
 await writeProxyConfig();
 await startDbos();
@@ -210,10 +213,10 @@ app.post('/hooks/:token', async (c) => {
 app.get('/internal/proxy/rules', async (c) => {
 	if (!accesses.proxySecretOk(c.req.header('x-agents-proxy-secret'))) return c.json({ error: 'forbidden' }, 403);
 	const token = c.req.header('x-agents-run-token') ?? '';
-	const rules = token ? await accesses.rulesFor(token) : null;
+	const view = token ? await accesses.proxyView(token) : null;
 	c.header('Cache-Control', 'no-store');
-	// The internal services go with every run's rules: the proxy keeps the latest list (Administración).
-	return rules ? c.json({ rules, internal: settings().internalHosts }) : c.json({ error: 'not a live run' }, 404);
+	// With its rules, the internal services this run's agent was granted (only while its owner is dev).
+	return view ? c.json(view) : c.json({ error: 'not a live run' }, 404);
 });
 
 // ---------- the WhatsApp bridge (internal network, shared secret; no login) ----------
@@ -1923,6 +1926,56 @@ app.delete('/api/access/mcp/:id', async (c) => {
 	await accesses.removeMcp(c.get('me').id, Number(c.req.param('id')));
 	return c.json(await accessView(c.get('me').id));
 });
+// Internal services (076): only a dev person's, granted to their own agents.
+app.get('/api/internal-services', async (c) =>
+	c.json({ dev: await internalServices.isDev(c.get('me').id), services: await internalServices.list(c.get('me').id) }),
+);
+const probeInternal: internalServices.Prober = (s) => new DockerSandbox().probeInternal(s);
+/** Saved: tested in the background, so its logo appears without anyone pressing «Probar conexión». */
+function saved(me: number, services: internalServices.InternalService[], name: unknown) {
+	const s = services.find((x) => x.name === String(name ?? '').trim());
+	if (s) void internalServices.test(me, s, probeInternal, s.id).catch(() => {});
+	return { services };
+}
+app.post('/api/internal-services', async (c) => {
+	try {
+		const body = await c.req.json();
+		return c.json(saved(c.get('me').id, await internalServices.save(c.get('me').id, body), body.name));
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+app.put('/api/internal-services/:id', async (c) => {
+	try {
+		const body = await c.req.json();
+		return c.json(
+			saved(c.get('me').id, await internalServices.save(c.get('me').id, body, Number(c.req.param('id'))), body.name),
+		);
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+// «Probar conexión» of what the dialog has (saved or not); with id, the saved one remembers it.
+app.post('/api/internal-services/test', async (c) => {
+	try {
+		const body = await c.req.json();
+		const id = Number.isInteger(body.id) ? body.id : undefined;
+		return c.json(await internalServices.test(c.get('me').id, body, probeInternal, id));
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+app.delete('/api/internal-services/:id', async (c) =>
+	c.json({ services: await internalServices.remove(c.get('me').id, Number(c.req.param('id'))) }),
+);
+app.put('/api/internal-services/:id/grants', async (c) => {
+	try {
+		const { agents } = await c.req.json();
+		return c.json({ services: await internalServices.grant(c.get('me').id, Number(c.req.param('id')), agents) });
+	} catch (err) {
+		return fail(c, err);
+	}
+});
 app.put('/api/access/mcp/:id/grants', async (c) => {
 	try {
 		await accesses.grantMcp(c.get('me').id, Number(c.req.param('id')), (await c.req.json()).agents);
@@ -2085,6 +2138,17 @@ app.put('/api/admin/people/:id/quota', async (c) => {
 		const { quota } = await c.req.json();
 		await people.setQuota(id, Number(quota));
 		await tasks.applyQuota(id, Number(quota));
+		return c.json({ people: await people.everyone() });
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+// The «dev» flag: who may define internal services and grant them. Off closes the door for their agents.
+app.put('/api/admin/people/:id/dev', async (c) => {
+	const denied = adminOnly(c);
+	if (denied) return denied;
+	try {
+		await internalServices.setDev(Number(c.req.param('id')), !!(await c.req.json()).on);
 		return c.json({ people: await people.everyone() });
 	} catch (err) {
 		return fail(c, err);

@@ -10,3 +10,6 @@ data/
 .release/
 __pycache__/
 *.tsbuildinfo
+
+# Local scripts that are not shared (test beds, one-off helpers)
+scripts/local/

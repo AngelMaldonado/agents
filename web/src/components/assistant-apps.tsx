@@ -57,7 +57,9 @@ function usePersonApps(catalog: AccessCatalog) {
 
 /** The access of the person's that a catalog app entry stands for, when they have one. */
 const accessOf = (app: AppEntry): AssistantAccess | null =>
-	app.accessId !== undefined && app.kind !== 'cli' ? { kind: app.kind, id: app.accessId } : null;
+	app.accessId !== undefined && app.kind !== 'cli' && app.kind !== 'internal'
+		? { kind: app.kind, id: app.accessId }
+		: null;
 
 /** The person's accesses that reach the suggested apps: chosen for the new agent when the problem is refined. */
 export async function suggestedAccesses(suggestions: AssistantAppSuggestion[]): Promise<AssistantAccess[]> {

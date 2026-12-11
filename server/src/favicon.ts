@@ -6,6 +6,7 @@
 import https from 'node:https';
 import dns from 'node:dns';
 import { isIP } from 'node:net';
+import { isWebHost } from './internal-services';
 
 export const MAX_BYTES = 128 * 1024;
 const TIMEOUT_MS = 4000;
@@ -72,13 +73,22 @@ export function publicAddress(ip: string): boolean {
 type Resolver = (host: string, cb: (err: Error | null, addrs: { address: string; family: number }[]) => void) => void;
 const systemResolver: Resolver = (host, cb) => dns.lookup(host, { all: true }, cb as any);
 
-/** A `lookup` for https.request that refuses unless every address the name resolves to is public. */
-export function safeLookup(resolve: Resolver = systemResolver) {
+/**
+ * A dev's internal web service (internal-services.ts): its DNS may point at the LAN; its icon is fetched from wherever
+ * it resolves, for its tile in Apps.
+ */
+export const internalHost = (host: string) => isWebHost(host);
+
+/**
+ * A `lookup` for https.request that refuses unless every address the name resolves to is public, or the name is one
+ * of the admin's internal services.
+ */
+export function safeLookup(resolve: Resolver = systemResolver, internal: (host: string) => boolean = internalHost) {
 	return (host: string, opts: any, cb: (...a: any[]) => void) => {
 		if (typeof opts === 'function') [cb, opts] = [opts, {}];
 		resolve(host, (err, addrs) => {
 			if (err) return cb(err);
-			if (!addrs?.length || addrs.some((a) => !publicAddress(a.address)))
+			if (!addrs?.length || (!internal(host) && addrs.some((a) => !publicAddress(a.address))))
 				return cb(new Error(`${host} apunta a una dirección privada o reservada.`));
 			if (opts?.all) return cb(null, addrs);
 			cb(null, addrs[0].address, addrs[0].family);
@@ -87,7 +97,7 @@ export function safeLookup(resolve: Resolver = systemResolver) {
 }
 
 /** Why a URL may not be fetched, or null if it may (the address itself is checked when connecting). */
-export function refuseUrl(raw: string): string | null {
+export function refuseUrl(raw: string, internal: (host: string) => boolean = internalHost): string | null {
 	let u: URL;
 	try {
 		u = new URL(raw);
@@ -99,7 +109,7 @@ export function refuseUrl(raw: string): string | null {
 	if (u.username || u.password) return 'Sin credenciales en la URL.';
 	const host = u.hostname.replace(/^\[|\]$/g, '');
 	if (isIP(host) && !publicAddress(host)) return 'Dirección privada o reservada.';
-	if (/^(localhost|.*\.localhost|.*\.local|.*\.internal|metadata\.google\.internal)$/i.test(host))
+	if (!internal(host) && /^(localhost|.*\.localhost|.*\.local|.*\.internal|metadata\.google\.internal)$/i.test(host))
 		return 'Nombre interno.';
 	return null;
 }
@@ -118,7 +128,7 @@ export async function collect(body: AsyncIterable<Uint8Array>, max = MAX_BYTES):
 	return Buffer.concat(parts);
 }
 
-export type Deps = { resolve?: Resolver };
+export type Deps = { resolve?: Resolver; internal?: (host: string) => boolean };
 type Got = { url: string; type: string; body: Buffer };
 
 function getOnce(url: string, deps: Deps): Promise<Got | { redirect: string } | null> {
@@ -127,7 +137,7 @@ function getOnce(url: string, deps: Deps): Promise<Got | { redirect: string } | 
 			url,
 			{
 				method: 'GET',
-				lookup: safeLookup(deps.resolve) as any,
+				lookup: safeLookup(deps.resolve, deps.internal) as any,
 				timeout: TIMEOUT_MS,
 				headers: { 'user-agent': 'AgentsFavicon/1.0', accept: 'image/*,text/html;q=0.8' },
 			},
@@ -161,7 +171,7 @@ function getOnce(url: string, deps: Deps): Promise<Got | { redirect: string } | 
 export async function get(url: string, deps: Deps = {}): Promise<Got | null> {
 	let current = url;
 	for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-		if (refuseUrl(current)) return null;
+		if (refuseUrl(current, deps.internal)) return null;
 		const r = await getOnce(current, deps);
 		if (!r || !('redirect' in r)) return r;
 		current = r.redirect;
@@ -207,7 +217,7 @@ const cache = new Map<string, { icon: Icon | null; until: number }>();
 
 /** The icon of an origin (from any URL on it), or null (show the generic one). */
 export async function iconFor(raw: string, deps: Deps = {}): Promise<Icon | null> {
-	if (refuseUrl(raw)) return null;
+	if (refuseUrl(raw, deps.internal)) return null;
 	const origin = new URL(raw).origin;
 	const hit = cache.get(origin);
 	if (hit && hit.until > Date.now()) return hit.icon;

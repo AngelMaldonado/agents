@@ -31,11 +31,14 @@ import { execFile } from 'node:child_process';
 import { defaultHarness, runtimeToolNames } from './harness.ts';
 import { prepareHarness } from './harness-runtime.mjs';
 import { installAuthorized } from './self-maintenance.mjs';
+import { browserArgs, openInternal } from './internal.mjs';
 
 const SERVER = process.env.AGENTS_SERVER_URL;
 const TOKEN = process.env.AGENTS_TASK_TOKEN;
 const LLM_TOKEN = process.env.AGENTS_LLM_TOKEN;
 const HOME = process.env.HOME ?? '/home/agent';
+/** The run's egress proxy (its credentials in the URL), for downloads of approved CLIs. */
+let egressProxy = null;
 const STATE = join(HOME, 'state');
 const PI_SESSIONS = join(STATE, 'pi');
 const PROFILE = process.env.AGENT_BROWSER_PROFILE ?? join(STATE, 'browser');
@@ -414,6 +417,7 @@ async function start(msg) {
 		writeFileSync(join(PI_DIR, 'mcp.json'), JSON.stringify(prepared.mcpConfig, null, 1), { mode: 0o600 });
 	else rmSync(join(PI_DIR, 'mcp.json'), { force: true });
 	signOut(msg.mcpLogouts);
+	reportSessions(prepared.mcpConfig);
 	if (Array.isArray(msg.undelivered) && msg.undelivered.length)
 		send({
 			t: 'note',
@@ -427,6 +431,13 @@ async function start(msg) {
 				)
 			: {};
 	const toolPath = `${join(LOCAL, 'bin')}:${join(TOOLS, 'bin')}:${join(TOOLS, 'npm', 'node_modules', '.bin')}:${process.env.PATH}`;
+	// Internal services (076): their tunnels and, for web ones, Chrome's PAC, before Chrome or pi start.
+	egressProxy = typeof msg.proxy?.url === 'string' ? msg.proxy.url : null;
+	const internal = await openInternal(msg.internal, egressProxy, {
+		home: HOME,
+		log: (message) => send({ t: 'note', message: `Servicio interno ${message}`.slice(0, 500) }),
+	});
+	if (internal.pacUrl) process.env.AGENT_BROWSER_ARGS = browserArgs(process.env.AGENT_BROWSER_ARGS, internal.pacUrl);
 	// What pi, its shell and its MCP servers get. The bootstrap and LLM tokens stay out of it.
 	const env = {
 		...process.env,
@@ -616,6 +627,21 @@ function signOut(logouts) {
 	send({ t: 'mcp_logouts', ids: logouts.map((l) => l.id) });
 }
 
+/** The configured MCP servers this volume holds an OAuth sign-in for (names only), for the owner's Apps. */
+function reportSessions(mcpConfig) {
+	let auth = {};
+	try {
+		auth = JSON.parse(readFileSync(join(PI_DIR, 'mcp-auth.json'), 'utf8'));
+	} catch {}
+	const servers = Object.entries(mcpConfig?.mcpServers ?? {})
+		.filter(([name, s]) => {
+			const ns = `mcp__${name.replace(/-/g, '_')}|`;
+			return Object.keys(auth).some((k) => k.startsWith(ns) && (!s.url || k === ns + s.url) && auth[k]?.tokens);
+		})
+		.map(([name]) => name);
+	send({ t: 'mcp_sessions', servers });
+}
+
 // ---------- the egress proxy (#24) ----------
 
 /**
@@ -698,7 +724,11 @@ async function installTools(installs, env) {
 		});
 	}
 	for (const i of installs.filter((x) => x.kind === 'binary')) {
-		const res = await fetch(i.spec, { signal: AbortSignal.timeout(120_000) });
+		// Through the egress proxy when there is one: a CLI may live on an internal service (076).
+		const res = await fetch(i.spec, {
+			signal: AbortSignal.timeout(120_000),
+			...(egressProxy ? { proxy: egressProxy } : {}),
+		});
 		if (!res.ok) throw new Error(`${i.name}: la descarga respondió ${res.status}.`);
 		const data = Buffer.from(await res.arrayBuffer());
 		if (createHash('sha256').update(data).digest('hex') !== i.sha256)
@@ -897,7 +927,11 @@ async function selfOperation(request) {
 			const plan = await selfRequest({ action: 'install_begin', id: request.id });
 			if (plan.error) return plan;
 			if (plan.completed) return plan.completed;
-			const installed = await installAuthorized(plan, { work: WORK, env: checkContext?.env ?? process.env });
+			const installed = await installAuthorized(plan, {
+				work: WORK,
+				env: checkContext?.env ?? process.env,
+				proxy: egressProxy,
+			});
 			const saved = await selfRequest({ action: 'install_result', id: request.id, ok: installed.ok });
 			return { ...saved, installation: installed };
 		} finally {
@@ -1367,7 +1401,7 @@ function channel(msg) {
 // ---------- ~/config and agents-config check (#27) ----------
 //
 // ~/config is what the web (Postgres) has for this run, readable: rewritten at every start, never read
-// back (changes go through Automejora or Accesos). Secret values never land here: only names.
+// back (changes go through the agent's chat, its Apps or its Bóveda). Secret values never land here: only names.
 
 const CONFIG = join(HOME, 'config');
 let checkContext = null;
@@ -1386,14 +1420,14 @@ function writeConfig(prepared, msg) {
 			md([
 				'# Configuración del agente',
 				'',
-				`Lo que la web tiene para **${c.name ?? 'este agente'}** en esta tarea. Se reescribe al empezar cada tarea: editar aquí no cambia nada. Los cambios van en Automejora (rol, herramientas, skills, MCP propios, CLI) o en Configuración → Accesos (API Keys, MCP, sitios).`,
+				`Lo que la web tiene para **${c.name ?? 'este agente'}** en esta tarea. Se reescribe al empezar cada tarea: editar aquí no cambia nada. Tu contrato y tus horarios los cambias con \`agents-self\` cuando tu dueño te lo pide; herramientas, skills, MCP propios y CLI se proponen con \`self_maintenance\` y los autoriza tu dueño. Los MCP, API Keys y sitios concedidos los administra tu dueño en tus Apps y tu Bóveda.`,
 				'',
 				'Para probar que todo funciona: `agents-config check` (o Inicio → Comprobar accesos).',
 				'',
 				'| Archivo | Qué es |',
 				'|---|---|',
 				'| `agente.md` | nombre, modelo, revisión aprobada, imagen y digest |',
-				'| `rol.md` | el rol que escribiste en Automejora |',
+				'| `rol.md` | tu contrato (rol) vigente |',
 				'| `prompt.md` | el system prompt completo que recibe pi (rol + reglas de la plataforma + accesos) |',
 				'| `harness.json` | herramientas, restricciones, skills, plugins, MCP propios y CLI aprobados |',
 				'| `skills/` | cada skill aprobada |',
@@ -1427,10 +1461,10 @@ function writeConfig(prepared, msg) {
 				join(CONFIG, 'skills', `${s.name}.md`),
 				md([`# ${s.name}`, '', `> ${s.description}`, '', s.instructions]),
 			);
-		const own = (h.mcp ?? []).map((s) => ({ ...s, origin: 'harness (Automejora)' }));
+		const own = (h.mcp ?? []).map((s) => ({ ...s, origin: 'harness (propio)' }));
 		const granted = (Array.isArray(msg.grantedMcp) ? msg.grantedMcp : []).map((s) => ({
 			...s,
-			origin: 'concedido (Accesos)',
+			origin: 'concedido (Apps / Bóveda)',
 		}));
 		const keys = c.keys ?? [];
 		writeFileSync(
@@ -1472,6 +1506,19 @@ function writeConfig(prepared, msg) {
 								.join(', ')}.`,
 						]
 					: []),
+				'',
+				'## Servicios internos',
+				'',
+				...((c.internal ?? []).length
+					? [
+							'| Nombre | Tipo | Servicio | Cómo llegar |',
+							'|---|---|---|---|',
+							...c.internal.map(
+								(s) =>
+									`| \`${s.name}\` | ${s.kind} | ${s.host}:${s.port} | ${s.kind === 'web' ? 'directo (por el proxy; también en el navegador)' : s.kind === 'ssh' ? `\`ssh ${s.name}\`${s.user ? ` (como ${s.user}, con tu llave)` : ' (con tu llave)'} o 127.0.0.1:${s.local}` : `127.0.0.1:${s.local}`} |`,
+							),
+						]
+					: ['Ninguno concedido.']),
 				'',
 				'## Accesos a sitios',
 				'',

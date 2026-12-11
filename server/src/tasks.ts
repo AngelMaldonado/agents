@@ -44,6 +44,7 @@ import { requestRoute, startPrompt, filesFor, render, receive } from './inbox';
 import * as whatsapp from './whatsapp';
 import * as secrets from './secrets';
 import * as accesses from './accesses';
+import * as internalServices from './internal-services';
 import { browserSnapshot, readSnapshot, saveSnapshot, type BrowserSnapshot } from './snapshots';
 import { definition, digest, defaultHarness, withHarnessPrompt, type Definition } from './harnesses';
 import { runtimeToolNames, validateMcpServer } from '../../sandbox/harness';
@@ -1109,9 +1110,15 @@ export async function attach(cred: { token?: string; session?: string }, sup: Su
 		const given = await accesses.grantedTo(t.agent_id);
 		const sites = await grantedNames(t.agent_id);
 		const missing = work ? access.undelivered : [];
+		// Internal services (076) reach the LAN only through the egress proxy: none without it.
+		const internal = proxyToken ? await internalServices.forRun(t.agent_id) : [];
+		if (!proxyToken) missing.push(...(await internalServices.forRun(t.agent_id)).map((x) => x.name));
+		// Their ssh private keys (077) go only to the supervisor, never to the prompt or ~/config.
+		const internalShown = internal.map(({ key: _key, ...x }) => x);
 		const granted = {
 			keys: given.keys.filter((k) => !missing.includes(k.name)),
 			mcp: given.mcp.filter((m) => !missing.includes(m.name)),
+			internal: internalShown,
 			missing,
 		};
 		const ownMcp = new Set((harness.mcp ?? []).map((s) => s.name));
@@ -1195,6 +1202,7 @@ export async function attach(cred: { token?: string; session?: string }, sup: Su
 					image: run.definition?.image ?? null,
 					keys: given.keys.map((k) => ({ ...k, delivered: !missing.includes(k.name) })),
 					mcp: given.mcp.map((m) => ({ ...m, delivered: !missing.includes(m.name) })),
+					internal: internalShown,
 					sites,
 				},
 				blockedWaitMs: s.blockedWaitMinutes * 60_000,
@@ -1212,6 +1220,7 @@ export async function attach(cred: { token?: string; session?: string }, sup: Su
 				undelivered: missing,
 				proxy: proxyToken && proxy ? { url: accesses.proxyUrlFor(proxyToken), ca: proxy.ca } : undefined,
 				mcpLogouts: logouts.filter((l) => !ownMcp.has(l.server)),
+				internal,
 				mcpLogin:
 					run.kind === 'browser'
 						? ((
@@ -1545,7 +1554,11 @@ function onSupervisor(l: Live, raw: string) {
 			case 'mcp_logouts':
 				await accesses.logoutsDone(ref.agent_id, msg.ids);
 				break;
+			case 'mcp_sessions':
+				await accesses.sessionsHeld(ref.agent_id, msg.servers);
+				break;
 			case 'mcp_login':
+				if (msg.ok && typeof msg.server === 'string') await accesses.signedIn(ref.agent_id, msg.server);
 				await event(ref, 'system', {
 					message: msg.ok
 						? `Sesión iniciada en el servidor MCP «${msg.server}». Queda guardada para las siguientes tareas.`
@@ -2318,7 +2331,7 @@ export async function setControl(taskId: number, on: boolean, personId: number) 
 		if (l.control) return;
 		if (!l.takeover)
 			throw new Error(
-				'La computadora de este agente usa una imagen anterior que no permite tomar el control. Vuelve a validar y aprobar su configuración en Automejora para actualizarla.',
+				'La computadora de este agente usa una imagen anterior que no permite tomar el control. Actualízala en Computadora → Versiones.',
 			);
 		l.control = true;
 		l.controller = personId;

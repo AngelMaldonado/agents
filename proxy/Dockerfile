@@ -4,7 +4,10 @@
 FROM mitmproxy/mitmproxy:12.1.2
 
 COPY --chmod=0555 entrypoint.sh /usr/local/bin/agents-proxy
-COPY --chmod=0444 agents.py egress.py swap.py /opt/agents-proxy/
+COPY --chmod=0444 agents.py egress.py swap.py probe.py /opt/agents-proxy/
+# --chmod applies to the directory it creates too: it must stay traversable without root's capabilities
+# (the backend's «Probar conexión» runs probe.py from this image with all of them dropped).
+RUN chmod 0555 /opt/agents-proxy
 
 EXPOSE 8080
 ENTRYPOINT ["agents-proxy"]

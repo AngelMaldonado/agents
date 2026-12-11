@@ -11,6 +11,11 @@ Slack) are not bundled: their logo is their own site's favicon (server/src/favic
 
 `whatsapp.svg` (same release and treatment) is bundled for the WhatsApp channel; it is not a catalog app.
 
+The technology logos of internal services (076: `postgresql`, `mysql`, `mariadb`, `mongodb`, `redis`, `mqtt`,
+`rabbitmq`, `minio`, `synology`, `grafana`, `homeassistant`, `nodered`, `influxdb`, `elasticsearch`, `nginx`) are
+bundled the same way (same release and treatment), shown on a service's tile once its connection test recognizes the
+technology. simple-icons carries no OpenSSH or Amazon S3 mark: those show `generic.svg`.
+
 `generic.svg` is Agents' own (no third-party mark). simple-icons has no generic web/globe icon; `generic.svg` is the fallback.
 
 To add one: take `icons/<slug>.svg` from the same simple-icons release, add its `fill`, and list it in

@@ -7,6 +7,7 @@ import { DeleteButton, IconButton, SaveButton, useSaving } from '@/components/ac
 import { CubyWhatsAppAdmin } from '@/components/cuby-whatsapp';
 import { Link2 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
@@ -91,7 +92,6 @@ function Panel({ onChanged }: { onChanged: () => void }) {
 	const [data, setData] = useState<any>(null);
 	const [draft, setDraft] = useState<any>(null);
 	const [models, setModels] = useState('');
-	const [internalHosts, setInternalHosts] = useState('');
 	const [msg, setMsg] = useState('');
 	const saving = useSaving();
 	const [link, setLink] = useState('');
@@ -100,7 +100,6 @@ function Panel({ onChanged }: { onChanged: () => void }) {
 			setData(r);
 			setDraft(r.settings);
 			setModels(r.settings.models.map((m: any) => `${m.id} | ${m.label}`).join('\n'));
-			setInternalHosts((r.settings.internalHosts ?? []).join('\n'));
 		});
 	useEffect(() => {
 		void load();
@@ -208,23 +207,6 @@ function Panel({ onChanged }: { onChanged: () => void }) {
 					</span>
 					<Textarea rows={6} value={models} onChange={(e) => setModels(e.target.value)} className="mono" />
 				</label>
-				<label className="field mt-3">
-					<span>
-						Servicios internos{' '}
-						<span className="muted small block font-normal">
-							uno por línea, sólo el host (<code>sonos.cubytest.space</code>): las computadoras de todos los agentes
-							llegan a ellos por Traefik (HTTPS desde la terminal, curl y CLIs; el navegador no). Ningún otro destino de
-							la red local.
-						</span>
-					</span>
-					<Textarea
-						rows={4}
-						value={internalHosts}
-						onChange={(e) => setInternalHosts(e.target.value)}
-						className="mono"
-						placeholder="sonos.cubytest.space"
-					/>
-				</label>
 				<div className="field-actions row wrap mt-4">
 					<SaveButton
 						state={saving.state}
@@ -240,14 +222,7 @@ function Panel({ onChanged }: { onChanged: () => void }) {
 								});
 							try {
 								await saving.run(async () => {
-									const hosts = internalHosts
-										.split('\n')
-										.map((l) => l.trim())
-										.filter(Boolean);
-									await api('/admin/settings', {
-										method: 'PUT',
-										body: { ...draft, models: list, internalHosts: hosts },
-									});
+									await api('/admin/settings', { method: 'PUT', body: { ...draft, models: list } });
 									await load();
 									onChanged();
 								});
@@ -264,7 +239,9 @@ function Panel({ onChanged }: { onChanged: () => void }) {
 				<h2>Personas</h2>
 				<p className="muted">
 					Quien vuelve desde otro navegador necesita un link de un solo uso (24 h). La cuota es cuántas tareas suyas
-					corren a la vez; las tuyas con el PIN puesto pasan primero en la cola.
+					corren a la vez; las tuyas con el PIN puesto pasan primero en la cola. «Dev» deja que esa persona conecte
+					servicios internos (Postgres, NAS, S3, MQTT, SSH…) a sus propios agentes; al quitarlo, sus agentes dejan de
+					llegar a ellos.
 				</p>
 				{link && (
 					<div className="callout mb-4 break-all">
@@ -281,6 +258,7 @@ function Panel({ onChanged }: { onChanged: () => void }) {
 							<TableHead>Agentes</TableHead>
 							<TableHead>Tareas</TableHead>
 							<TableHead>Cuota</TableHead>
+							<TableHead>Dev</TableHead>
 							<TableHead>Desde</TableHead>
 							<TableHead>
 								<span className="sr-only">Acciones</span>
@@ -295,6 +273,20 @@ function Panel({ onChanged }: { onChanged: () => void }) {
 								<TableCell>{p.tasks}</TableCell>
 								<TableCell>
 									<Quota person={p} onSaved={(people) => setData({ ...data, people })} />
+								</TableCell>
+								<TableCell>
+									<Switch
+										checked={!!p.dev}
+										aria-label={`Acceso de desarrollador de ${p.name}`}
+										onCheckedChange={async (on) => {
+											try {
+												const { people } = await api(`/admin/people/${p.id}/dev`, { method: 'PUT', body: { on } });
+												setData({ ...data, people });
+											} catch (err) {
+												setMsg((err as Error).message);
+											}
+										}}
+									/>
 								</TableCell>
 								<TableCell className="text-xs">{ago(p.created_at)}</TableCell>
 								<TableCell>

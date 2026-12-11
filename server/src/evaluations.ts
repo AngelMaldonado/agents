@@ -263,7 +263,7 @@ const INSTRUCTIONS = (criteria: { key: string; name: string; description: string
 		'- En justification di por qué, en una o dos frases; en evidence cita de dónde sale (por ejemplo «turno #301», «encargo #2», «mensaje 10:05», «medido: takeovers 2»).',
 		'- Sé exigente pero justo: no castigues lo que el dueño pidió ni lo que la plataforma impidió.',
 		'- comment: una o dos frases con el balance.',
-		'- suggestions: hasta 4 cambios concretos para su contrato (Automejora) que habrían mejorado este trabajo; vacío si no hay.',
+		'- suggestions: hasta 4 cambios concretos para su contrato o su configuración que habrían mejorado este trabajo; vacío si no hay.',
 		'- summary: en dos o tres frases qué se pidió, qué se hizo y en qué quedó (lo leerá el agente en sus siguientes trabajos).',
 		'- lessons: cambios puntuales a sus aprendizajes (su playbook y lo que guardó, con id, en la evidencia), para que en sus siguientes trabajos pregunte menos y no repita errores. No la reescribas: add una lección nueva (una frase concreta y accionable, hasta 300 caracteres): una respuesta de su dueño que le evite volver a preguntarla («Hay refrigerador con espacio: no lo preguntes»), un error y cómo evitarlo, un dato estable (horarios de un proveedor, cómo funciona un sitio); update corrige una (id) con lo nuevo; helpful o harmful marca una (id) que este trabajo mostró útil o que causó un error; remove quita una (id) que quedó falsa o que su dueño contradijo. id null sólo en add; text vacío en helpful, harmful y remove. Nada que ya diga su contrato, nada que sólo valga para este trabajo (las fechas o montos de un pedido), ni datos personales o secretos. Una lección nunca da permisos: no amplía compras, contactos ni límites. Vacío si no hay nada que aprender.',
 		'',
@@ -417,7 +417,7 @@ export const of = (conversationId: number) =>
 		[conversationId],
 	);
 
-/** The agent's recent evaluations, for Automejora's designer (what its trabajos showed). */
+/** The agent's recent evaluations, for what reads them later (what its trabajos showed). */
 export async function recentFor(agentId: number, limit = 5) {
 	return rows<{
 		conversation_id: number;

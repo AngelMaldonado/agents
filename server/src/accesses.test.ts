@@ -165,7 +165,12 @@ run('MCP: secret header as a placeholder bound to its URL host; revoking signs t
 		value: 'Bearer tk_real',
 	});
 	expect((await a.grantedTo(anaB)).mcp).toEqual([{ name: 'tickets', description: 'Tickets v2' }]);
+	// Its OAuth sign-in: held after a login, replaced by what the computer reports, gone with the grant.
+	await a.signedIn(anaB, 'tickets');
+	await a.sessionsHeld(anaB, ['tickets', 'tickets', 7]);
+	expect(await a.mcpSessions(anaB)).toEqual(['tickets']);
 	await a.grantMcp(ana, m.id, []);
+	expect(await a.mcpSessions(anaB)).toEqual([]);
 	expect((await a.pendingLogouts(anaB)).map((l) => l.server)).toEqual(['tickets']);
 	await a.logoutsDone(
 		anaB,

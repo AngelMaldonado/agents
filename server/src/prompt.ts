@@ -39,13 +39,23 @@ function purchasesAllowed(card?: string | null) {
 export type Granted = {
 	keys: { name: string; domains: string[]; expose_real: boolean }[];
 	mcp: { name: string; description: string }[];
+	/** Internal services (076): web ones through the proxy as they are; tcp and ssh through a local tunnel. */
+	internal?: {
+		name: string;
+		description: string;
+		kind: 'web' | 'tcp' | 'ssh';
+		host: string;
+		port: number;
+		local: number | null;
+		user?: string | null;
+	}[];
 	/** Granted, but this run could not get them (a key bound to domains without the egress proxy). */
 	missing?: string[];
 };
 
 /** What the owner granted besides site logins (#24): names and domains, never values. */
 export function grantedSection(g: Granted | undefined) {
-	if (!g || (!g.keys.length && !g.mcp.length && !g.missing?.length)) return '';
+	if (!g || (!g.keys.length && !g.mcp.length && !g.internal?.length && !g.missing?.length)) return '';
 	const missing = g.missing?.length
 		? `Tu dueño te concedió ${g.missing.map((n) => `\`${n}\``).join(', ')}, pero esta instancia no pudo entregártelos en esta tarea (no tiene el proxy de salida que protege sus credenciales): no los tienes. Si los necesitas, dilo en tu respuesta o con \`request_help\`; no digas que funcionan.`
 		: '';
@@ -61,7 +71,22 @@ export function grantedSection(g: Granted | undefined) {
 				.map((m) => `\`${m.name}\`${m.description ? ` (${m.description})` : ''}`)
 				.join(', ')}.`
 		: '';
-	return [keys, mcp, missing].filter(Boolean).join(' ');
+	const internal = g.internal?.length
+		? `Servicios de la red interna que tu dueño te concedió (sólo éstos; el resto de la red interna está cerrado): ${g.internal
+				.map((x) => {
+					const how =
+						x.kind === 'web'
+							? `https://${x.host}${x.port === 443 ? '' : `:${x.port}`} desde tus CLI, scripts y el navegador`
+							: x.kind === 'ssh'
+								? `\`ssh ${x.name}\`, que ya entra${x.user ? ` como ${x.user}` : ''} con tu propia llave (o 127.0.0.1:${x.local}; ${x.host}:${x.port} no se alcanza directo); si el host la rechaza, tu dueño aún no agregó tu llave pública: díselo`
+								: `127.0.0.1:${x.local} (es ${x.host}:${x.port}, que no se alcanza directo; si el cliente verifica el certificado, su nombre es ${x.host})`;
+					return `\`${x.name}\`${x.description ? ` (${x.description})` : ''}: ${how}`;
+				})
+				.join(
+					'; ',
+				)}. Sus credenciales (usuario, contraseña, llaves) te las da tu dueño; si te faltan, pídelas con \`secrets\` en \`request_help\`.`
+		: '';
+	return [keys, mcp, internal, missing].filter(Boolean).join(' ');
 }
 
 /** Modo objetivo on: what the platform does after each of its turns. */
@@ -122,9 +147,9 @@ ${purchases ? purchasesAllowed(agent.card) : PURCHASES_FORBIDDEN}
 
 ## Tu entorno y tu autonomía
 
-- La plataforma ya aprovisionó tu computadora y el harness aprobado define las herramientas que puedes invocar. Resuelve la tarea con iniciativa dentro de tu rol y esas capacidades: no pidas permiso para cada detalle de implementación ni exijas Automejora para crear un script local.
+- La plataforma ya aprovisionó tu computadora y el harness aprobado define las herramientas que puedes invocar. Resuelve la tarea con iniciativa dentro de tu rol y esas capacidades: no pidas permiso para cada detalle de implementación ni para crear un script local.
 - Si tu harness habilita bash, puedes programar, ejecutar scripts y añadir dependencias locales para resolver la tarea. Si no lo habilita, usa sólo las herramientas disponibles: no supongas que puedes ejecutar comandos ni habilites una shell por otro medio.
-- Tu código y las dependencias locales no se convierten en nuevas herramientas de pi. No cambies el manifiesto, la configuración de pi ni su carga de extensiones, skills o MCP para ampliar el harness. Un cambio de esas capacidades se propone en Automejora y requiere aprobación del dueño.
+- Tu código y las dependencias locales no se convierten en nuevas herramientas de pi. No cambies el manifiesto, la configuración de pi ni su carga de extensiones, skills o MCP para ampliar el harness. Un cambio de esas capacidades se propone con \`self_maintenance\` y requiere la aprobación de tu dueño.
 - Trabajas sin root: no uses sudo ni intentes cambiar la imagen, el aislamiento, las cuotas o los permisos del host. Si falta una dependencia del sistema, busca una alternativa local; si falta un acceso, pídelo.
 - El código que ejecutes tiene tus mismos permisos y puede acceder a las credenciales concedidas: no las imprimas, copies a archivos ni incluyas en entregables. Los límites de tiempo, memoria, red y costo siguen vigentes.
 - ${FIRST_RESULT}

@@ -3,9 +3,11 @@
 // accesses no catalog app covers show as «Tus apps», with their site's favicon.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { listKeys, listMcp, domainMatches } from './accesses';
+import { listKeys, listMcp, domainMatches, mcpSessions } from './accesses';
 import { list as listSites } from './vault';
 import type { Agent } from './agents';
+import { isDev, list as listInternal, techOf } from './internal-services';
+import { rows } from './db';
 import { APP_CATALOG, APP_CATEGORIES, type AppEntry, type AppKind, type AppsResponse } from '../../shared/apps';
 
 const LOGOS = join(import.meta.dir, '..', 'logos');
@@ -105,16 +107,53 @@ export async function gallery(personId: number, agent?: Pick<Agent, 'id' | 'harn
 				accessId: a.id,
 				custom: true,
 			});
-	// An agent's CLIs (its harness' installs) are its own: always connected.
-	for (const [i, p] of (agent?.harness?.installs ?? []).entries())
+	// An agent's CLIs are its own, always connected: its harness' installs and the ones its owner approved
+	// through a repair (self-maintenance installs them in the agent's volume, outside its harness).
+	const cliName = (p: { name?: string | null; spec: string }) => p.name || p.spec.replace(/[@=]=?[^@=/]*$/, '');
+	const clis = [...(agent?.harness?.installs ?? []), ...(agent ? await repairedInstalls(agent.id) : [])];
+	for (const name of [...new Set(clis.map(cliName))])
 		apps.push({
-			slug: `cli-${i + 1}`,
-			name: p.name || p.spec.replace(/[@=]=?[^@=/]*$/, ''),
+			slug: `cli-${name}`,
+			name,
 			category: 'otras',
 			logoUrl: GENERIC_LOGO,
 			kind: 'cli',
 			connected: true,
 			custom: true,
 		});
-	return { categories: APP_CATEGORIES, apps };
+	if (!agent) return { categories: APP_CATEGORIES, apps };
+	// Internal services (076): only while its owner is dev; each one granted to this agent or not.
+	const dev = await isDev(personId);
+	if (dev)
+		for (const s of await listInternal(personId))
+			apps.push({
+				slug: `internal-${s.id}`,
+				name: s.name,
+				category: 'internos',
+				logoUrl: internalLogo(s),
+				kind: 'internal',
+				connected: s.agents.includes(agent.id),
+				accessId: s.id,
+				custom: true,
+			});
+	return { categories: APP_CATEGORIES, apps, signedIn: await mcpSessions(agent.id), dev };
+}
+
+/** Its technology's logo when we have it (bundled), else a web one's favicon, else the generic one. */
+function internalLogo(s: Parameters<typeof techOf>[0] & { host: string }) {
+	const tech = techOf(s);
+	if (tech && SLUG.test(tech) && existsSync(join(LOGOS, `${tech}.svg`))) return logoOf(tech);
+	return s.kind === 'web' && s.port === 443 ? iconOf(`https://${s.host}`) : GENERIC_LOGO;
+}
+
+/** The packages its owner approved through self-maintenance installs (agent_repairs, done). */
+async function repairedInstalls(agentId: number) {
+	const done = await rows<{ packages: { name?: string | null; spec: string }[] | null }>(
+		`select action->'packages' as packages from agent_repairs
+		 where agent_id = $1 and status = 'done' and action->>'kind' = 'install' order by created_at`,
+		[agentId],
+	);
+	return done.flatMap((r) =>
+		Array.isArray(r.packages) ? r.packages.filter((p) => p && typeof p.spec === 'string') : [],
+	);
 }

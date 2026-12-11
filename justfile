@@ -96,7 +96,7 @@ sandbox verb="build":
     set -euo pipefail
     if [ "{{verb}}" = test ]; then
       python3 -B sandbox/agents_pi_test.py
-      exec bun test sandbox/self-maintenance.test.ts sandbox/browser-wrapper.test.ts
+      exec bun test sandbox/self-maintenance.test.ts sandbox/browser-wrapper.test.ts sandbox/internal.test.ts
     fi
     . scripts/dev/env.sh
     case "{{verb}}" in
@@ -141,6 +141,7 @@ check:
     python3 -B scripts/backup/s3_test.py
     python3 -B proxy/swap_test.py
     python3 -B proxy/egress_test.py
+    python3 -B proxy/probe_test.py
     python3 -B scripts/deploy/cutover_test.py
     python3 -B scripts/deploy/transfer_test.py
     just sandbox test

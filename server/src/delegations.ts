@@ -201,7 +201,10 @@ async function launch(
 ): Promise<Reply> {
 	const h = validateHarness(a.harness);
 	if (!h.tools.includes('delegations') || !h.delegations?.length)
-		return { ok: false, error: 'Tu contrato no tiene encargos: pídelo al dueño en Automejora.' };
+		return {
+			ok: false,
+			error: 'Tu harness no tiene encargos: propónlos con self_maintenance para que tu dueño los autorice.',
+		};
 	const t = h.delegations.find((x) => x.name === String(input.plantilla ?? '').trim());
 	if (!t)
 		return {

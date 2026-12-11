@@ -3,27 +3,33 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from egress import internal_target, is_public, pick_public  # noqa: E402
+from egress import find_service, is_public, pick_public, service_target  # noqa: E402
 
-INTERNAL = ["sonos.cubytest.space", "Music.Cubytest.Space"]
+SERVICES = [
+    {"host": "sonos.cubytest.space", "port": 443, "kind": "web", "target": None},
+    {"host": "nas.cubytest.space", "port": 5001, "kind": "web", "target": "192.168.20.40"},
+    {"host": "pg-erp.lan", "port": 5432, "kind": "tcp", "target": "192.168.20.30:15432"},
+    {"host": "Builder.Cubytest.Space", "port": 22, "kind": "ssh", "target": None},
+]
 
 
 class Internal(unittest.TestCase):
-    def test_listed_hosts_go_to_traefik(self):
-        self.assertEqual(internal_target("sonos.cubytest.space", 443, INTERNAL, "traefik"), ("traefik", 443))
-        self.assertEqual(internal_target("MUSIC.cubytest.space.", 80, INTERNAL, "traefik"), ("traefik", 80))
+    def test_only_the_exact_granted_host_and_port(self):
+        self.assertIs(find_service("SONOS.cubytest.space.", 443, SERVICES), SERVICES[0])
+        self.assertIs(find_service("builder.cubytest.space", 22, SERVICES), SERVICES[3])
+        self.assertIsNone(find_service("sonos.cubytest.space", 80, SERVICES))
+        self.assertIsNone(find_service("sonos.cubytest.space", 22, SERVICES))
+        self.assertIsNone(find_service("evilsonos.cubytest.space", 443, SERVICES))
+        self.assertIsNone(find_service("sonos.cubytest.space.evil.com", 443, SERVICES))
+        self.assertIsNone(find_service("pg-erp.lan", 5432, []))
+        self.assertIsNone(find_service("pg-erp.lan", 5432, None))
 
-    def test_only_listed_hosts_and_web_ports(self):
-        self.assertIsNone(internal_target("komodo.cubytest.space", 443, INTERNAL, "traefik"))
-        self.assertIsNone(internal_target("evilsonos.cubytest.space", 443, INTERNAL, "traefik"))
-        self.assertIsNone(internal_target("sonos.cubytest.space.evil.com", 443, INTERNAL, "traefik"))
-        self.assertIsNone(internal_target("sonos.cubytest.space", 22, INTERNAL, "traefik"))
-        self.assertIsNone(internal_target("sonos.cubytest.space", 8080, INTERNAL, "traefik"))
-
-    def test_without_an_upstream_nothing_is_internal(self):
-        self.assertIsNone(internal_target("sonos.cubytest.space", 443, INTERNAL, None))
-        self.assertIsNone(internal_target("sonos.cubytest.space", 443, INTERNAL, ""))
-        self.assertIsNone(internal_target("sonos.cubytest.space", 443, None, "traefik"))
+    def test_where_each_goes(self):
+        self.assertEqual(service_target(SERVICES[0], "traefik"), ("traefik", 443))  # web on 443: Traefik
+        self.assertEqual(service_target(SERVICES[0], None), ("sonos.cubytest.space", 443))  # dev: as it resolves
+        self.assertEqual(service_target(SERVICES[1], "traefik"), ("192.168.20.40", 5001))  # its target, its port
+        self.assertEqual(service_target(SERVICES[2], "traefik"), ("192.168.20.30", 15432))  # target with a port
+        self.assertEqual(service_target(SERVICES[3], "traefik"), ("builder.cubytest.space", 22))  # not web: no Traefik
 
 
 class Public(unittest.TestCase):

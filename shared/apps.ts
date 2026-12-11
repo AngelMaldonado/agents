@@ -4,7 +4,7 @@
 // Logos: bundled from simple-icons (CC0, server/logos/LICENSE.md); brands simple-icons does not carry fall back
 // to the favicon of their site, then to a generic icon (server/src/favicon.ts).
 
-export type AppKind = 'mcp' | 'key' | 'site' | 'cli';
+export type AppKind = 'mcp' | 'key' | 'site' | 'cli' | 'internal';
 export type AppCategory = { slug: string; name: string };
 
 export type AppEntry = {
@@ -26,8 +26,14 @@ export type AppEntry = {
 	custom?: boolean;
 };
 
-/** GET /api/apps and GET /api/agents/:id/apps */
-export type AppsResponse = { categories: AppCategory[]; apps: AppEntry[] };
+/** GET /api/apps and GET /api/agents/:id/apps (an agent's: the MCP servers it holds an OAuth sign-in for). */
+export type AppsResponse = {
+	categories: AppCategory[];
+	apps: AppEntry[];
+	signedIn?: string[];
+	/** The owner may define internal services and grant them (an admin's «dev» flag). */
+	dev?: boolean;
+};
 
 export const APP_CATEGORIES: AppCategory[] = [
 	{ slug: 'desarrollo', name: 'Desarrollo' },
@@ -36,6 +42,7 @@ export const APP_CATEGORIES: AppCategory[] = [
 	{ slug: 'comunicacion', name: 'Comunicación' },
 	{ slug: 'ventas', name: 'Ventas y pagos' },
 	{ slug: 'automatizacion', name: 'Automatización' },
+	{ slug: 'internos', name: 'Servicios internos' },
 	{ slug: 'otras', name: 'Tus apps' },
 ];
 
