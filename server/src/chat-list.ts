@@ -40,6 +40,8 @@ async function all(agentId: number, owner: Person, conversationId?: number): Pro
 		const p = c.role === 'owner' ? { id: owner.id, name: owner.name } : people.get(phone);
 		return {
 			...c,
+			// A chat known only by its number reads as the person of Agents it is with.
+			name: p && c.name === `+${phone}` ? p.name : c.name,
 			channel: 'whatsapp',
 			who: p ? { key: `p:${p.id}`, name: p.name } : { key: `t:${phone}`, name: c.name },
 		};
@@ -151,7 +153,8 @@ export async function list(
 		(r) =>
 			(!opts.id || r.id === opts.id) &&
 			passes(r, filter, opts.who) &&
-			(!q || fold(`${r.name} ${r.channel === 'web' ? r.shown : ''}`).includes(q)),
+			// Its name, who it is with as a person of Agents (WhatsApp may show them by another) and a web one's title.
+			(!q || fold(`${r.name} ${r.who?.name ?? ''} ${r.channel === 'web' ? r.shown : ''}`).includes(q)),
 	);
 	const at = (r: ListRow) => r.last?.at ?? 0;
 	const from = opts.before ? kept.filter((r) => at(r) < opts.before!) : kept;

@@ -85,3 +85,47 @@ run('one list, paged and filtered; messages searched across channels', async () 
 	]);
 	expect((await chatList.search(agent.id, owner, { q: 'x' })).hits).toEqual([]);
 });
+
+run('a person is found by their name in both channels, even when WhatsApp shows them by another (M7)', async () => {
+	const agents = await import('./agents');
+	const chatList = await import('./chat-list');
+	const owner = { id: ana.id, name: ana.name } as import('./people').Person;
+	const agent = await agents.create(ana.id, { name: `cl7-${tag}`, role: 'Cotizas.', model });
+	const bea = (await db!.row<{ id: number }>(
+		'insert into people (name, key, avatar_seed) values ($1, $2, $3) returning id',
+		[`Beatriz ${tag}`, `cl7-${tag}`, 's'],
+	))!.id;
+	const number = (await db!.row<{ id: number }>(
+		"insert into whatsapp_numbers (owner_id, status) values ($1, 'linked') returning id",
+		[ana.id],
+	))!.id;
+	const phone = `52155${String(Date.now()).slice(-8)}`;
+	await db!.exec("insert into whatsapp_phones (number_id, phone, list, person_id) values ($1, $2, 'allow', $3)", [
+		number,
+		phone,
+		bea,
+	]);
+	await db!.exec(
+		"insert into whatsapp_log (agent_id, chat, direction, author, text) values ($1, $2, 'in', 'Bety', 'Hola')",
+		[agent.id, `d:${phone}`],
+	);
+	const conv = (await db!.row<{ id: number }>(
+		`insert into conversations (agent_id, pi_session_id, origin, person_id) values ($1, gen_random_uuid()::text, 'web', $2)
+		 returning id`,
+		[agent.id, bea],
+	))!.id;
+	await db!.exec(
+		`insert into messages (agent_id, source, person_id, text, conversation_id, routed_as, routed_at)
+		 values ($1, 'web', $2, 'Hola desde la web', $3, 'new_run', now())`,
+		[agent.id, bea, conv],
+	);
+	const found = (await chatList.list(agent.id, owner, { q: `beatriz ${tag}` })).chats.map((c) => c.id).sort();
+	expect(found).toEqual([`c:${conv}`, `d:${phone}`]);
+	// Its last line is the agent's: known only by its number, the chat reads as the person.
+	await db!.exec(
+		"insert into whatsapp_log (agent_id, chat, direction, author, text) values ($1, $2, 'out', 'Agente', 'Listo')",
+		[agent.id, `d:${phone}`],
+	);
+	const chat = (await chatList.list(agent.id, owner, { id: `d:${phone}` })).chats[0];
+	expect(chat.name).toBe(`Beatriz ${tag}`);
+});
