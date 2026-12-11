@@ -231,13 +231,6 @@ a.schedule-run:hover {
 	text-align: left;
 	outline: none;
 }
-.artifact-tile:disabled {
-	cursor: default;
-}
-/* Among others with files, an empty type steps back (its count still says 0). */
-.artifact-tiles.has-files .artifact-tile:disabled {
-	opacity: 0.45;
-}
 .artifact-tile-card {
 	position: relative;
 	display: block;
@@ -259,7 +252,7 @@ a.schedule-run:hover {
 	content: '';
 	background: linear-gradient(to right, color-mix(in srgb, var(--hue) 12%, var(--card)) 45%, transparent);
 }
-.artifact-tile:not(:disabled):hover .artifact-tile-card {
+.artifact-tile:hover .artifact-tile-card {
 	transform: translateY(-1px);
 }
 .artifact-tile:focus-visible .artifact-tile-card {
@@ -291,9 +284,6 @@ a.schedule-run:hover {
 	border-radius: calc(var(--radius) - 4px);
 	background: color-mix(in srgb, var(--card) 70%, transparent);
 	color: #fff;
-}
-.artifact-tile:disabled .artifact-tile-check {
-	visibility: hidden;
 }
 .artifact-tile-check.is-on {
 	border-color: var(--hue);

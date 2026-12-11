@@ -187,11 +187,7 @@ export function AgentArtifacts({ agentId, version }: { agentId: number; version:
 				</div>
 			</div>
 			{tiles && (
-				<div
-					className={cn('artifact-tiles', (!!counts?.all || !!term) && 'has-files')}
-					role="group"
-					aria-label="Filtrar por tipo"
-				>
+				<div className="artifact-tiles" role="group" aria-label="Filtrar por tipo">
 					{TYPES.map((t) => {
 						const n = counts?.[t.id] ?? 0,
 							on = filter === t.id;
@@ -202,7 +198,6 @@ export function AgentArtifacts({ agentId, version }: { agentId: number; version:
 								className="artifact-tile"
 								data-hue={t.hue}
 								aria-pressed={on}
-								disabled={!n && !on}
 								onClick={() => setFilter(on ? 'all' : t.id)}
 								aria-label={`${t.label}: ${n}${on ? ', filtro activo' : ''}`}
 							>
