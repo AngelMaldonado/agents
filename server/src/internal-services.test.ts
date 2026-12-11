@@ -110,19 +110,23 @@ run('only a dev defines them; each agent gets only what it was granted; losing Â
 	expect(await s.forProxy(anaA)).toEqual([]);
 });
 
-test('an ssh key pair in OpenSSH formats: ssh-keygen derives the same public key from the private one', async () => {
-	const { sshKeyPair } = await import('./internal-services');
-	const pair = sshKeyPair('agents-ia@builder');
-	expect(pair.publicKey).toMatch(/^ssh-ed25519 [A-Za-z0-9+/=]+ agents-ia@builder$/);
-	const dir = (await import('node:fs')).mkdtempSync('/tmp/sshkey-');
-	const file = `${dir}/k`;
-	await Bun.write(file, pair.privateKey);
-	(await import('node:fs')).chmodSync(file, 0o600);
-	const out = Bun.spawnSync(['ssh-keygen', '-y', '-f', file]);
-	(await import('node:fs')).rmSync(dir, { recursive: true });
-	expect(out.exitCode).toBe(0);
-	expect(out.stdout.toString().trim().split(' ').slice(0, 2)).toEqual(pair.publicKey.split(' ').slice(0, 2));
-});
+// ssh-keygen is only the checker here (the keys are made in JS): the release's test image (oven/bun) has no OpenSSH.
+test.skipIf(!Bun.which('ssh-keygen'))(
+	'an ssh key pair in OpenSSH formats: ssh-keygen derives the same public key from the private one',
+	async () => {
+		const { sshKeyPair } = await import('./internal-services');
+		const pair = sshKeyPair('agents-ia@builder');
+		expect(pair.publicKey).toMatch(/^ssh-ed25519 [A-Za-z0-9+/=]+ agents-ia@builder$/);
+		const dir = (await import('node:fs')).mkdtempSync('/tmp/sshkey-');
+		const file = `${dir}/k`;
+		await Bun.write(file, pair.privateKey);
+		(await import('node:fs')).chmodSync(file, 0o600);
+		const out = Bun.spawnSync(['ssh-keygen', '-y', '-f', file]);
+		(await import('node:fs')).rmSync(dir, { recursive: true });
+		expect(out.exitCode).toBe(0);
+		expect(out.stdout.toString().trim().split(' ').slice(0, 2)).toEqual(pair.publicKey.split(' ').slice(0, 2));
+	},
+);
 
 run('ssh: one key per granted agent, only for that agent; the test remembers what answered', async () => {
 	const s = await import('./internal-services');
