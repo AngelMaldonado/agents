@@ -1,4 +1,4 @@
-import { isLive, type Task, type TaskEvent } from '@/api';
+import { isLive, type Conversation, type Task, type TaskEvent } from '@/api';
 
 /** Owners may intervene; shared users only direct the task they requested. */
 export const directsTask = (task: Pick<Task, 'person_id' | 'requested_by'>, viewerId: number) =>
@@ -13,3 +13,11 @@ export function helpReplyTarget(task: Task | null, events: TaskEvent[], mayDirec
 		? { runId: task.id, round: control.id }
 		: null;
 }
+
+/**
+ * A trabajo, for its owner: a conversation other than the Principal that no other person started (a person's own
+ * conversation with a shared agent is a chat, theirs to write in). It lives under Trabajos and is read-only
+ * (angel, 10-dic-2026). Whoever the agent is shared with sees no trabajos: their conversations are chats.
+ */
+export const isTrabajo = (c: Pick<Conversation, 'is_default' | 'requester'> | null | undefined, owns: boolean) =>
+	!!c && owns && !c.is_default && c.requester?.kind !== 'person';

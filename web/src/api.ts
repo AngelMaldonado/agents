@@ -1,5 +1,6 @@
 import type { CharState } from './Character';
 import type { Harness } from '../../sandbox/harness';
+import type { JobRequester } from '../../shared/jobs';
 export type { Harness } from '../../sandbox/harness';
 
 export type Person = { id: number; name: string; avatar_seed: string; admin: boolean };
@@ -107,6 +108,8 @@ export type Conversation = {
 	last_at?: number; // its latest message or run («Recientes»)
 	/** It has a run in the queue or working now. */
 	live?: boolean;
+	/** Who started it (null: the Principal). */
+	requester?: JobRequester | null;
 	/** As a trabajo: its objective and state (the Principal is not one). */
 	goal?: string | null;
 	status?: 'open' | 'done' | 'closed';

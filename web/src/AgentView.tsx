@@ -22,7 +22,7 @@ import {
 } from './api';
 import { Browser } from './Browser';
 import { onEvent, onTask, useConnected, useFrame, useTick, useWatch } from './live';
-import { directsTask } from './lib/work-access';
+import { directsTask, isTrabajo } from './lib/work-access';
 import { AgentSettings, type AgentSettingsTab } from './AgentSettings';
 import { AgentApps } from './AgentTools';
 import { AgentVault } from '@/components/agent-vault';
@@ -790,7 +790,7 @@ export function AgentView({
 	const principal = conversations.find((c) => c.is_default);
 	/** The conversation with the agent, pinned on top of Conversaciones. */
 	const pinnedOf = (c: Conversation) => ({
-		href: c.is_default ? `#/agent/${agent.id}/chat/${c.id}` : `#/agent/${agent.id}/job/${c.id}/conversaciones`,
+		href: isTrabajo(c, mine) ? `#/agent/${agent.id}/job/${c.id}/conversaciones` : `#/agent/${agent.id}/chat/${c.id}`,
 		title: c.is_default ? 'Conversación principal' : 'Con el agente',
 		sub: `${c.is_default ? `Con ${agent.name}` : c.title}${c.last_at ? ` · ${ago(c.last_at)}` : ''}`,
 		principal: c.is_default,
@@ -821,10 +821,10 @@ export function AgentView({
 	// Chat is for conversations: a trabajo's chat (an old link, a search result) opens under Trabajos, in its
 	// Conversaciones (angel, 10-dic-2026).
 	useEffect(() => {
-		if (mine && mode === 'chat' && !jobSnapshot && chat && !chat.is_default && !artifact && !settingsOpen)
+		if (mode === 'chat' && !jobSnapshot && chat && isTrabajo(chat, mine) && !artifact && !settingsOpen)
 			replaceRoute(`/job/${chat.id}/conversaciones`);
-	}, [mode, chat?.id, jobSnapshot]);
-	const inTrabajos = mode === 'job' || (mode === 'chat' && mine && !!chat && !chat.is_default);
+	}, [mode, chat?.id, chat?.requester?.kind, jobSnapshot]);
+	const inTrabajos = mode === 'job' || (mode === 'chat' && isTrabajo(chat, mine));
 
 	// ---------- the sidebar: its sections ----------
 	const isSection = PAGE_SECTIONS.includes(mode as PageSection);
@@ -1048,7 +1048,7 @@ export function AgentView({
 										</span>
 										{/* A trabajo: its number and title, cut with an ellipsis; it is not renamed, closed or switched from here
 										    (angel, 10-dic-2026). The Principal keeps its menu. */}
-										{chat && !chat.is_default ? (
+										{chat && isTrabajo(chat, mine) ? (
 											<>
 												<a href={`#/agent/${agent.id}/job/${chat.id}`} className="breadcrumb-link shrink-0">
 													Trabajo #{chat.id}

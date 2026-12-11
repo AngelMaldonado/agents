@@ -41,7 +41,7 @@ import { workTranscript, type WorkBinding } from '@/lib/work-transcript';
 import { useStepLog } from '@/lib/step-log';
 import { describeStep } from '@/lib/step-phrase';
 import { maintenanceToolUI, DiagnoseButton } from './self-maintenance';
-import { helpReplyTarget } from '@/lib/work-access';
+import { helpReplyTarget, isTrabajo } from '@/lib/work-access';
 import { ArtifactMarkdown, ArtifactCards } from './artifacts';
 import { Questionnaire, type QuestionDraft } from './questionnaire';
 import { HelpPile, HelpSummary, helpItemStates, helpRound } from './help-stack';
@@ -273,7 +273,9 @@ export function WorkChat(props: Props) {
 	// A trabajo's chat is a snapshot of what runs in the background (angel, 10-dic-2026): nothing is written here.
 	// Its prompts (keys, questions) are answered here and it can be stopped; anything else, talking to the agent.
 	// Its objective, tasks and evaluation live on its page (job-hub.tsx).
-	const job = !!conversation && !conversation.is_default;
+	const job = isTrabajo(conversation, !!props.owns);
+	// Its owner reads, and does not write in, a conversation someone the agent is shared with started.
+	const theirs = !!props.owns && !!conversation && !conversation.is_default && !job;
 	const instanceId = useId();
 	const viewport = useRef<HTMLDivElement>(null),
 		scrollMemory = useRef<{ top: number; atBottom: boolean } | null>(null);
@@ -378,7 +380,7 @@ export function WorkChat(props: Props) {
 				p.historical ||
 				!p.active ||
 				!p.conversation ||
-				!p.conversation.is_default ||
+				(!!p.owns && !p.conversation.is_default) ||
 				p.conversation.archived_at ||
 				p.loading
 			)
@@ -562,6 +564,7 @@ export function WorkChat(props: Props) {
 			!active ||
 			!conversation ||
 			job ||
+			theirs ||
 			!!props.loading ||
 			!!props.loadError ||
 			!!conversation?.archived_at,
@@ -861,14 +864,16 @@ export function WorkChat(props: Props) {
 							</p>
 						) : conversation.archived_at ? (
 							<p className="text-sm text-muted-foreground">Tab cerrado. Reábrelo desde Recientes para continuar.</p>
-						) : job ? (
+						) : job || theirs ? (
 							<>
 								{helpPile}
 								<div className="work-job-foot">
 									<p className="text-xs text-muted-foreground">
-										{conversation.status && conversation.status !== 'open'
-											? 'Este trabajo terminó.'
-											: 'Este trabajo corre en segundo plano.'}{' '}
+										{theirs
+											? `Es la conversación de ${conversation.requester?.name ?? 'otra persona'} con ${agent.name}: aquí sólo la lees.`
+											: conversation.status && conversation.status !== 'open'
+												? 'Este trabajo terminó.'
+												: 'Este trabajo corre en segundo plano.'}{' '}
 										Para pedirle algo,{' '}
 										<a
 											href={`#/agent/${agent.id}/chat${props.principalId ? `/${props.principalId}` : ''}`}
