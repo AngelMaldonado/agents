@@ -346,7 +346,7 @@ export function JobGallery({
 		.filter((c) => !c.is_default)
 		.sort((a, b) => (b.last_at ?? b.started_at) - (a.last_at ?? a.started_at))
 		.map((c, i) => (import.meta.env.DEV && (i === 0 || preview.all) ? previewed(c, preview) : c));
-	// A trabajo opens its hub: its flow of tasks, its conversations and its encargos.
+	// A trabajo opens its hub: its flow of tasks and its conversations.
 	const href = (c: Conversation) => `#/agent/${agentId}/job/${c.id}`;
 	if (error)
 		return (

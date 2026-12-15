@@ -1,7 +1,7 @@
 // Trabajos (jobs.ts): a trabajo is one objective in one conversation (not the Principal), so its id is that
 // conversation's id. The chat shows it on each message as a short id («#123»); clicking it filters the chats to the
 // trabajo: GET /api/agents/:id/conversations?job=<id> (its conversation) and GET /api/agents/:id/chats?job=<id>
-// (its WhatsApp chats, encargos included).
+// (its WhatsApp chats).
 
 export type JobRef = { id: number; ref: string };
 
@@ -13,7 +13,7 @@ export function jobRef(conversation: { id: number; is_default: boolean } | null 
 /**
  * «Quién lo pidió»: whoever started a trabajo (its first message), on each item of
  * GET /api/agents/:id/conversations (null in the Principal). person: someone it is shared with; contact: someone
- * from WhatsApp who is not a person of Agents; agent: the agent itself (its encargos, its own flows).
+ * from WhatsApp who is not a person of Agents; agent: the agent itself (its own lists of tasks).
  */
 export type JobRequester = {
 	kind: 'owner' | 'person' | 'contact' | 'schedule' | 'webhook' | 'agent';

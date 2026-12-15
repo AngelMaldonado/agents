@@ -32,6 +32,8 @@ export type Task = {
 	conversation_id: number;
 	requested_by?: number | null;
 	requested_by_name?: string | null; // someone it is shared with; null: its owner
+	/** What started its trabajo (cron: a schedule; null: the web). */
+	origin?: string | null;
 	created_at: number;
 	started_at: number | null;
 	ended_at: number | null;
@@ -61,12 +63,6 @@ export type Agent = {
 	inactivity_hours?: number;
 	/** Pagos simulados: its payments are intercepted and it sees them as done (to test flows). */
 	simulated_payments?: boolean;
-	/** Conversaciones simuladas: its WhatsApp goes to the simulator. */
-	simulated_conversations?: boolean;
-	/** Modo objetivo: its trabajos go on by themselves until their objective is met. */
-	goal_mode?: boolean;
-	/** Personalidad: its owner's five dials (shared/personality.ts); absent: the platform's default. */
-	personality?: Record<string, number> | null;
 	/** Estilo (shared/souls.ts): its preset (null: Cuby YOLO) and its owner's own text, if any. */
 	style?: string | null;
 	soul?: string | null;

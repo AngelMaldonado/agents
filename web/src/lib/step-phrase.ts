@@ -167,6 +167,7 @@ function command(prog: string, args: string[]): StepView | null {
 	}
 	return null;
 }
+// Encargos are gone (11-dic-2026): their phrases stay for the runs that used them.
 const DELEGATION: Record<string, string> = {
 	start: 'Lanzó un encargo',
 	status: 'Revisó un encargo',

@@ -1,5 +1,5 @@
 // One structured answer from GPT, on the owner's own gateway (their quota), for the platform's own model
-// calls outside an agent's computer: an encargo's turns and a trabajo's evaluation.
+// calls outside an agent's computer: evaluations, memory, the designer and the simulator's actors.
 import { proxyCredentials, prefixOf } from './providers';
 import { readResponse } from './responses-stream';
 

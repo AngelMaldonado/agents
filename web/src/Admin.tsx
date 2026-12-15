@@ -181,7 +181,7 @@ function Panel({ onChanged }: { onChanged: () => void }) {
 						<span>
 							Horario de silencio: desde la hora (0–23){' '}
 							<span className="muted small block font-normal">
-								avisos y encargos esperan; igual a «hasta»: sin horario de silencio
+								avisos esperan; igual a «hasta»: sin horario de silencio
 							</span>
 						</span>
 						{num('quietFrom')}

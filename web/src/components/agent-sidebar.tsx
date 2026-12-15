@@ -61,15 +61,16 @@ export function AgentSidebar({
 	agent,
 	active,
 	sections,
-	chatState,
+	workState,
 }: {
 	agent: Agent;
 	/** The section on screen. */
 	active?: AgentSection;
 	/** The sections this person sees, in order; Ajustes goes at the bottom when included. */
 	sections: AgentSection[];
-	/** The agent works now ('working') or waits for someone ('waiting'): a dot on Chat, with its words. */
-	chatState?: 'working' | 'waiting';
+	/** The agent works now ('working') or waits for someone ('waiting'): a dot on Trabajos (on Chat without it),
+	 * with its words (angel 11-dic-2026: its work is a trabajo; Chat lists a scheduled one as a tile of its own). */
+	workState?: 'working' | 'waiting';
 }) {
 	const agentId = agent.id;
 	const isMobile = useIsMobile();
@@ -93,7 +94,8 @@ export function AgentSidebar({
 	const top = sections.filter((s) => s !== 'ajustes');
 	const item = (s: AgentSection, wide: boolean) => {
 		const { label, icon: Icon, suffix } = SECTIONS[s];
-		const state = s === 'chat' ? chatState : undefined;
+		// Whoever it is only shared with has no Trabajos: on Chat for them.
+		const state = s === (sections.includes('trabajos') ? 'trabajos' : 'chat') ? workState : undefined;
 		const stateLabel = state === 'working' ? 'trabajando' : state === 'waiting' ? 'esperando' : '';
 		return (
 			<SidebarMenuItem key={s}>

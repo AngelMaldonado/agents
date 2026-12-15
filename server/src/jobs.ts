@@ -24,20 +24,16 @@ export type Job = {
 	rating_note: string | null;
 	is_default: boolean;
 	started_at: number;
-	/** Modo objetivo: its budget, and what it spent (all its turns) and how many turns it took without anyone. */
-	budget_usd: number;
-	budget_turns: number;
+	/** What it spent, all its turns. */
 	spent_usd: number;
-	auto_turns: number;
 };
 type Reply = { ok: boolean; error?: string; [k: string]: unknown };
 
 /** The time, for the inactivity sweep; tests set it. */
 export const clock = { now: () => new Date() };
 const COLUMNS =
-	'c.id, c.agent_id, c.title, c.goal, c.status, c.end_reason, c.summary, c.result, c.closed_at, c.origin, c.person_id, c.rating, c.rating_note, c.is_default, c.started_at, c.budget_usd::float as budget_usd, c.budget_turns, ' +
-	'(select coalesce(sum(r.cost), 0)::float from runs r where r.conversation_id = c.id) as spent_usd, ' +
-	"(select count(*)::int from runs r where r.conversation_id = c.id and exists (select 1 from messages m where m.run_id = r.id and m.source = 'flow')) as auto_turns";
+	'c.id, c.agent_id, c.title, c.goal, c.status, c.end_reason, c.summary, c.result, c.closed_at, c.origin, c.person_id, c.rating, c.rating_note, c.is_default, c.started_at, ' +
+	'(select coalesce(sum(r.cost), 0)::float from runs r where r.conversation_id = c.id) as spent_usd';
 export const get = (conversationId: number) =>
 	row<Job>(`select ${COLUMNS} from conversations c where c.id = $1 and c.deleted_at is null`, [conversationId]);
 
@@ -48,8 +44,8 @@ async function ofRun(runId: number) {
 }
 
 /**
- * Ends a trabajo: done (its objective met) or closed (its owner, inactivity). Its flows and encargos
- * stop with it, and another agent evaluates it.
+ * Ends a trabajo: done (its objective met) or closed (its owner, inactivity). Its list of tasks
+ * stops with it, and another agent evaluates it.
  */
 export async function close(
 	conversationId: number,
@@ -72,11 +68,6 @@ export async function close(
 	if (!ended) return false;
 	// Its list of tasks ends with it (done when nothing was left open).
 	await (await import('./flows')).endWithJob(conversationId).catch(() => {});
-	for (const d of await rows<{ id: number }>(
-		"select id from delegations where conversation_id = $1 and status = 'active'",
-		[conversationId],
-	))
-		await (await import('./delegations')).end(d.id, 'cancelled', 'terminó su trabajo');
 	await (await import('./evaluations')).queue(conversationId);
 	return true;
 }
@@ -99,26 +90,11 @@ export async function closeByPerson(conversationId: number, personName: string) 
 /** It opens again: its evaluation goes (it will have another when it ends again). */
 export async function reopen(conversationId: number) {
 	const n = await exec(
-		"update conversations set status = 'open', closed_at = null, end_reason = null, archived_at = null, idle_turns = 0, audit_rejections = 0, budget_noticed_at = null where id = $1 and status <> 'open' and not is_default",
+		"update conversations set status = 'open', closed_at = null, end_reason = null, archived_at = null where id = $1 and status <> 'open' and not is_default",
 		[conversationId],
 	);
 	if (n) await exec('delete from job_evaluations where conversation_id = $1', [conversationId]);
 	return n > 0;
-}
-
-/** Its owner sets its budget (cost and turns without anyone): raised, it may go on by itself again. */
-export async function setBudget(conversationId: number, input: { usd?: unknown; turns?: unknown }) {
-	const usd = input.usd === undefined ? null : Number(input.usd);
-	const turns = input.turns === undefined ? null : Number(input.turns);
-	if (usd !== null && !(usd > 0 && usd <= 1000)) throw new Error('El presupuesto va de $0.01 a $1,000.');
-	if (turns !== null && !(Number.isInteger(turns) && turns >= 1 && turns <= 500))
-		throw new Error('Los turnos van de 1 a 500.');
-	const n = await exec(
-		`update conversations set budget_usd = coalesce($2, budget_usd), budget_turns = coalesce($3, budget_turns),
-		   budget_noticed_at = null where id = $1 and not is_default`,
-		[conversationId, usd, turns],
-	);
-	if (!n) throw new Error('Este trabajo no existe.');
 }
 
 /** Its objective: from /goal (its owner) or job_goal (the agent). */
@@ -164,40 +140,11 @@ export async function done(runId: number, input: { resumen?: unknown; resultado?
 			ok: false,
 			error: `Faltan tareas: ${tasks.open.map((s) => `${s.key} (${s.status}${s.note ? `: ${s.note}` : ''})`).join(', ')}. Termínalas, márcalas skipped o failed con task_update, o quítalas con task_plan, antes de terminar el trabajo.`,
 		};
-	if (tasks.result)
-		return {
-			ok: false,
-			error: 'Entrega el resultado de la receta con task_update sin tarea antes de terminar el trabajo.',
-		};
-	// Modo objetivo: an independent auditor checks the claim against its objective. «Not yet» is its next step
-	// (twice; the third time it closes, saying the auditor did not confirm it). If the auditor fails, it closes.
-	const goalMode = !!(await row('select 1 from agents where id = $1 and goal_mode', [j.agent_id]));
-	const verdict = !goalMode
-		? null
-		: await (await import('./audit')).audit(j.id, { summary, result: input.resultado }).catch((err) => {
-				console.error(`auditor del trabajo #${j.id}:`, (err as Error).message);
-				return null;
-			});
-	const rejections =
-		(await row<{ n: number }>('select audit_rejections as n from conversations where id = $1', [j.id]))?.n ?? 0;
-	if (verdict?.verdict === 'not_yet' && rejections < 2) {
-		await exec('update conversations set audit_rejections = audit_rejections + 1 where id = $1', [j.id]);
-		return {
-			ok: false,
-			error: `Un auditor revisó el trabajo contra su objetivo y todavía no lo da por cumplido: ${verdict.reason} Sigue con eso; si de verdad no se puede, dilo en el resumen al terminar.`,
-		};
-	}
-	const why =
-		verdict?.verdict === 'impossible'
-			? `no se pudo: ${verdict.reason}`
-			: verdict?.verdict === 'not_yet'
-				? `terminó sin que el auditor lo confirmara: ${verdict.reason}`
-				: 'cumplió su objetivo';
-	await close(j.id, 'done', why, { summary, result: input.resultado });
+	// Judged when it ends, like every trabajo (evaluations.ts): no auditor before closing it.
+	await close(j.id, 'done', 'cumplió su objetivo', { summary, result: input.resultado });
 	return {
 		ok: true,
 		trabajo: j.id,
-		...(verdict ? { auditor: verdict.reason } : {}),
 		siguiente: 'El trabajo quedó terminado. Dile a tu dueño el resultado en tu respuesta; puede reabrirlo si no quedó.',
 	};
 }
@@ -274,8 +221,7 @@ export async function sweep(now = clock.now()) {
 		         coalesce((select max(coalesce(r.ended_at, now())) from runs r where r.conversation_id = c.id), c.started_at))
 		       < $1::timestamptz - make_interval(hours => a.inactivity_hours)
 		   and not exists (select 1 from runs r where r.conversation_id = c.id and r.status in ('queued','starting','running','blocked'))
-		   and not exists (select 1 from flows f where f.conversation_id = c.id and f.status = 'running')
-		   and not exists (select 1 from delegations d where d.conversation_id = c.id and d.status = 'active')`,
+		   and not exists (select 1 from flows f where f.conversation_id = c.id and f.status = 'running')`,
 		[now],
 	);
 	for (const s of stale) await close(s.id, 'closed', `sin actividad por ${s.hours} h`);

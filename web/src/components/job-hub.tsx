@@ -1,9 +1,8 @@
 // A trabajo's page (#/agent/:id/job/:conversation), like a card opened in Notion or Trello: its objective as the
-// title, its properties (state, progress, what goes on now, origin, dates, recipe, evaluation), a description
-// that gathers the long text, its to-dos first; then, secondary, its flow of nodes, its saga and its
-// Conversaciones (its WhatsApp chats, encargos included: a page of their own). An encargo's detail still opens
-// from its route (/encargos/:id), as Configuración's table and a chat's encargo link do. Lists of tasks,
-// encargos and chats are its owner's; whoever it is shared with sees the rest.
+// title, its properties (state, progress, what goes on now, origin, dates, evaluation), a description that
+// gathers the long text, its to-dos first; then, secondary, its flow of nodes, its saga and its Conversaciones
+// (its WhatsApp chats: a page of their own). Lists of tasks and chats are its owner's; whoever it is shared
+// with sees the rest.
 import { lazy, Suspense, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import {
 	ArrowLeft,
@@ -34,20 +33,17 @@ import { OptionSelect } from '@/components/option-select';
 import { ChannelIcon } from '@/components/channel-icon';
 import { CLOSE_JOB, Evaluating, JobStatusBadge, Learned, RubricDialog, scoreClass, useJob } from '@/components/job-bar';
 import { useConfirm } from '@/components/confirm-dialog';
-import { SlideStack } from '@/components/slide-stack';
 import { SmoothHeight } from '@/components/smooth-height';
 import { JobLessons } from '@/components/job-playbook';
-import { AgentDelegations, DelegationDetail } from '@/components/agent-delegations';
 
 // The canvas (React Flow) loads only when a page shows it.
 const FlowDetail = lazy(() => import('@/components/agent-flows').then((m) => ({ default: m.FlowDetail })));
 
-export type JobTab = 'flujo' | 'saga' | 'conversaciones' | 'encargos' | 'aprendizajes';
+export type JobTab = 'flujo' | 'saga' | 'conversaciones' | 'aprendizajes';
 type FlowItem = { id: number; title: string; status: string; conversation_id: number | null; created_at: string };
 type FlowInfo = {
 	flow: {
 		status: string;
-		recipe: { name: string } | null;
 		waiting_for: string | null;
 		waiting_since: string | null;
 		summary: string | null;
@@ -71,10 +67,10 @@ export function JobHub({
 	agentId: number;
 	agentName: string;
 	conversation: Conversation;
-	/** Its owner: lists of tasks and encargos are theirs. */
+	/** Its owner: lists of tasks are theirs. */
 	mine: boolean;
 	tab?: JobTab;
-	/** The encargo open in «Encargos», or the list of tasks shown in «Flujo» and «Saga». */
+	/** The list of tasks shown in «Flujo» and «Saga». */
 	item?: number;
 	onRoute: (suffix: string) => void;
 	onChanged: () => void;
@@ -140,7 +136,7 @@ export function JobHub({
 		if (
 			!(await ask({
 				title: '¿Detener esta lista de tareas?',
-				description: 'Sus encargos en curso se cancelan y el agente deja de despertar por ella.',
+				description: 'Sus tareas abiertas se omiten y el agente deja de despertar por ella.',
 				action: 'Detener',
 				destructive: true,
 			}))
@@ -444,16 +440,6 @@ export function JobHub({
 						{mine && shown === 'aprendizajes' && (
 							<JobLessons agentId={agentId} jobId={id} playbook={v?.playbook} learned={v?.learned} taught={v?.taught} />
 						)}
-						{mine && shown === 'encargos' && (
-							<SlideStack
-								list={<AgentDelegations agentId={agentId} conversationId={id} onOpen={(d) => go('encargos', d)} />}
-								detail={
-									item ? (
-										<DelegationDetail key={item} agentId={agentId} id={item} onBack={() => go('encargos')} />
-									) : null
-								}
-							/>
-						)}
 					</SmoothHeight>
 				</DialogContent>
 			</Dialog>
@@ -466,7 +452,6 @@ const MODAL: Record<JobTab, { title: string; description: string }> = {
 	flujo: { title: 'Flujo', description: 'Las tareas como nodos: clic en una para ver su detalle.' },
 	saga: { title: 'Saga', description: 'Todo lo que pasó en la lista; clic en una línea la muestra en el flujo.' },
 	conversaciones: { title: 'Conversaciones', description: 'Sus chats de WhatsApp en este trabajo.' },
-	encargos: { title: 'Encargos', description: 'Lo que el agente delegó a sus contactos por WhatsApp.' },
 	aprendizajes: {
 		title: 'Aprendizajes',
 		description: 'Lo que aprendió en este trabajo y las notas y procedimientos con los que trabajó.',

@@ -1,6 +1,6 @@
 // A small markdown editor (CodeMirror, as the brain's RoleEditor, without line numbers): grows with its
 // text between a few lines and a cap, for short prompts such as a schedule's message.
-// «/» at a line's start or after a space always opens the agent's commands by category (Skills · MCP · Recetas,
+// «/» at a line's start or after a space always opens the agent's commands by category (Skills · MCP,
 // as asterion's «@»; an empty one says so): ↑↓ to move, → or Enter to enter a category, ← (or Backspace with
 // nothing typed) back to the categories, Enter or Tab to insert, Esc to close. Typing after «/» searches every
 // category at once.

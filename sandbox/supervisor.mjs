@@ -184,12 +184,6 @@ function onBackend(raw) {
 			waiter?.(msg.result);
 			break;
 		}
-		case 'delegation_res': {
-			const waiter = delegationWaiters.get(msg.id);
-			delegationWaiters.delete(msg.id);
-			waiter?.(msg.result);
-			break;
-		}
 		case 'collect':
 			void collect();
 			break;
@@ -963,8 +957,6 @@ async function selfOperation(request) {
 const credWaiters = new Map();
 const notifyWaiters = new Map();
 let notifySeq = 0;
-const delegationWaiters = new Map();
-let delegationSeq = 0;
 const flowWaiters = new Map();
 let flowSeq = 0;
 const memoryWaiters = new Map();
@@ -1093,7 +1085,7 @@ createServer((req, res) => {
 		}
 		const flowOp = req.method === 'POST' && req.url?.match(/^\/flow\/(plan|update|ask|list)$/);
 		if (flowOp) {
-			// Tareas: the server checks the list, the recipe and the budget, and keeps the tasks.
+			// Tareas: the server checks the list and keeps the tasks.
 			let args = {};
 			try {
 				args = JSON.parse(body);
@@ -1183,46 +1175,6 @@ createServer((req, res) => {
 				res.end(JSON.stringify(r ?? { ok: false, error: 'Sin respuesta.' }));
 			});
 			send({ t: 'memory', id, op: memoryOp[1], args });
-			return;
-		}
-		const delegationOp = req.method === 'POST' && req.url?.match(/^\/delegation\/(start|status|message|cancel)$/);
-		if (delegationOp) {
-			// Encargos: the server checks the template, the contact and the limits, and runs them.
-			let args = {};
-			try {
-				args = JSON.parse(body);
-			} catch {}
-			// Files of ~/work it may send the contact go along, read here (the server never reads this disk).
-			if (Array.isArray(args.archivos)) {
-				const files = [];
-				for (const path of args.archivos.slice(0, 5)) {
-					const full = resolve(WORK, String(path));
-					if (!full.startsWith(`${WORK}/`))
-						return res.end(JSON.stringify({ ok: false, error: 'Los archivos deben estar dentro de ~/work.' }));
-					try {
-						const data = readFileSync(full);
-						if (data.length > 8 * 1024 * 1024)
-							return res.end(JSON.stringify({ ok: false, error: `${path} pasa de 8 MB.` }));
-						files.push({ name: basename(full), data: data.toString('base64') });
-					} catch {
-						return res.end(JSON.stringify({ ok: false, error: `No encontré ${path}.` }));
-					}
-				}
-				delete args.archivos;
-				args.files = files;
-			}
-			const id = ++delegationSeq;
-			const timer = setTimeout(() => {
-				delegationWaiters.delete(id);
-				res.end(
-					JSON.stringify({ ok: false, error: 'La plataforma no respondió a tiempo; consulta delegation_status.' }),
-				);
-			}, 50_000);
-			delegationWaiters.set(id, (r) => {
-				clearTimeout(timer);
-				res.end(JSON.stringify(r ?? { ok: false, error: 'Sin respuesta.' }));
-			});
-			send({ t: 'delegation', id, op: delegationOp[1], args });
 			return;
 		}
 		if (req.method === 'POST' && req.url === '/pi-launch') {

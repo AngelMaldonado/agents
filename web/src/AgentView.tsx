@@ -27,6 +27,7 @@ import { AgentSettings, type AgentSettingsTab } from './AgentSettings';
 import { AgentApps } from './AgentTools';
 import { AgentVault } from '@/components/agent-vault';
 import { AgentSchedules } from './AgentSchedules';
+import { ScheduledCallout } from '@/components/scheduled-callout';
 import { AgentJobsTable } from '@/components/agent-jobs-table';
 import { Channels } from './Channels';
 import { AgentFrame, AgentSidebar, type AgentSection } from '@/components/agent-sidebar';
@@ -110,7 +111,6 @@ const JOB_TAB_LABEL: Record<JobTab, string> = {
 	flujo: 'Flujo',
 	saga: 'Saga',
 	conversaciones: 'Conversaciones',
-	encargos: 'Encargos',
 	aprendizajes: 'Aprendizajes',
 };
 type Resource = 'browser' | 'terminal' | 'desktop';
@@ -160,7 +160,7 @@ export function AgentView({
 	/** #/agent/:id/browser|terminal|desktop: that resource of its computer, as big as the page allows. */
 	computer?: Resource;
 	artifact?: ArtifactTarget | null;
-	/** #/agent/:id/job/:conversation[/flujo|saga|conversaciones|encargos[/:item]]: a trabajo's hub. */
+	/** #/agent/:id/job/:conversation[/flujo|saga|conversaciones[/:item]]: a trabajo's hub. */
 	jobId?: number;
 	jobTab?: JobTab;
 	jobItem?: number;
@@ -305,7 +305,10 @@ export function AgentView({
 	// ---------- the work on screen: the agent's latest run (hub) or this chat's (chat) ----------
 	const agentTask = conversationState.agentTask;
 	const chatReady = mode === 'chat' && conversationState.selected === openChat;
-	const baseTask = mode === 'chat' ? (chatReady ? conversationState.currentTask : null) : agentTask;
+	// Someone else's run comes redacted, with no conversation (runs always have one): it keeps the agent busy and
+	// shows the scheduled callout, but it is not work this person can open.
+	const othersRun = !!agentTask && agentTask.conversation_id == null;
+	const baseTask = mode === 'chat' ? (chatReady ? conversationState.currentTask : null) : othersRun ? null : agentTask;
 	const taskId = baseTask?.id ?? null;
 	const [snapshot, setSnapshot] = useState<{
 		id: number;
@@ -396,6 +399,11 @@ export function AgentView({
 			? (agentTask.requested_by_name ?? agent.owner)
 			: null;
 	const liveAgent = isLive(agentTask) ? agentTask : null;
+	// Whoever it is shared with sees only that it is on a scheduled trabajo, and for how long (not which).
+	const scheduledFor =
+		!mine && liveAgent?.origin === 'cron' && liveAgent.kind !== 'browser'
+			? (liveAgent.started_at ?? liveAgent.created_at)
+			: null;
 	const driving = mine && !!liveAgent?.control;
 	// The owner's terminal and desktop (#27): only theirs, only while the computer is on.
 	const computerOn = mine && !!liveAgent && ['running', 'blocked'].includes(liveAgent.status);
@@ -849,7 +857,7 @@ export function AgentView({
 					agent={agent}
 					active={settingsOpen ? 'ajustes' : activeSection}
 					sections={sections}
-					chatState={liveAgent ? (liveAgent.status === 'blocked' ? 'waiting' : 'working') : undefined}
+					workState={liveAgent ? (liveAgent.status === 'blocked' ? 'waiting' : 'working') : undefined}
 				/>
 			}
 			overlay={
@@ -981,19 +989,7 @@ export function AgentView({
 										<span className="text-muted-foreground" aria-hidden="true">
 											/
 										</span>
-										{jobTab === 'encargos' && jobItem ? (
-											<>
-												<a href={`#/agent/${agent.id}/job/${openJob}/encargos`} className="breadcrumb-link">
-													Encargos
-												</a>
-												<span className="text-muted-foreground" aria-hidden="true">
-													/
-												</span>
-												<span className="truncate">Encargo #{jobItem}</span>
-											</>
-										) : (
-											<span className="truncate">{JOB_TAB_LABEL[jobTab]}</span>
-										)}
+										<span className="truncate">{JOB_TAB_LABEL[jobTab]}</span>
 									</>
 								) : (
 									<span className="truncate">Trabajo #{openJob}</span>
@@ -1007,6 +1003,7 @@ export function AgentView({
 									<AgentChats
 										agentId={agent.id}
 										agentName={agent.name}
+										models={settings.models}
 										conversationId={jobOpen.id}
 										chat={jobChat}
 										onChat={(c) => onRoute(`/job/${jobOpen.id}/conversaciones${c ? `/${c}` : ''}`)}
@@ -1134,6 +1131,7 @@ export function AgentView({
 													agent={{ ...agent, mine: canUse }}
 													owns={mine}
 													busyWith={busyWith}
+													notice={scheduledFor !== null && <ScheduledCallout since={scheduledFor} />}
 													directs={directs}
 													conversation={chat}
 													principalId={principal?.id}
@@ -1210,6 +1208,7 @@ export function AgentView({
 											<AgentChats
 												agentId={agent.id}
 												agentName={agent.name}
+												models={settings.models}
 												conversationId={chat.id}
 												onChat={(c) => onRoute(`/job/${chat.id}/conversaciones${c ? `/${c}` : ''}`)}
 												pinned={pinnedOf(chat)}
@@ -1225,6 +1224,7 @@ export function AgentView({
 									<AgentChats
 										agentId={agent.id}
 										agentName={agent.name}
+										models={settings.models}
 										chat={mode === 'whatsapp' ? whatsappChat : undefined}
 										onChat={(c) => onRoute(`/mensajes${c ? `/${c}` : ''}`)}
 										pinned={principal ? pinnedOf(principal) : undefined}

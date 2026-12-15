@@ -79,6 +79,8 @@ type Props = {
 	waitingForComputer?: boolean;
 	// Shared agents: busyWith names who the agent works for now (not me); directs says whose tasks I may answer.
 	busyWith?: string | null;
+	/** Just above the composer (a shared agent's scheduled work, ScheduledCallout). */
+	notice?: ReactNode;
 	directs?: (t: Task) => boolean;
 	/** Under the input (the chat view: who ran its work, for how long, at what cost), in place of the default hint. */
 	footer?: ReactNode;
@@ -520,7 +522,7 @@ export function WorkChat(props: Props) {
 		agentId: agent.id,
 		harness: agent.harness,
 		onCommand: useCallback((name: WorkCommand) => void command(name), [command]),
-		// An MCP server's or a recipe's words where «/» was (the cursor, once the menu removed the typed /query).
+		// An MCP server's words where «/» was (the cursor, once the menu removed the typed /query).
 		onInsert: useCallback((text: string) => {
 			setTimeout(() => {
 				const composer = runtimeRef.current?.thread.composer;
@@ -833,6 +835,7 @@ export function WorkChat(props: Props) {
 						</ThreadPrimitive.Viewport>
 					</ScrollArea>
 					<div className="work-composer designer-composer-wrap">
+						{props.notice}
 						{error && (
 							<p role="alert" className="error mb-2">
 								{error}

@@ -81,7 +81,7 @@ export function App() {
 	// An agent route nobody knows (an old link such as /improve, a typo) lands on that agent's chat.
 	useEffect(() => {
 		const known =
-			/^\/agent\/\d+(?:\/chat\/\d+|\/(browser|terminal|desktop)|\/job\/\d+(?:\/(flujo|saga|conversaciones|encargos|aprendizajes)(?:\/(\d+|s?[gde]:\d{8,15}))?)?|\/(whatsapp|mensajes)(?:\/(s?[gde]:\d{8,15}))?|\/artifact\/\d+\/[^/]+|\/(artefactos|programado|apps|canales|boveda|trabajos)|\/ajustes(?:\/(general|aprendizajes|historial|avanzado)(?:\/\d+)?)?)?$/i;
+			/^\/agent\/\d+(?:\/chat\/\d+|\/(browser|terminal|desktop)|\/job\/\d+(?:\/(flujo|saga|conversaciones|aprendizajes)(?:\/(\d+|s?[gde]:\d{8,15}))?)?|\/(whatsapp|mensajes)(?:\/(s?[gde]:\d{8,15}))?|\/artifact\/\d+\/[^/]+|\/(artefactos|programado|apps|canales|boveda|trabajos)|\/ajustes(?:\/(general|aprendizajes|historial|avanzado)(?:\/\d+)?)?)?$/i;
 		const agent = hash.match(/^\/agent\/(\d+)\/(.+)$/i);
 		if (!agent || known.test(hash)) return;
 		// Canales was a tab of Ajustes before it became a section of its own.
@@ -143,7 +143,7 @@ export function App() {
 	const assistantRoute = !!assistantMatch;
 	const newRoute = assistantRoute;
 	const agentMatch = hash.match(
-		/^\/agent\/(\d+)(?:\/chat\/(\d+)|\/(browser|terminal|desktop)|\/job\/(\d+)(?:\/(flujo|saga|conversaciones|encargos|aprendizajes)(?:\/(\d+|s?[gde]:\d{8,15}))?)?|\/(whatsapp|mensajes)(?:\/(s?[gde]:\d{8,15}))?)?$/i,
+		/^\/agent\/(\d+)(?:\/chat\/(\d+)|\/(browser|terminal|desktop)|\/job\/(\d+)(?:\/(flujo|saga|conversaciones|aprendizajes)(?:\/(\d+|s?[gde]:\d{8,15}))?)?|\/(whatsapp|mensajes)(?:\/(s?[gde]:\d{8,15}))?)?$/i,
 	);
 	const artifactMatch = hash.match(/^\/agent\/(\d+)\/artifact\/(\d+)\/([^/]+)$/i);
 	// The agent sidebar's sections (agents#30 M1); Ajustes takes its tab after it.

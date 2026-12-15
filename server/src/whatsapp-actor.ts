@@ -1,7 +1,7 @@
 // Actores del simulador (Angel 10-nov-2026): GPT plays one of the agent's contacts in its WhatsApp simulator, so
-// a flow with people can be tested without anyone writing. On «auto», each time the agent (or its encargo)
-// writes to that chat, the actor answers as that person would, through the same path as its owner typing
-// (whatsapp.simulate), until it judges the conversation done, the chat's encargo ends or its owner stops it
+// a flow with people can be tested without anyone writing. On «auto», each time the agent writes to that
+// chat, the actor answers as that person would, through the same path as its owner typing
+// (whatsapp.simulate), until it judges the conversation done, its trabajo ends or its owner stops it
 // (no cap on its replies: Angel 12-nov-2026). A sweeper (not timers) moves it: it survives a restart.
 import { row, rows, exec } from './db';
 import { askJson } from './gpt';
@@ -133,39 +133,25 @@ export async function tick(agentId: number, chat: string, now = Date.now()) {
 			[agentId, chat],
 		);
 		if (!a?.auto) return;
-		// Paused, not off: its switch stays as its owner left it, and it answers again once the simulation is back.
-		if (!(await sim.on(agentId))) return;
+		// Paused, not off: its switch stays as its owner left it, and it answers again once its chat is simulated.
+		if (!(await sim.on(agentId, chat))) return;
 		const lines = (await sim.messages(agentId, chat)).slice(-60);
 		const last = lines.at(-1);
 		if (last ? last.direction === 'in' : !a.goal) return; // its turn is the agent's
 		if (last && now - last.created_at < SETTLE_MS) return; // the agent may still be writing
 		if ((last?.id ?? -1) <= (a.seen_id ?? -2)) return; // already considered: it waits for the agent's next line
-		// The chat's encargo (its latest): over, there is nobody left to answer.
-		const encargoId = [...lines].reverse().find((l) => l.delegation_id)?.delegation_id ?? null;
-		const encargo = encargoId
-			? await row<{
-					status: string;
-					contact: string;
-					template: { objective: string };
-					params: Record<string, string>;
-					conversation_id: number | null;
-				}>('select status, contact, template, params, conversation_id from delegations where id = $1', [encargoId])
-			: null;
-		// Its trabajo ended: it waits for the agent's next line. The trabajo of the line it answers first (an
-		// encargo's line is its encargo's trabajo), then its encargo's, then the one the chat follows: a chat
-		// that followed a closed trabajo must not silence a new encargo of another (Angel 12-nov-2026).
+		// Its trabajo ended: it waits for the agent's next line. The trabajo of the line it answers first, then
+		// the one the chat follows: a chat that followed a closed trabajo must not silence a new one (Angel
+		// 12-nov-2026).
 		const trabajo = await row<{ status: string }>(
 			`select c.status from conversations c where c.deleted_at is null and c.id = coalesce(
-			   $3::bigint, $4::bigint, (select conversation_id from whatsapp_sim_chats where agent_id = $1 and chat = $2))`,
-			[agentId, chat, last?.conversation_id ?? null, encargo?.conversation_id ?? null],
+			   $3::bigint, (select conversation_id from whatsapp_sim_chats where agent_id = $1 and chat = $2))`,
+			[agentId, chat, last?.conversation_id ?? null],
 		);
 		if (trabajo && trabajo.status !== 'open')
 			return seen(agentId, chat, last?.id ?? 0, 'El trabajo terminó: espera a que el agente vuelva a escribir.');
-		// Its encargo over: nothing to answer until the agent writes again (another encargo, a notice).
-		if (encargo && encargo.status !== 'active')
-			return seen(agentId, chat, last!.id, 'El encargo terminó: espera a que el agente vuelva a escribir.');
 		const ag = (await row<{ name: string; model: string; owner_id: number; owner: string }>(
-			`select a.name, a.model, a.person_id as owner_id, p.name as owner
+			`select a.name, coalesce(a.sim_model, a.model) as model, a.person_id as owner_id, p.name as owner
 			 from agents a join people p on p.id = a.person_id where a.id = $1`,
 			[agentId],
 		))!;
@@ -173,9 +159,6 @@ export async function tick(agentId: number, chat: string, now = Date.now()) {
 		const whatsapp = await import('./whatsapp');
 		const contact = (await whatsapp.simChats(agentId, owner)).find((c) => c.chat === chat);
 		if (!contact) return seen(agentId, chat, last?.id ?? 0, 'Ya no es uno de sus contactos: espera.');
-		const objective = encargo
-			? encargo.template.objective.replace(/\{(\w+)\}/g, (all, k: string) => encargo.params[k] ?? all)
-			: null;
 		const who = {
 			person: `una persona de Agents que ${ag.owner} tiene entre los contactos de ${ag.name}`,
 			external: `un contacto externo de ${ag.owner} (un proveedor, un cliente, alguien de fuera)`,
@@ -188,7 +171,6 @@ export async function tick(agentId: number, chat: string, now = Date.now()) {
 			'No inventes restricciones nuevas que cambien la tarea (presupuestos, topes, fechas, condiciones) salvo que estén en tu personaje.',
 			`Tu personaje: ${a.persona || 'una persona común, amable y ocupada, que responde lo justo.'}`,
 			a.goal ? `Lo que tú quieres de esta conversación: ${a.goal}` : '',
-			objective ? `El asistente te escribe por un encargo; lo que busca: ${objective}` : '',
 			'done: true cuando ahora no hace falta contestar (lo que se buscaba quedó resuelto, o ya se despidieron); entonces message va null o, si lo haría esa persona, una despedida breve. Sigues atento: si el asistente vuelve a escribir, contestas de nuevo.',
 		]
 			.filter(Boolean)

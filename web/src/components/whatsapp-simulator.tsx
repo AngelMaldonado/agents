@@ -1,9 +1,10 @@
 // Conversaciones simuladas (Angel 9-nov-2026): its owner's switch, and the simulator where they write as the
 // agent's contacts (Canales → Contactos). While on, what the agent would say by WhatsApp to a contact, in their
-// group or one to one (its encargos too), shows here instead, and what is written here reaches it the way that
-// person's message would. What it tells its owner stays real: they talk to it from their own WhatsApp. Its switch
-// and its contacts' tiles live in Configuración → General → Experimental; its chats, in the agent's Conversaciones
-// (agent-chats.tsx), where a simulated encargo opens its chat too (openSimulator).
+// group or one to one, shows here instead, and what is written here reaches it the way that
+// person's message would. What it tells its owner stays real: they talk to it from their own WhatsApp. Since
+// 11-dic-2026 it all lives in the agent's Conversaciones (agent-chats.tsx): each contact's simulated chat in the
+// same row as its real one, a «WhatsApp | Simulación» tab in its header (the switch, for the whole agent), and its
+// persona, goal and model edited right there.
 import { useEffect, useState } from 'react';
 import { api } from '@/api';
 
@@ -26,6 +27,7 @@ type Chat = {
 	actor: Actor | null;
 };
 type Actor = {
+	chat: string;
 	persona: string | null;
 	goal: string | null;
 	auto: boolean;
@@ -35,18 +37,6 @@ type Actor = {
 	/** Why it answered or kept quiet, last time. */
 	note: string | null;
 };
-export const ROLE: Record<Chat['role'], string> = {
-	person: 'Persona de Agents · su grupo',
-	external: 'Contacto · uno a uno',
-};
-export const SIMULATION_EXPLAIN =
-	'Mientras está encendido, lo que este agente le diría por WhatsApp a sus contactos (Canales → Contactos; también sus encargos) aparece aquí en vez de enviarse, y lo que escribes aquí le llega como si esa persona lo hubiera mandado. Lo que te dice a ti sí te llega a tu WhatsApp. Sus conversaciones y encargos simulados quedan marcados y separados de los reales.';
-
-/** Opens one simulated chat in the agent's Conversaciones, from anywhere: a simulated encargo, say. */
-export function openSimulator(agentId: number, chat: string) {
-	window.location.hash = `#/agent/${agentId}/whatsapp/s${chat}`;
-}
-
 export const initials = (name: string) =>
 	name
 		.split(/\s+/)
@@ -58,16 +48,21 @@ export const initials = (name: string) =>
 /** Its simulated chats (each contact switched on for it, with its last line and its AI actor), polled while shown. */
 export function useSimChats(agentId: number, enabled = true) {
 	const [chats, setChats] = useState<Chat[] | null>(null);
+	/** The model that plays its contacts; null: the agent's own. */
+	const [model, setModel] = useState<string | null>(null);
+	const [actors, setActors] = useState<Actor[] | null>(null);
 	const [error, setError] = useState('');
 	const [version, setVersion] = useState(0);
 	useEffect(() => {
 		if (!enabled) return;
 		let gone = false;
 		const load = () =>
-			api<{ chats: Chat[] }>(`/agents/${agentId}/sim`)
+			api<{ chats: Chat[]; model: string | null; actors: Actor[] }>(`/agents/${agentId}/sim`)
 				.then((r) => {
 					if (gone) return;
 					setChats(r.chats);
+					setModel(r.model);
+					setActors(r.actors);
 					setError('');
 				})
 				.catch((e) => !gone && setError((e as Error).message));
@@ -78,5 +73,5 @@ export function useSimChats(agentId: number, enabled = true) {
 			clearInterval(timer);
 		};
 	}, [agentId, enabled, version]);
-	return { chats, error, reload: () => setVersion((v) => v + 1) };
+	return { chats, model, actors, error, reload: () => setVersion((v) => v + 1) };
 }

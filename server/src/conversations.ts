@@ -89,14 +89,15 @@ const withJob = ({ req_kind, req_name, ...c }: Row): Conversation => ({
 const SELECT = `select ${COLUMNS},rk.kind as req_kind,rn.name as req_name from conversations c ${REQUESTER_JOIN}`;
 /**
  * Its conversations; with `job`, those of that trabajo. A trabajo is one conversation, so that is it alone (its
- * WhatsApp chats and encargos are listed by whatsapp-log.chats with the same filter).
+ * WhatsApp chats are listed by whatsapp-log.chats with the same filter).
  */
-export async function list(agentId: number, opts: { job?: number | null } = {}) {
+export async function list(agentId: number, opts: { job?: number | null; person?: number | null } = {}) {
 	return (
 		await rows<Row>(
 			`${SELECT} where c.agent_id=$1 and c.deleted_at is null
-			   and ($2::bigint is null or (c.id=$2 and not c.is_default)) order by c.is_default desc,c.id desc`,
-			[agentId, opts.job ?? null],
+			   and ($2::bigint is null or (c.id=$2 and not c.is_default))
+			   and ($3::bigint is null or c.person_id=$3) order by c.is_default desc,c.id desc`,
+			[agentId, opts.job ?? null, opts.person ?? null],
 		)
 	).map(withJob);
 }
@@ -231,14 +232,15 @@ export async function page(agentId: number, query: PageQuery): Promise<JobsPage<
 		at: new Date(at).toISOString(),
 	};
 }
-export async function create(agentId: number, key: unknown) {
+/** A new tab, already of whoever opens it: someone the agent is shared with sees only their own (agents.onlyTheirs). */
+export async function create(agentId: number, key: unknown, personId: number) {
 	const requestId = requestKey(key);
 	const id = await tx(async (c) => {
 		if (!(await row('select id from agents where id=$1 and deleted_at is null for update', [agentId], c)))
 			throw new Error('El agente ya no existe.');
 		const conv = await row<{ id: number }>(
-			`insert into conversations(agent_id,pi_session_id,client_key) values($1,gen_random_uuid()::text,$2) on conflict(agent_id,client_key) do update set client_key=excluded.client_key returning id`,
-			[agentId, requestId],
+			`insert into conversations(agent_id,pi_session_id,client_key,person_id) values($1,gen_random_uuid()::text,$2,$3) on conflict(agent_id,client_key) do update set client_key=excluded.client_key returning id`,
+			[agentId, requestId, personId],
 			c,
 		);
 		return conv!.id;

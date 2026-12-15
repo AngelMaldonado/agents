@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { list as listConversations } from './conversations';
 import { row, rows, exec, tx, type Exec } from './db';
 import { catalogFor } from './providers';
-import { publicTask, RUN_SELECT, INSTANCE, type Task } from './tasks';
+import { publicTask, taskFor, RUN_SELECT, INSTANCE, type Task } from './tasks';
 import type { Person } from './people';
 import * as hub from './hub';
 import { defaultHarness, validateHarness, saveRevision, type Harness } from './harnesses';
@@ -24,12 +24,6 @@ export type Agent = {
 	inactivity_hours: number;
 	/** Pagos simulados: its payments are intercepted, and it sees them as done. */
 	simulated_payments: boolean;
-	/** Conversaciones simuladas: its WhatsApp goes to the web simulator. */
-	simulated_conversations: boolean;
-	/** Modo objetivo: its trabajos go on by themselves until their objective is met. */
-	goal_mode: boolean;
-	/** Personalidad: its owner's five dials (personality.ts); null: the platform's default. */
-	personality: Record<string, number> | null;
 	/** Estilo: its preset (null: Cuby YOLO) and what its owner wrote instead (shared/souls.ts). */
 	style: string | null;
 	soul: string | null;
@@ -37,7 +31,7 @@ export type Agent = {
 };
 
 const COLS =
-	'a.id, a.person_id, a.name, a.role, a.model, a.seed, a.created_at, a.config_revision, a.harness, a.harness_image, a.inactivity_hours, a.simulated_payments, a.simulated_conversations, a.goal_mode, a.personality, a.style, a.soul, array(select s.person_id::int from agent_shares s where s.agent_id = a.id order by s.person_id) as shares';
+	'a.id, a.person_id, a.name, a.role, a.model, a.seed, a.created_at, a.config_revision, a.harness, a.harness_image, a.inactivity_hours, a.simulated_payments, a.style, a.soul, array(select s.person_id::int from agent_shares s where s.agent_id = a.id order by s.person_id) as shares';
 
 export async function visible(viewer: Person) {
 	const list = await rows<Agent & { owner: string }>(
@@ -58,7 +52,8 @@ export async function visible(viewer: Person) {
 		const t = byAgent.get(a.id);
 		// managed: made from the admin's catalog. The catalog does not exist yet (Bubble, agents #22),
 		// so no agent is managed; the sidebar already shows the mark.
-		return { ...a, managed: false, task: t ? publicTask(t) : null };
+		// Someone it is shared with: only that it works on someone else's run (tasks.othersTask).
+		return { ...a, managed: false, task: t ? taskFor(viewer, t) : null };
 	});
 }
 
@@ -205,10 +200,17 @@ export async function retire(agent: Agent) {
 	await exec('update agents set deleted_at = now() where id = $1', [agent.id]);
 }
 
-/** The agent's conversations, the current one first; each with how many runs it holds. */
-export function conversations(agentId: number, opts: { job?: number | null } = {}) {
+/** The agent's conversations, the current one first; each with how many runs it holds. `person`: only theirs. */
+export function conversations(agentId: number, opts: { job?: number | null; person?: number | null } = {}) {
 	return listConversations(agentId, opts);
 }
+
+/**
+ * Whose conversations this person sees of the agent (angel 11-dic-2026): its owner and admins, all (null);
+ * someone it is shared with, only their own.
+ */
+export const onlyTheirs = (viewer: Person, agent: Pick<Agent, 'person_id'>) =>
+	viewer.admin || viewer.id === agent.person_id ? null : viewer.id;
 
 /** Wipes the whole browser profile at the agent's next run (cookies, logins, storage). */
 export async function resetProfile(agentId: number, personId: number) {
@@ -225,8 +227,13 @@ export function pendingProfileReset(agentId: number) {
 	);
 }
 
-export async function tasksOf(agentId: number) {
-	return (await rows<Task>(`select ${RUN_SELECT} where r.agent_id = $1 order by r.id desc limit 50`, [agentId])).map(
-		publicTask,
-	);
+export async function tasksOf(agentId: number, person: number | null = null) {
+	return (
+		await rows<Task>(
+			`select ${RUN_SELECT} where r.agent_id = $1
+			   and ($2::bigint is null or exists (select 1 from conversations c where c.id = r.conversation_id and c.person_id = $2))
+			 order by r.id desc limit 50`,
+			[agentId, person],
+		)
+	).map(publicTask);
 }

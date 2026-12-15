@@ -34,11 +34,9 @@ import { grantedNames, resolveCredential } from './vault';
 import { quotaOf } from './people';
 import { stateMount } from './state';
 import { createDelivery, startDelivery, notify } from './channels';
-import * as delegations from './delegations';
 import * as flows from './flows';
 import * as simCard from './simulated-card';
 import * as lessons from './lessons';
-import { personalitySection, type Personality } from './personality';
 import * as jobs from './jobs';
 import { requestRoute, startPrompt, filesFor, render, receive } from './inbox';
 import * as whatsapp from './whatsapp';
@@ -91,6 +89,10 @@ export type Task = {
 	ended_at: number | null;
 	requested_by: number | null;
 	requested_by_name: string | null; // someone it is shared with; null: its owner
+	/** What started its trabajo (its conversation's origin: cron, hook, whatsapp…; null: the web). */
+	origin: string | null;
+	/** Whose conversation it runs in (someone it is shared with sees only their own: seesRun). */
+	conversation_person_id: number | null;
 };
 
 /** browser: Chrome only, no pi, for the owner to sign in and save payment methods in the profile. */
@@ -139,6 +141,8 @@ const personQueue = (personId: number) => `person:${personId}`;
 /** `select ${RUN_SELECT} where ...`: a run as the API shows it, with the message that started it. */
 export const RUN_SELECT = `r.id, r.agent_id, r.person_id, r.model, r.status, r.state, r.kind, r.container_id, r.workflow_id,
 	r.priority, r.cost, r.tokens, r.end_reason, r.answer, r.conversation_id, r.created_at, r.started_at, r.ended_at, r.definition,
+	(select c.origin from conversations c where c.id = r.conversation_id) as origin,
+	(select c.person_id::int from conversations c where c.id = r.conversation_id) as conversation_person_id,
 	coalesce((select m.text from messages m where m.run_id = r.id and m.routed_as = 'new_run' order by m.id limit 1), '') as prompt,
 	(select case when m.source in ('web', 'whatsapp') and m.person_id is distinct from r.person_id then m.person_id end from messages m where m.run_id = r.id and m.routed_as = 'new_run' order by m.id limit 1)::int as requested_by,
 	(select p.name from people p where p.id = (select case when m.source in ('web', 'whatsapp') and m.person_id is distinct from r.person_id then m.person_id end from messages m where m.run_id = r.id and m.routed_as = 'new_run' order by m.id limit 1)) as requested_by_name
@@ -204,22 +208,31 @@ export const FILE_TYPE_SQL = `case
  */
 export async function artifactsPage(
 	agentId: number,
-	opts: { limit: number; type?: FileType | null; before?: number | null; q?: string | null },
+	opts: {
+		limit: number;
+		type?: FileType | null;
+		before?: number | null;
+		q?: string | null;
+		/** Only those of this person's conversations (someone it is shared with). */
+		person?: number | null;
+	},
 ): Promise<AgentFilesResponse> {
 	const q = opts.q?.trim().slice(0, 200) || null;
+	const theirs = `($PERSON::bigint is null or exists (select 1 from conversations c where c.id = r.conversation_id and c.person_id = $PERSON))`;
 	const files = await rows<AgentFile>(
 		`select * from (select f.id, f.name, f.mime, f.size, f.run_id, f.created_at, ${FILE_TYPE_SQL} as type
-		   from files f join runs r on r.id = f.run_id where r.agent_id = $1 and f.direction = 'out') f
+		   from files f join runs r on r.id = f.run_id where r.agent_id = $1 and f.direction = 'out'
+		     and ${theirs.replaceAll('$PERSON', '$6')}) f
 		 where ($2::text is null or f.type = $2) and ($3::bigint is null or f.id < $3)
 		   and ($5::text is null or strpos(lesson_text(f.name), lesson_text($5)) > 0)
 		 order by f.id desc limit $4`,
-		[agentId, opts.type ?? null, opts.before ?? null, opts.limit + 1, q],
+		[agentId, opts.type ?? null, opts.before ?? null, opts.limit + 1, q, opts.person ?? null],
 	);
 	const byType = await rows<{ type: FileType; n: number }>(
 		`select ${FILE_TYPE_SQL} as type, count(*)::int as n from files f join runs r on r.id = f.run_id
-		 where r.agent_id = $1 and f.direction = 'out'
+		 where r.agent_id = $1 and f.direction = 'out' and ${theirs.replaceAll('$PERSON', '$3')}
 		   and ($2::text is null or strpos(lesson_text(f.name), lesson_text($2)) > 0) group by 1`,
-		[agentId, q],
+		[agentId, q, opts.person ?? null],
 	);
 	const counts = Object.fromEntries([...FILE_TYPES, 'all'].map((t) => [t, 0])) as AgentFilesResponse['counts'];
 	for (const t of byType) {
@@ -263,11 +276,59 @@ export function publicTask(t: Task) {
 	};
 }
 
+/**
+ * Who sees a run whole (angel 11-dic-2026): its agent's owner and admins, all of its runs; someone it is shared
+ * with, only the runs of their own conversations. Of the others, othersTask.
+ */
+export function seesRun(
+	viewer: { id: number; admin?: boolean },
+	t: Pick<Task, 'person_id' | 'conversation_person_id'>,
+) {
+	return !!viewer.admin || viewer.id === t.person_id || viewer.id === t.conversation_person_id;
+}
+
+/**
+ * Someone else's run, for whoever the agent is shared with: only that it works, waits or ended, what started it
+ * and when (their chat says «Ocupado», or the scheduled callout). Not what it was asked, did or answered, nor
+ * which conversation: they cannot open it.
+ */
+export function othersTask(t: Task) {
+	const p = publicTask(t);
+	return {
+		...p,
+		prompt: '',
+		answer: null,
+		end_reason: null,
+		cost: 0,
+		tokens: 0,
+		model: '',
+		definition: null,
+		control: false,
+		controller: null,
+		conversation_id: null as unknown as number,
+		conversation_person_id: null,
+	};
+}
+
+/** Each viewer's view of a run: whole (seesRun) or othersTask. */
+export function taskFor(viewer: { id: number; admin?: boolean }, t: Task) {
+	return seesRun(viewer, t) ? publicTask(t) : othersTask(t);
+}
+
 // ---------- writes that the UI sees ----------
 
 async function publishTask(id: number) {
 	const t = await getTask(id);
-	if (t) hub.publish(t.person_id, { t: 'task', task: publicTask(t) });
+	if (t) {
+		hub.runPerson(t.id, t.conversation_person_id);
+		hub.publishTask(
+			t.person_id,
+			t.agent_id,
+			t.id,
+			{ t: 'task', task: publicTask(t) },
+			{ t: 'task', task: othersTask(t) },
+		);
+	}
 	return t;
 }
 
@@ -694,8 +755,6 @@ async function sandboxRunFn(runId: number) {
 	if (delivery) await startDelivery(delivery);
 	// After the existing steps, so replaying an older workflow keeps its order.
 	if (status) await DBOS.runStep(() => whatsapp.onRun(runId, status as 'done'), { name: 'whatsapp' });
-	// Modo objetivo: a trabajo with a list goes on by itself (or sleeps on what will wake it, or stalls).
-	if (status) await DBOS.runStep(() => flows.afterRun(runId), { name: 'goal' });
 }
 const sandboxRun = DBOS.registerWorkflow(sandboxRunFn, { name: 'sandboxRun' });
 
@@ -1158,10 +1217,6 @@ export async function attach(cred: { token?: string; session?: string }, sup: Su
 						systemPrompt(
 							{
 								...agent,
-								// The switch is live (not frozen in its definition): its owner may turn it on any time.
-								goal_mode: !!(
-									await row<{ on: boolean }>('select goal_mode as on from agents where id = $1', [t.agent_id])
-								)?.on,
 								// Its assigned card, as the agent knows it (never the full number).
 								card: card ? simCard.cardLine(card) : null,
 								// Its notices' limits, as configured now (only when it can send them).
@@ -1180,13 +1235,6 @@ export async function attach(cred: { token?: string; session?: string }, sup: Su
 								)),
 								// Its trabajo's playbook (its Aprendizajes, chosen for this trabajo).
 								playbook: lessons.playbookSection(await lessons.playbookFor(conv.id)),
-								traits: personalitySection(
-									(
-										await row<{ p: Personality | null }>('select personality as p from agents where id = $1', [
-											t.agent_id,
-										])
-									)?.p,
-								),
 							},
 							sites,
 							granted,
@@ -1531,21 +1579,6 @@ function onSupervisor(l: Live, raw: string) {
 					});
 				}
 				l.sup?.send(JSON.stringify({ t: 'memory_res', id: msg.id, result }));
-				break;
-			}
-			case 'delegation': {
-				// delegation_start/status/message/cancel: the server checks and runs the encargo.
-				const op = String(msg.op ?? '');
-				const result = await delegations.handle(ref.id, op, (msg.args ?? {}) as Record<string, unknown>);
-				if (op !== 'status')
-					await event(ref, 'system', {
-						message: result.ok
-							? op === 'start'
-								? `Lanzó el encargo #${result.id} con ${result.contacto}.`
-								: `Encargo #${result.id}: ${op === 'cancel' ? 'cancelado' : 'instrucción enviada'}.`
-							: `Encargo (${op}) no se pudo: ${result.error}`,
-					});
-				l.sup?.send(JSON.stringify({ t: 'delegation_res', id: msg.id, result }));
 				break;
 			}
 			case 'mcp_request': {
@@ -2279,7 +2312,7 @@ export async function steer(taskId: number, text: string, kind: 'steer' | 'follo
 
 type Queued = {
 	id: number;
-	source: 'web' | 'hook' | 'cron' | 'whatsapp' | 'delegation' | 'flow';
+	source: 'web' | 'hook' | 'cron' | 'whatsapp' | 'flow';
 	sender: string | null;
 	schedule_name: string | null;
 	text: string;
@@ -2605,10 +2638,14 @@ export async function recover() {
 	// Reconcile only UUID identities. This closes insert/enqueue crash gaps and permits
 	// explicit guarded repair without replaying legacy queued business fixtures.
 	const queued = await rows<Task>(`select ${RUN_SELECT} where r.status='queued'`);
-	const running = await rows<RunRef & { status: Status }>(
-		"select id, person_id, agent_id, status from runs where status in ('starting', 'running', 'blocked')",
+	const running = await rows<RunRef & { status: Status; conversation_person_id: number | null }>(
+		`select id, person_id, agent_id, status,
+		   (select c.person_id::int from conversations c where c.id = r.conversation_id) as conversation_person_id
+		 from runs r where status in ('starting', 'running', 'blocked')`,
 	);
+	for (const t of queued) hub.runPerson(t.id, t.conversation_person_id);
 	for (const r of running) {
+		hub.runPerson(r.id, r.conversation_person_id);
 		const l = liveOf(r);
 		if (!l.sup)
 			waitForSupervisor(l, r.status === 'starting' ? ATTACH_MS : GRACE_MS + 30_000, 'La computadora se desconectó.');

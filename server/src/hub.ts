@@ -2,7 +2,9 @@
 //   persona:<id>  (its person) and admin (with the PIN): task updates and ~1 fps thumbnails, the gallery
 //   agente:<id>   while its agent's view is open: the full ~5 fps stream and the run's events
 //   monitor       while the Monitor page is open: containers, queue and (admins) the host
-// Who sees an agent: its owner, the people it is shared with, and admins. Frames are read-only,
+// Who sees an agent: its owner, the people it is shared with, and admins; of its runs, someone it is shared with
+// sees only those of their own conversations (angel 11-dic-2026: runPerson), and of the others only that it
+// works (publishTask's `other`): no events, thumbnails or frames. Frames are read-only,
 // except during a takeover: then the input of whoever took control reaches the browser
 // (tasks.input) and the frames go to that person only, never to an admin or a cache.
 import type { Person } from './people';
@@ -19,8 +21,9 @@ export type Viewer = {
 export const BACKLOG_BYTES = 512 * 1024;
 
 const viewers = new Set<Viewer>();
-const lastThumb = new Map<number, string>(); // agent id -> newest thumbnail message, for the gallery of late joiners
-const lastFrame = new Map<number, string>(); // agent id -> newest full frame, for whoever opens the agent
+const lastThumb = new Map<number, { taskId: number; data: string }>(); // agent id -> newest thumbnail, for late joiners
+const lastFrame = new Map<number, { taskId: number; data: string }>(); // agent id -> newest full frame, for whoever opens it
+const runPeople = new Map<number, number | null>(); // run id -> whose conversation it runs in
 const owners = new Map<number, number>(); // agent id -> owner, for the agents that have frames
 const shares = new Map<number, Set<number>>(); // agent id -> the people it is shared with
 
@@ -38,7 +41,7 @@ export const onWatchChange = (fn: typeof onWatchers) => void (onWatchers = fn);
 export function join(person: Person, send: (data: string) => void, busy: () => boolean = () => false) {
 	const v: Viewer = { person, send, watching: new Set(), monitor: false, busy };
 	viewers.add(v);
-	for (const [agentId, data] of lastThumb) if (canSee(v, owners.get(agentId)!, agentId)) send(data);
+	for (const [agentId, t] of lastThumb) if (seesRun(v, owners.get(agentId)!, agentId, t.taskId)) send(t.data);
 	return v;
 }
 
@@ -53,6 +56,19 @@ function canSee(v: Viewer, ownerId: number, agentId?: number) {
 	);
 }
 
+/** Whose conversation a run is in (tasks.publishTask, at each of its changes). */
+export function runPerson(runId: number, personId: number | null) {
+	runPeople.set(runId, personId);
+	if (runPeople.size > 5000) runPeople.delete(runPeople.keys().next().value!);
+}
+
+/** Its agent's owner and admins: all of its runs; someone it is shared with: those of their conversations. */
+function seesRun(v: Viewer, ownerId: number, agentId: number, runId: number | undefined) {
+	if (!canSee(v, ownerId, agentId)) return false;
+	if (v.person.admin || v.person.id === ownerId) return true;
+	return runId !== undefined && runPeople.get(runId) === v.person.id;
+}
+
 export const watchers = (agentId: number) => [...viewers].filter((v) => v.watching.has(agentId)).length;
 
 /** The viewer opened an agent it may see (the caller checked): its stream and events start. */
@@ -61,7 +77,7 @@ export function watch(v: Viewer, agentId: number, ownerId: number) {
 	const first = !watchers(agentId);
 	v.watching.add(agentId);
 	const f = lastFrame.get(agentId);
-	if (f) v.send(f);
+	if (f && seesRun(v, ownerId, agentId, f.taskId)) v.send(f.data);
 	if (first) onWatchers(agentId, true);
 }
 
@@ -72,11 +88,17 @@ export function unwatch(v: Viewer, agentId: number) {
 
 export const setMonitor = (v: Viewer, on: boolean) => void (v.monitor = on);
 
-/** persona + admin: what the gallery shows. */
-export function publish(ownerId: number, msg: Record<string, unknown>) {
-	const data = JSON.stringify(msg);
-	const agentId = (msg.task as { agent_id?: number } | undefined)?.agent_id;
-	for (const v of viewers) if (canSee(v, ownerId, agentId)) v.send(data);
+/** persona + admin: what the gallery shows. A run: whole to whoever sees it (seesRun), `other` to the rest. */
+export function publishTask(
+	ownerId: number,
+	agentId: number,
+	runId: number,
+	whole: Record<string, unknown>,
+	other: Record<string, unknown>,
+) {
+	const full = JSON.stringify(whole);
+	const less = JSON.stringify(other);
+	for (const v of viewers) if (canSee(v, ownerId, agentId)) v.send(seesRun(v, ownerId, agentId, runId) ? full : less);
 }
 
 /** Private maintenance progress: neither admins nor shared-agent viewers inherit it. */
@@ -85,15 +107,21 @@ export function toPerson(personId: number, msg: Record<string, unknown>) {
 	for (const v of viewers) if (v.person.id === personId) v.send(data);
 }
 
-/** agente: only those with the agent's view open. */
+/** agente: only those with the agent's view open (a run's events: only who sees that run). */
 export function toWatchers(agentId: number, ownerId: number, msg: Record<string, unknown>) {
 	const data = JSON.stringify(msg);
-	for (const v of viewers) if (v.watching.has(agentId) && canSee(v, ownerId, agentId)) v.send(data);
+	const runId = typeof msg.taskId === 'number' ? msg.taskId : undefined;
+	for (const v of viewers)
+		if (
+			v.watching.has(agentId) &&
+			(runId === undefined ? canSee(v, ownerId, agentId) : seesRun(v, ownerId, agentId, runId))
+		)
+			v.send(data);
 }
 
 // onlyPerson: during a takeover, the frames are for whoever drives.
-const allowed = (v: Viewer, ownerId: number, agentId: number, onlyPerson?: number) =>
-	onlyPerson !== undefined ? v.person.id === onlyPerson : canSee(v, ownerId, agentId);
+const allowed = (v: Viewer, ownerId: number, agentId: number, taskId: number, onlyPerson?: number) =>
+	onlyPerson !== undefined ? v.person.id === onlyPerson : seesRun(v, ownerId, agentId, taskId);
 
 export function thumb(
 	ownerId: number,
@@ -104,10 +132,10 @@ export function thumb(
 	onlyPerson?: number,
 ) {
 	const data = JSON.stringify({ t: 'thumb', taskId, agentId, jpeg, meta });
-	if (onlyPerson === undefined) lastThumb.set(agentId, data);
+	if (onlyPerson === undefined) lastThumb.set(agentId, { taskId, data });
 	owners.set(agentId, ownerId);
 	for (const v of viewers)
-		if (allowed(v, ownerId, agentId, onlyPerson) && !v.busy()) {
+		if (allowed(v, ownerId, agentId, taskId, onlyPerson) && !v.busy()) {
 			v.send(data);
 			sent.thumb += data.length;
 		}
@@ -122,10 +150,10 @@ export function frame(
 	onlyPerson?: number,
 ) {
 	const data = JSON.stringify({ t: 'frame', taskId, agentId, jpeg, meta });
-	if (onlyPerson === undefined) lastFrame.set(agentId, data);
+	if (onlyPerson === undefined) lastFrame.set(agentId, { taskId, data });
 	owners.set(agentId, ownerId);
 	for (const v of viewers)
-		if (v.watching.has(agentId) && allowed(v, ownerId, agentId, onlyPerson) && !v.busy()) {
+		if (v.watching.has(agentId) && allowed(v, ownerId, agentId, taskId, onlyPerson) && !v.busy()) {
 			v.send(data);
 			sent.frame += data.length;
 		}

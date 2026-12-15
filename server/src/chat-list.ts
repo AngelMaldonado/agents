@@ -4,19 +4,27 @@
 // state and person, searched by name; and its messages searched across all of them, accents aside.
 import { row, rows } from './db';
 import * as waLog from './whatsapp-log';
+import * as waSim from './whatsapp-sim';
 import type { Person } from './people';
 
 export type Who = { key: string; name: string };
 export type ListRow = Omit<waLog.ChatRow, 'kind' | 'role' | 'shown'> & {
-	kind: waLog.ChatRow['kind'] | 'web';
-	role: waLog.ChatRow['role'] | 'web';
+	kind: waLog.ChatRow['kind'] | 'web' | 'schedule';
+	role: waLog.ChatRow['role'] | 'web' | 'schedule';
+	/** A schedule's: its cron. */
 	shown: string;
-	channel: 'whatsapp' | 'web';
+	/** cron: one of its schedules (h:<stem>), its latest firing's trabajo in `conversation_id`. */
+	channel: 'whatsapp' | 'web' | 'cron';
 	/** Who it is with: a person of Agents (p:<id>) or a contact (t:<phone>); the Persona filter. */
 	who: Who | null;
 	/** A web conversation's id (its row id is c:<id>). */
 	conversation_id?: number;
+	/** Where it goes in the list: a contact's latest line on either side (real or simulated), so switching its
+	 * chat does not move it; else its last line's. */
+	order?: number;
 };
+/** Its place in the list (and the pages' cursor). */
+const orderOf = (r: ListRow) => r.order ?? r.last?.at ?? 0;
 export type Filter = 'all' | 'whatsapp' | 'web' | 'live' | 'sim';
 export const FILTERS: Filter[] = ['all', 'whatsapp', 'web', 'live', 'sim'];
 const PAGE = 30;
@@ -46,7 +54,10 @@ async function all(agentId: number, owner: Person, conversationId?: number): Pro
 			who: p ? { key: `p:${p.id}`, name: p.name } : { key: `t:${phone}`, name: c.name },
 		};
 	});
-	if (conversationId) return out; // A trabajo's chats are its WhatsApp ones.
+	const grouped = await withSim(agentId, owner, out, !conversationId);
+	if (conversationId) return grouped; // A trabajo's chats are its WhatsApp ones.
+	out.length = 0;
+	out.push(...grouped);
 	const web = await rows<{
 		id: number;
 		title: string | null;
@@ -92,14 +103,139 @@ async function all(agentId: number, owner: Person, conversationId?: number): Pro
 						actor: false,
 					}
 				: null,
-			encargos: 0,
 			active: c.live,
 			channel: 'web',
 			who: { key: `p:${c.person_id}`, name: c.person },
 			conversation_id: c.id,
 		});
-	return out.sort((a, b) => (b.last?.at ?? 0) - (a.last?.at ?? 0));
+	out.push(...(await scheduleRows(agentId)));
+	return out.sort((a, b) => orderOf(b) - orderOf(a));
 }
+
+const LIVE = ['queued', 'starting', 'running', 'blocked'];
+/**
+ * Its schedules at work (angel 11-dic-2026): one row per schedule once it has fired, up top when it fires, with
+ * its latest firing: it opens that trabajo, read-only (nobody writes in a scheduled trabajo; it can be stopped).
+ */
+async function scheduleRows(agentId: number): Promise<ListRow[]> {
+	const channels = await import('./channels');
+	const [list, fired] = await Promise.all([channels.schedulesIfRunning(agentId), channels.scheduleRuns(agentId, 1)]);
+	const out: ListRow[] = [];
+	for (const s of list) {
+		const stem = s.name.slice(s.name.lastIndexOf(':') + 1).split('.')[0];
+		const f = fired.get(stem)?.[0];
+		if (!f?.conversation_id) continue;
+		const live = LIVE.includes(f.status);
+		const text =
+			f.status === 'blocked'
+				? 'Espera tu respuesta'
+				: live
+					? 'Trabajando…'
+					: f.status === 'done'
+						? f.answer?.trim() || 'Terminó'
+						: f.status === 'cancelled'
+							? 'Se detuvo'
+							: 'No pudo terminar';
+		out.push({
+			id: `h:${stem}`,
+			kind: 'schedule',
+			role: 'schedule',
+			name: s.message.split('\n')[0].trim().slice(0, 120) || 'Horario',
+			shown: s.cron,
+			simulated: false,
+			count: 0,
+			// Its answer's links as their words (the list shows plain text).
+			last: {
+				direction: 'out',
+				author: '',
+				text: text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').slice(0, 300),
+				at: f.at,
+				actor: false,
+			},
+			active: live,
+			channel: 'cron',
+			who: null,
+			conversation_id: f.conversation_id,
+		});
+	}
+	return out;
+}
+
+/**
+ * Simulación junto a los reales (angel 11-dic-2026): a contact's real and simulated chats are one row (its id
+ * without the s), and the row shows the side its chat's switch picks (per chat, by its contact's phone). Simulated:
+ * its simulated side (its last line, `simulated`). Real: its real side. Its contacts with no chat yet are listed
+ * too (on their switch's side), so its owner can open them and switch them. A simulated chat whose contact is gone
+ * stays while simulated. Its owner's group and web conversations have no simulated side.
+ */
+async function withSim(agentId: number, owner: Person, rows: ListRow[], contacts: boolean): Promise<ListRow[]> {
+	const on = await waSim.phones(agentId);
+	const simulated = (id: string) => on.has(id.slice(2));
+	// Each contact's latest line, real or simulated, of any of its chats: its place whichever side shows.
+	const latest = new Map<string, number>();
+	for (const r of rows) {
+		const phone = r.id.replace(/^s?[gde]:/, '');
+		latest.set(phone, Math.max(latest.get(phone) ?? 0, r.last?.at ?? 0));
+	}
+	const real = rows.filter((r) => !r.simulated);
+	const simOf = new Map(rows.filter((r) => r.simulated).map((r) => [r.id.slice(1), r]));
+	const contact = (r: ListRow) => r.channel === 'whatsapp' && r.role !== 'owner';
+	const out: ListRow[] = real.map((r) => {
+		if (!contact(r) || !simulated(r.id)) return { ...r, simulated: false };
+		const s = simOf.get(r.id);
+		simOf.delete(r.id);
+		return { ...r, simulated: true, count: s?.count ?? 0, last: s?.last ?? null, active: s?.active ?? false };
+	});
+	for (const [id, s] of simOf) if (simulated(id)) out.push({ ...s, id });
+	// One row per contact: a phone's chats (its old group and its one to one chat, when a person of Agents became
+	// an external contact) are one, its latest line, their counts together (whatsapp-log reads them all).
+	const byPhone = new Map<string, ListRow>();
+	const merged: ListRow[] = [];
+	for (const r of out) {
+		const phone = r.id.slice(2);
+		const cur = contact(r) ? byPhone.get(phone) : undefined;
+		if (!cur) {
+			if (contact(r)) byPhone.set(phone, r);
+			merged.push(r);
+			continue;
+		}
+		const newer = (r.last?.at ?? 0) > (cur.last?.at ?? 0) ? r : cur;
+		Object.assign(cur, { ...newer, id: cur.id, count: cur.count + r.count, active: cur.active || r.active });
+	}
+	out.length = 0;
+	out.push(...merged);
+	if (contacts) {
+		const whatsapp = await import('./whatsapp');
+		for (const c of await whatsapp.simChats(agentId, owner)) {
+			const phone = c.chat.slice(2);
+			// Its row is its contact's current chat (what is written as them goes there).
+			const known = byPhone.get(phone);
+			if (known) {
+				Object.assign(known, { id: c.chat, kind: c.kind, role: c.role, name: c.name, shown: c.shown });
+				continue;
+			}
+			out.push({
+				id: c.chat,
+				kind: c.kind,
+				role: c.role,
+				name: c.name,
+				shown: c.shown,
+				simulated: on.has(phone),
+				count: 0,
+				last: null,
+				active: false,
+				channel: 'whatsapp',
+				who: { key: `t:${phone}`, name: c.name },
+			});
+		}
+	}
+	for (const r of out) if (contact(r)) r.order = latest.get(r.id.slice(2)) ?? 0;
+	return out.sort((a, b) => orderOf(b) - orderOf(a));
+}
+
+/** The same row: the same chat, or another of the same contact's (an old link, a search result in its old group). */
+const sameContact = (a: string, b: string) =>
+	a === b || (/^s?[gde]:/.test(a) && /^s?[gde]:/.test(b) && a.replace(/^s?[gde]:/, '') === b.replace(/^s?[gde]:/, ''));
 
 /** Case and accents aside, keeping each character where it was (only combining marks go, not «·»). */
 const fold = (s: string) =>
@@ -151,12 +287,12 @@ export async function list(
 	const limit = Math.min(Math.max(1, opts.limit ?? PAGE), 200);
 	const kept = rowsAll.filter(
 		(r) =>
-			(!opts.id || r.id === opts.id) &&
+			(!opts.id || sameContact(r.id, opts.id)) &&
 			passes(r, filter, opts.who) &&
 			// Its name, who it is with as a person of Agents (WhatsApp may show them by another) and a web one's title.
 			(!q || fold(`${r.name} ${r.who?.name ?? ''} ${r.channel === 'web' ? r.shown : ''}`).includes(q)),
 	);
-	const at = (r: ListRow) => r.last?.at ?? 0;
+	const at = orderOf;
 	const from = opts.before ? kept.filter((r) => at(r) < opts.before!) : kept;
 	const page = from.slice(0, limit);
 	const people = new Map<string, Who>();
@@ -208,8 +344,8 @@ export async function search(
 	const inScope = scoped ? (await all(agentId, owner)).filter((r) => passes(r, filter, opts.who)) : [];
 	const scope = scoped
 		? {
-				wa: inScope.filter((r) => r.channel === 'whatsapp' && !r.simulated).map((r) => r.id),
-				sim: inScope.filter((r) => r.simulated).map((r) => r.id.slice(1)),
+				wa: inScope.filter((r) => r.channel === 'whatsapp').map((r) => r.id),
+				sim: inScope.filter((r) => r.simulated).map((r) => r.id),
 				ownWeb: (filter === 'web' || filter === 'all') && (!opts.who || opts.who === `p:${owner.id}`),
 				web: inScope.filter((r) => r.conversation_id).map((r) => r.conversation_id!),
 			}

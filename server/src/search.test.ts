@@ -65,21 +65,37 @@ beforeAll(async () => {
 	// Beto shares his agent with Ana; Carla's stays hers. The admin owns nothing and is shared nothing.
 	const { get } = await import('./agents');
 	await setShares((await get(agentIds.betos))!, [people.ana.id]);
+	// Ana's own chat with Beto's agent: hers to find (Beto's conversations are not, angel 11-dic-2026).
+	const hers = (await db.row<{ id: number }>(
+		'insert into conversations (agent_id, pi_session_id, person_id) values ($1, gen_random_uuid()::text, $2) returning id',
+		[agentIds.betos, people.ana.id],
+	))!;
+	await db.exec(
+		`insert into messages (agent_id, conversation_id, source, person_id, text) values ($1, $2, 'web', $3, $4)`,
+		[agentIds.betos, hers.id, people.ana.id, `Ana pregunta por zafiro-${tag} a betos`],
+	);
 	(globalThis as { searchTag?: string }).searchTag = tag;
 });
 
-run('search covers own and shared agents, messages and answers; never others, not even for an admin', async () => {
-	const { search } = await import('./search');
-	const tag = (globalThis as { searchTag?: string }).searchTag!;
-	const ana = await search(people.ana as never, `zafiro-${tag}`);
-	expect(new Set(ana.map((h) => h.agent_id))).toEqual(new Set([agentIds.anas, agentIds.betos]));
-	expect(new Set(ana.map((h) => h.kind))).toEqual(new Set(['message', 'answer']));
-	expect(ana.every((h) => h.snippet.toLowerCase().includes(`zafiro-${tag}`) && h.conversation_title)).toBe(true);
-	expect((await search(people.carla as never, `zafiro-${tag}`)).map((h) => h.agent_id)).toEqual([
-		agentIds.carlas,
-		agentIds.carlas,
-	]);
-	expect(await search(people.admin as never, `zafiro-${tag}`)).toEqual([]);
-	// LIKE wildcards are text, not patterns.
-	expect(await search(people.ana as never, '%%')).toEqual([]);
-});
+run(
+	'search covers own agents and own chats with shared ones, messages and answers; never others, not even for an admin',
+	async () => {
+		const { search } = await import('./search');
+		const tag = (globalThis as { searchTag?: string }).searchTag!;
+		const ana = await search(people.ana as never, `zafiro-${tag}`);
+		expect(new Set(ana.map((h) => h.agent_id))).toEqual(new Set([agentIds.anas, agentIds.betos]));
+		// Of Beto's agent, only her own chat: not Beto's message nor his answer.
+		expect(ana.filter((h) => h.agent_id === agentIds.betos).map((h) => h.snippet)).toEqual([
+			expect.stringContaining('Ana pregunta'),
+		]);
+		expect(new Set(ana.map((h) => h.kind))).toEqual(new Set(['message', 'answer']));
+		expect(ana.every((h) => h.snippet.toLowerCase().includes(`zafiro-${tag}`) && h.conversation_title)).toBe(true);
+		expect((await search(people.carla as never, `zafiro-${tag}`)).map((h) => h.agent_id)).toEqual([
+			agentIds.carlas,
+			agentIds.carlas,
+		]);
+		expect(await search(people.admin as never, `zafiro-${tag}`)).toEqual([]);
+		// LIKE wildcards are text, not patterns.
+		expect(await search(people.ana as never, '%%')).toEqual([]);
+	},
+);

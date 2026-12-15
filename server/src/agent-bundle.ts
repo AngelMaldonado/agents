@@ -1,5 +1,5 @@
 // .cubyagent (Angel 13-nov-2026): an agent as a file, to take it to another instance (dev, prod, another team's).
-// A zip with its own extension: its whole configuration (contract, model, harness, personality, style,
+// A zip with its own extension: its whole configuration (contract, model, harness, style,
 // switches), its schedules (they arrive paused), its lessons, its simulator's people, its WhatsApp contacts
 // (agent_contacts: name, phone, note), what it needs (accesses by name) and the files of its computer (~/work).
 // Never its secrets, its browser profile, its conversations or its runs. Importing it checks the file, its harness
@@ -18,9 +18,9 @@ import { DockerSandbox } from './sandbox/docker';
 import { settings } from './settings';
 import { catalogFor } from './providers';
 import { stateMount, STATE_DIR } from './state';
-import { cleanPersonality } from './personality';
 import { SOUL_CHARS, STYLES } from '../../shared/souls';
 import * as agentContacts from './agent-contacts';
+import * as waSim from './whatsapp-sim';
 import { MAX_AGENT_CONTACTS } from '../../shared/agent-contacts';
 
 export const FORMAT = 'cubyagent';
@@ -41,13 +41,14 @@ type Manifest = {
 		name: string;
 		model: string;
 		seed: string;
-		goalMode: boolean;
 		inactivityHours: number;
-		personality: Record<string, number>;
 		style: string | null;
 		whatsappNotify: boolean;
 		simulatedPayments: boolean;
-		simulatedConversations: boolean;
+		/** Its contacts whose chats are simulated (per chat since 11-dic-2026). */
+		simulatedPhones?: string[];
+		/** Before: the whole agent's switch (on: all its contacts come in simulated). */
+		simulatedConversations?: boolean;
 	};
 	includes: { schedules: number; lessons: number; contacts: number; workspace: boolean };
 };
@@ -98,16 +99,13 @@ export async function exportAgent(agent: agents.Agent, by: { id: number; name: s
 	await idle(agent.id);
 	const a = (await row<{
 		seed: string;
-		goal_mode: boolean;
 		inactivity_hours: number;
 		whatsapp_notify: boolean;
 		simulated_payments: boolean;
-		simulated_conversations: boolean;
 		state_ref: string;
-	}>(
-		'select seed, goal_mode, inactivity_hours, whatsapp_notify, simulated_payments, simulated_conversations, state_ref from agents where id = $1',
-		[agent.id],
-	))!;
+	}>('select seed, inactivity_hours, whatsapp_notify, simulated_payments, state_ref from agents where id = $1', [
+		agent.id,
+	]))!;
 	const schedules: Schedule[] = (await channels.schedulesIfRunning(agent.id)).map((s) => ({
 		cron: s.cron,
 		message: s.message,
@@ -175,13 +173,11 @@ export async function exportAgent(agent: agents.Agent, by: { id: number; name: s
 			name: agent.name,
 			model: agent.model,
 			seed: a.seed,
-			goalMode: a.goal_mode,
 			inactivityHours: a.inactivity_hours,
-			personality: (agent.personality ?? {}) as Record<string, number>,
 			style: agent.style,
 			whatsappNotify: a.whatsapp_notify,
 			simulatedPayments: a.simulated_payments,
-			simulatedConversations: a.simulated_conversations,
+			simulatedPhones: [...(await waSim.phones(agent.id))].sort(),
 		},
 		includes: {
 			schedules: schedules.length,
@@ -377,21 +373,18 @@ export async function importAgent(bytes: Uint8Array, person: { id: number }) {
 		const style = STYLES.some((s) => s.key === a.style) ? a.style : null;
 		const soul = b.soul?.trim() ? b.soul.trim().slice(0, SOUL_CHARS) : null;
 		await exec(
-			`update agents set seed = coalesce(nullif($2, ''), seed), goal_mode = $3, inactivity_hours = $4, personality = $5,
-			   style = $6, soul = $7, whatsapp_notify = $8, simulated_payments = $9, simulated_conversations = $10 where id = $1`,
+			`update agents set seed = coalesce(nullif($2, ''), seed), inactivity_hours = $3,
+			   style = $4, soul = $5, whatsapp_notify = $6, simulated_payments = $7 where id = $1`,
 			[
 				created.id,
 				String(a.seed ?? ''),
-				!!a.goalMode,
 				Number.isInteger(a.inactivityHours) && a.inactivityHours >= 1 && a.inactivityHours <= 720
 					? a.inactivityHours
 					: 24,
-				JSON.stringify(cleanPersonality(a.personality)),
 				style,
 				soul,
 				!!a.whatsappNotify,
 				!!a.simulatedPayments,
-				!!a.simulatedConversations,
 			],
 			c,
 		);
@@ -441,6 +434,18 @@ export async function importAgent(bytes: Uint8Array, person: { id: number }) {
 				c,
 			);
 		}
+		// Its simulated chats, by contact; an older bundle's switch on: all its contacts.
+		const simulated = Array.isArray(a.simulatedPhones)
+			? a.simulatedPhones.map(String)
+			: a.simulatedConversations
+				? b.requirements.contacts.map((x) => x.phone)
+				: [];
+		for (const phone of new Set(simulated.filter((x) => /^[0-9]{8,15}$/.test(x))))
+			await exec(
+				'insert into whatsapp_sim_on (agent_id, phone) values ($1, $2) on conflict do nothing',
+				[created.id, phone],
+				c,
+			);
 		// Its simulator's people (Conversaciones simuladas).
 		for (const x of b.actors)
 			if (/^[ge]:[0-9]{8,15}$/.test(String(x.chat)))

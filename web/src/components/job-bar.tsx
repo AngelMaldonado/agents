@@ -18,11 +18,8 @@ type Job = {
 	closed_at: number | null;
 	rating: -1 | 1 | null;
 	is_default: boolean;
-	/** Modo objetivo: its budget, what it spent and its turns without anyone. */
-	budget_usd?: number;
-	budget_turns?: number;
+	/** What it spent, all its turns. */
 	spent_usd?: number;
-	auto_turns?: number;
 };
 type Score = {
 	key: string;
@@ -52,8 +49,6 @@ type View = {
 	owner: boolean;
 	/** Pagos simulados is on for its agent. */
 	simulatedPayments?: boolean;
-	/** Modo objetivo is on for its agent: its trabajos go on by themselves. */
-	goalMode?: boolean;
 };
 
 /** A trabajo's state as a badge: done in green with its check, closed as an outline. */

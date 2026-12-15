@@ -1,6 +1,7 @@
-// Conversaciones simuladas (Angel 9-nov-2026): while an agent's switch is on, what it would send by WhatsApp is
-// kept here instead (out), and its owner writes as each of its contacts from the web simulator (in). whatsapp.ts
-// asks `on()` before sending and hands simulated messages in through the same paths as real ones.
+// Conversaciones simuladas (Angel 9-nov-2026): while a contact's chat is simulated (its switch, per chat since
+// 11-dic-2026), what the agent would send them by WhatsApp is kept here instead (out), and its owner writes as them
+// from the web (in). whatsapp.ts asks `on()` before sending and hands simulated messages in through the same paths
+// as real ones.
 import { row, rows, exec } from './db';
 
 export type SimFile = { name: string; mime?: string; data?: string };
@@ -11,8 +12,9 @@ export type SimMessage = {
 	author: string;
 	text: string;
 	files: string[] | null;
+	/** An old encargo's line (history: encargos are gone since 11-dic-2026). */
 	delegation_id: number | null;
-	/** The trabajo it belongs to (the agent's, or its encargo's). */
+	/** The trabajo it belongs to. */
 	conversation_id: number | null;
 	actor: boolean;
 	created_at: number;
@@ -24,17 +26,43 @@ export type SimMessage = {
  */
 export const CHAT = /^[ge]:[0-9]{8,15}$/;
 
-/** Its switch is on: its WhatsApp goes to the simulator. */
-export async function on(agentId: number) {
-	return !!(await row('select 1 from agents where id = $1 and simulated_conversations', [agentId]));
+/** A chat's contact (g:, e:, the s of a view, old d:): its phone, the switch's key. */
+const phoneOf = (chat: string) => chat.replace(/^s?[ged]:/, '');
+
+/** The chat is simulated (angel 11-dic-2026: per chat, by its contact): what goes to it stays in the simulator. */
+export async function on(agentId: number, chat: string) {
+	return !!(await row('select 1 from whatsapp_sim_on where agent_id = $1 and phone = $2', [agentId, phoneOf(chat)]));
 }
 
-export async function setOn(agentId: number, value: boolean) {
-	await exec('update agents set simulated_conversations = $2 where id = $1', [agentId, value]);
+export async function setOn(agentId: number, chat: string, value: boolean) {
+	if (value)
+		await exec('insert into whatsapp_sim_on (agent_id, phone) values ($1, $2) on conflict do nothing', [
+			agentId,
+			phoneOf(chat),
+		]);
+	else await exec('delete from whatsapp_sim_on where agent_id = $1 and phone = $2', [agentId, phoneOf(chat)]);
+}
+
+/** The phones of its simulated contacts. */
+export async function phones(agentId: number) {
+	return new Set(
+		(await rows<{ phone: string }>('select phone from whatsapp_sim_on where agent_id = $1', [agentId])).map(
+			(r) => r.phone,
+		),
+	);
+}
+
+/** The model that plays its contacts (null: the agent's own). */
+export async function model(agentId: number) {
+	return (await row<{ m: string | null }>('select sim_model as m from agents where id = $1', [agentId]))?.m ?? null;
+}
+
+export async function setModel(agentId: number, value: string | null) {
+	await exec('update agents set sim_model = $2 where id = $1', [agentId, value]);
 }
 
 /**
- * What the agent (or its encargo) says to a simulated chat: kept, never sent. `conversationId`, when given, is
+ * What the agent says to a simulated chat: kept, never sent. `conversationId`, when given, is
  * where the chat's next message goes (like a group's last conversation). Returns ids like the real senders.
  */
 export async function out(
@@ -43,13 +71,12 @@ export async function out(
 	author: string,
 	text: string,
 	files: SimFile[] = [],
-	opts: { conversationId?: number | null; delegationId?: number | null } = {},
+	opts: { conversationId?: number | null } = {},
 ): Promise<string[]> {
 	if (!CHAT.test(chat)) throw new Error(`Chat simulado inválido: ${chat}`);
 	const m = (await row<{ id: number }>(
-		`insert into whatsapp_sim_messages (agent_id, chat, direction, author, text, files, delegation_id, conversation_id)
-		 values ($1, $2, 'out', $3, $4, $5, $6, coalesce($7,
-		   (select conversation_id from delegations where id = $6),
+		`insert into whatsapp_sim_messages (agent_id, chat, direction, author, text, files, conversation_id)
+		 values ($1, $2, 'out', $3, $4, $5, coalesce($6,
 		   (select conversation_id from whatsapp_sim_chats where agent_id = $1 and chat = $2))) returning id`,
 		[
 			agentId,
@@ -57,7 +84,6 @@ export async function out(
 			author,
 			text,
 			files.length ? JSON.stringify(files.map((f) => f.name)) : null,
-			opts.delegationId ?? null,
 			opts.conversationId ?? null,
 		],
 	))!;
@@ -149,7 +175,7 @@ export async function last(agentId: number) {
 	);
 }
 
-/** Its earlier simulated chats, gone (a new test starts clean). Its conversations and encargos stay. */
+/** Its earlier simulated chats, gone (a new test starts clean). Its conversations stay. */
 export async function clear(agentId: number) {
 	await exec('delete from whatsapp_sim_messages where agent_id = $1', [agentId]);
 	await exec('delete from whatsapp_sim_chats where agent_id = $1', [agentId]);

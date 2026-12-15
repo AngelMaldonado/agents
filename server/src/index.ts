@@ -4,7 +4,7 @@ import { Hono, type Context } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { upgradeWebSocket, websocket, serveStatic } from 'hono/bun';
 import { existsSync } from 'node:fs';
-import { exec, migrate, row, rows } from './db';
+import { exec, migrate, row } from './db';
 import { startDbos } from './dbos';
 import * as people from './people';
 import * as agents from './agents';
@@ -55,9 +55,7 @@ import * as simCard from './simulated-card';
 import * as harnessTune from './harness-tune';
 import * as lessons from './lessons';
 import * as bundle from './agent-bundle';
-import { cleanPersonality } from './personality';
 import { SOUL_CHARS, STYLES } from '../../shared/souls';
-import * as delegations from './delegations';
 import * as flows from './flows';
 import * as jobs from './jobs';
 import * as evaluations from './evaluations';
@@ -98,7 +96,6 @@ tasks.startLostTurnWatch(); // a turn its pi lost in a restart is taken up
 tasks.startIdleComputerWatch(); // a computer nobody uses turns off (settings.computerIdleMinutes)
 await inbox.startRouter();
 whatsapp.startSleeper(); // WhatsApp groups follow lists, shares and agents; «escribiendo…» while one works
-delegations.startSweeper(); // encargos: deadlines, turns a restart left and results that did not go back
 flows.startSweeper(); // flujos: deadlines, waits that are over and steps nobody took
 jobs.startSweeper(); // trabajos: the ones without activity for the agent's hours close
 whatsapp.startDeferredSweeper(); // avisos held by the quiet hours go out at 7:00
@@ -596,11 +593,28 @@ app.get('/api/agents/:id/configuration', async (c) => {
 async function usableAgent(c: Context<Env>) {
 	return agents.usable(c.get('me'), Number(c.req.param('id')));
 }
-/** The run's agent is the person's or shared with them. */
+/** The run's agent is the person's or shared with them, and the run is theirs to see (tasks.seesRun). */
 async function usableTask(c: Context<Env>) {
 	const t = await tasks.getTask(Number(c.req.param('id')));
-	return t && (await agents.usable(c.get('me'), t.agent_id)) ? t : null;
+	return t && tasks.seesRun(c.get('me'), t) && (await agents.usable(c.get('me'), t.agent_id)) ? t : null;
 }
+
+// Someone it is shared with opens only their own conversations (angel 11-dic-2026): another's (its owner's
+// trabajos, someone else's chat) is a 404 for them, whatever they ask of it. Its owner and admins: all.
+const ownConversation = async (c: Context<Env>, next: () => Promise<void>) => {
+	const me = c.get('me');
+	const a = me && (await agents.get(Number(c.req.param('id'))));
+	if (a && agents.onlyTheirs(me, a) !== null) {
+		const conv = await row<{ person_id: number | null }>(
+			'select person_id::int from conversations where id = $1 and agent_id = $2',
+			[Number(c.req.param('conversation')), a.id],
+		);
+		if (conv && conv.person_id !== me.id) return c.json({ error: 'No existe.' }, 404);
+	}
+	await next();
+};
+app.use('/api/agents/:id/conversations/:conversation', ownConversation);
+app.use('/api/agents/:id/conversations/:conversation/*', ownConversation);
 
 async function ownAgent(c: Context<Env>) {
 	const a = await agents.get(Number(c.req.param('id')));
@@ -636,8 +650,6 @@ app.put('/api/agents/:id/simulated-payments', async (c) => {
 	return c.json({ ok: true, on });
 });
 
-// Avanzado: its personality (five dials) and its harness tuned by hand (tested in the background, applied
-// only if the test passes).
 // Estilo: how it sounds (shared/souls.ts): a preset, or its owner's own text; it applies from its next turn.
 app.put('/api/agents/:id/soul', async (c) => {
 	const a = await ownAgent(c);
@@ -648,13 +660,6 @@ app.put('/api/agents/:id/soul', async (c) => {
 	if (soul && soul.length > SOUL_CHARS) return c.json({ error: `Hasta ${SOUL_CHARS} caracteres.` }, 400);
 	await exec('update agents set style = $2, soul = $3 where id = $1', [a.id, style, soul]);
 	return c.json({ style, soul });
-});
-app.put('/api/agents/:id/personality', async (c) => {
-	const a = await ownAgent(c);
-	if (!a) return c.json({ error: 'No es tuyo.' }, 404);
-	const personality = cleanPersonality((await c.req.json().catch(() => ({})))?.personality);
-	await exec('update agents set personality = $2 where id = $1', [a.id, JSON.stringify(personality)]);
-	return c.json({ personality });
 });
 app.get('/api/agents/:id/rank', async (c) => {
 	const a = await ownAgent(c);
@@ -773,30 +778,6 @@ app.put('/api/agents/:id/simulated-card', async (c) => {
 	}
 });
 
-// Modo objetivo: its trabajos go on by themselves until their objective is met.
-app.put('/api/agents/:id/goal-mode', async (c) => {
-	const a = await ownAgent(c);
-	if (!a) return c.json({ error: 'No es tuyo.' }, 404);
-	const on = (await c.req.json().catch(() => ({})))?.on === true;
-	await exec('update agents set goal_mode = $2 where id = $1', [a.id, on]);
-	// Turned on: its open trabajos with a list go on from where they are.
-	if (on)
-		for (const t of await rows<{ id: number }>(
-			"select c.id from conversations c join flows f on f.conversation_id = c.id and f.status = 'running' where c.agent_id = $1 and c.status = 'open' and not c.is_default",
-			[a.id],
-		))
-			void flows.resume(t.id).catch((err) => console.error('reanudar trabajo:', (err as Error).message));
-	return c.json({ ok: true, on });
-});
-
-// Conversaciones simuladas: its WhatsApp goes to the simulator, where its owner writes as its contacts.
-app.put('/api/agents/:id/simulated-conversations', async (c) => {
-	const a = await ownAgent(c);
-	if (!a) return c.json({ error: 'No es tuyo.' }, 404);
-	const on = (await c.req.json().catch(() => ({})))?.on === true;
-	await waSim.setOn(a.id, on);
-	return c.json({ ok: true, on });
-});
 // Conversaciones: its WhatsApp chats (real and simulated), the latest first; ?conversation= only a trabajo's.
 app.get('/api/agents/:id/chats', async (c) => {
 	const a = await ownAgent(c);
@@ -848,7 +829,9 @@ app.get('/api/agents/:id/sim', async (c) => {
 	const last = new Map((await waSim.last(a.id)).map((m) => [m.chat, m]));
 	const actors = new Map((await waActor.list(a.id)).map((x) => [x.chat, x]));
 	return c.json({
-		on: await waSim.on(a.id),
+		model: await waSim.model(a.id),
+		// Every chat's actor, also of a chat whose contact is no longer listed (an old group of theirs).
+		actors: [...actors.values()],
 		chats: (await whatsapp.simChats(a.id, c.get('me'))).map((x) => ({
 			...x,
 			last: last.get(x.chat) ?? null,
@@ -873,6 +856,29 @@ app.post('/api/agents/:id/sim/:chat', async (c) => {
 	} catch (err) {
 		return fail(c, err);
 	}
+});
+// The model that plays its contacts, for the whole agent (null or '': the agent's own).
+app.put('/api/agents/:id/sim-model', async (c) => {
+	const a = await ownAgent(c);
+	if (!a) return c.json({ error: 'Sólo su dueño usa su simulador.' }, 403);
+	const model = String((await c.req.json().catch(() => ({})))?.model ?? '').trim() || null;
+	if (model && !(await catalogFor(c.get('me').id)).some((m) => m.id === model))
+		return c.json({ error: 'Ese modelo no está en el catálogo.' }, 400);
+	await waSim.setModel(a.id, model);
+	return c.json({ ok: true, model });
+});
+// A contact's chat goes to the simulator (on) or to their real WhatsApp (off): per chat, its group and one to one
+// chat together. Only one of its contacts' (never its owner's group).
+app.put('/api/agents/:id/sim/:chat/on', async (c) => {
+	const a = await ownAgent(c);
+	if (!a) return c.json({ error: 'Sólo su dueño usa su simulador.' }, 403);
+	const chat = c.req.param('chat');
+	if (!waSim.CHAT.test(chat)) return c.json({ error: 'Chat inválido.' }, 400);
+	if (!(await whatsapp.simChats(a.id, c.get('me'))).some((x) => x.chat.slice(2) === chat.slice(2)))
+		return c.json({ error: 'Ese no es uno de sus contactos (Canales → Contactos).' }, 400);
+	const on = (await c.req.json().catch(() => ({})))?.on === true;
+	await waSim.setOn(a.id, chat, on);
+	return c.json({ ok: true, on });
 });
 // The chat's actor: GPT plays that contact; on «auto» it answers the agent until the conversation is done.
 app.put('/api/agents/:id/sim/:chat/actor', async (c) => {
@@ -1030,7 +1036,7 @@ app.post('/api/agents/:id/copy', async (c) => {
 app.get('/api/agents/:id/tasks', async (c) => {
 	const a = await agents.seeable(c.get('me'), Number(c.req.param('id')));
 	if (!a) return c.json({ error: 'No existe.' }, 404);
-	return c.json({ tasks: await agents.tasksOf(a.id) });
+	return c.json({ tasks: await agents.tasksOf(a.id, agents.onlyTheirs(c.get('me'), a)) });
 });
 
 app.post('/api/agents/:id/tasks', async (c) => {
@@ -1055,7 +1061,7 @@ app.post('/api/agents/:id/tasks', async (c) => {
 
 async function seeableTask(c: Context<Env>) {
 	const t = await tasks.getTask(Number(c.req.param('id')));
-	return t && (await agents.seeable(c.get('me'), t.agent_id)) ? t : null;
+	return t && tasks.seesRun(c.get('me'), t) && (await agents.seeable(c.get('me'), t.agent_id)) ? t : null;
 }
 
 app.get('/api/tasks/:id', async (c) => {
@@ -1353,7 +1359,6 @@ app.get('/api/agents/:id/conversations/:conversation/job', async (c) => {
 		canManage: x.mine,
 		owner: x.a.person_id === c.get('me').id,
 		simulatedPayments: !!x.a.simulated_payments,
-		goalMode: !!x.a.goal_mode,
 	});
 });
 app.post('/api/agents/:id/conversations/:conversation/job/:op', async (c) => {
@@ -1368,11 +1373,7 @@ app.post('/api/agents/:id/conversations/:conversation/job/:op', async (c) => {
 		} else if (op === 'reopen') {
 			if (!(await jobs.reopen(x.j.id))) throw new Error('Este trabajo está abierto.');
 		} else if (op === 'goal') await jobs.setGoal(x.j.id, String(body?.goal ?? ''));
-		else if (op === 'budget') {
-			if (x.a.person_id !== c.get('me').id) throw new Error('Sólo su dueño cambia su presupuesto.');
-			await jobs.setBudget(x.j.id, body ?? {});
-			void flows.resume(x.j.id).catch((err) => console.error('reanudar trabajo:', (err as Error).message));
-		} else if (op === 'rating') {
+		else if (op === 'rating') {
 			if (x.a.person_id !== c.get('me').id) throw new Error('Sólo su dueño califica sus trabajos.');
 			await jobs.rate(x.j.id, body?.rating, body?.note);
 		} else return c.json({ error: 'Acción desconocida.' }, 400);
@@ -1437,30 +1438,6 @@ app.post('/api/agents/:id/flows/:fid/stop', async (c) => {
 	try {
 		await flows.stop(a.id, Number(c.req.param('fid')));
 		return c.json({ ok: true });
-	} catch (err) {
-		return fail(c, err);
-	}
-});
-
-// Encargos (#18): what each one of the agent's did, for its owner.
-app.get('/api/agents/:id/delegations', async (c) => {
-	const a = await ownAgent(c);
-	if (!a) return c.json({ error: 'Sólo su dueño ve los encargos del agente.' }, 403);
-	const conversation = Number(c.req.query('conversation')) || undefined;
-	return c.json({ delegations: await delegations.list(a.id, conversation) });
-});
-app.get('/api/agents/:id/delegations/:did', async (c) => {
-	const a = await ownAgent(c);
-	if (!a) return c.json({ error: 'Sólo su dueño ve los encargos del agente.' }, 403);
-	const d = await delegations.detail(a.id, Number(c.req.param('did')));
-	return d ? c.json({ delegation: d }) : c.json({ error: 'Ese encargo no existe.' }, 404);
-});
-app.post('/api/agents/:id/delegations/:did/stop', async (c) => {
-	const a = await ownAgent(c);
-	if (!a) return c.json({ error: 'Sólo su dueño detiene los encargos del agente.' }, 403);
-	try {
-		await delegations.stop(a.id, Number(c.req.param('did')));
-		return c.json({ delegation: await delegations.detail(a.id, Number(c.req.param('did'))) });
 	} catch (err) {
 		return fail(c, err);
 	}
@@ -1664,8 +1641,10 @@ app.get('/api/agents/:id/conversations', async (c) => {
 	const a = await agents.seeable(c.get('me'), Number(c.req.param('id')));
 	if (!a) return c.json({ error: 'No existe.' }, 404);
 	c.header('Cache-Control', 'private, no-store');
-	// The Trabajos table, paged or refreshed (shared/jobs.ts JobsPage): only with ?limit= or ?since=.
+	const only = agents.onlyTheirs(c.get('me'), a);
+	// The Trabajos table, paged or refreshed (shared/jobs.ts JobsPage): only with ?limit= or ?since=. Its owner's.
 	if (c.req.query('limit') !== undefined || c.req.query('since') !== undefined) {
+		if (only !== null) return c.json({ error: 'Sólo su dueño ve sus trabajos.' }, 403);
 		try {
 			return c.json(await conversations.page(a.id, c.req.query()));
 		} catch (err) {
@@ -1674,7 +1653,7 @@ app.get('/api/agents/:id/conversations', async (c) => {
 	}
 	return c.json({
 		// ?job=<id>: the conversations of that trabajo (shared/jobs.ts).
-		conversations: await agents.conversations(a.id, { job: Number(c.req.query('job')) || null }),
+		conversations: await agents.conversations(a.id, { job: Number(c.req.query('job')) || null, person: only }),
 		profileResetPending: await agents.pendingProfileReset(a.id),
 	});
 });
@@ -1686,7 +1665,7 @@ app.post('/api/agents/:id/conversations', async (c) => {
 	// The old empty POST was a destructive reset. It stays unavailable; new tabs require an explicit identity.
 	if (!body?.requestId) return c.json({ error: 'No se reinicia la conversación. Abre una nueva explícitamente.' }, 410);
 	try {
-		return c.json({ conversation: await conversations.create(a.id, body.requestId) });
+		return c.json({ conversation: await conversations.create(a.id, body.requestId, c.get('me').id) });
 	} catch (err) {
 		return fail(c, err);
 	}
@@ -1725,7 +1704,13 @@ app.get('/api/agents/:id/files', async (c) => {
 		return c.json({ error: 'Página inválida.' }, 400);
 	c.header('Cache-Control', 'private, no-store');
 	return c.json(
-		await tasks.artifactsPage(a.id, { limit, type: type as FileType | null, before, q: c.req.query('q') ?? null }),
+		await tasks.artifactsPage(a.id, {
+			limit,
+			type: type as FileType | null,
+			before,
+			q: c.req.query('q') ?? null,
+			person: agents.onlyTheirs(c.get('me'), a),
+		}),
 	);
 });
 app.delete('/api/agents/:id/conversations/:conversation', async (c) => {
@@ -1791,7 +1776,8 @@ app.post('/api/agents/:id/conversations/:conversation/messages', async (c) => {
 				// Same request, same conversation: a retry never opens a second one.
 				const h = createHash('sha256').update(`${key}:${target.id}`).digest('hex');
 				const request = `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}`;
-				const conversation = target.id === a.id ? id : (await conversations.create(target.id, request)).id;
+				const conversation =
+					target.id === a.id ? id : (await conversations.create(target.id, request, c.get('me').id)).id;
 				if (target.id !== a.id) await conversations.rename(target.id, conversation, to.text.slice(0, 80) || 'Archivos');
 				await inbox.receive(
 					{
@@ -1862,6 +1848,15 @@ app.post('/api/agents/:id/conversations/:conversation/clear', async (c) => {
 app.get('/api/agents/:id/messages/:message/files/:name', async (c) => {
 	const a = await agents.seeable(c.get('me'), Number(c.req.param('id')));
 	if (!a) return c.json({ error: 'No existe.' }, 404);
+	const only = agents.onlyTheirs(c.get('me'), a);
+	if (
+		only !== null &&
+		!(await row(
+			'select 1 from messages m join conversations c on c.id = m.conversation_id where m.id = $1 and c.person_id = $2',
+			[Number(c.req.param('message')), only],
+		))
+	)
+		return c.json({ error: 'No existe.' }, 404);
 	const f = await inbox.inboundFile(a.id, Number(c.req.param('message')), decodeURIComponent(c.req.param('name')));
 	if (!f) return c.json({ error: 'No existe.' }, 404);
 	c.header('Cache-Control', 'private, no-store');

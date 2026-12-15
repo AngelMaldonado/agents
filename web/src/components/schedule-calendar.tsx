@@ -356,7 +356,7 @@ export function ScheduleForm({
 	actions?: ReactNode;
 	/** Under the rule, before the action row (editing: its latest runs). */
 	below?: ReactNode;
-	/** What «/» offers in the message (the agent's skills, MCP servers and recipes). */
+	/** What «/» offers in the message (the agent's skills and MCP servers). */
 	commands?: SlashItem[];
 }) {
 	const selected = DateTime.fromISO(date, { zone: timezone });

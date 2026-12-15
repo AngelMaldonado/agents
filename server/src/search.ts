@@ -63,6 +63,9 @@ export async function search(viewer: Person, raw: unknown): Promise<SearchHit[]>
 		)
 		select h.kind, h.agent_id, h.conversation_id, h.run_id, h.text, h.at, ${titleSql} as conversation_title
 		from hits h join conversations c on c.id = h.conversation_id and c.deleted_at is null
+		-- A shared agent: only their own conversations (angel 11-dic-2026).
+		join agents ag on ag.id = h.agent_id
+		where ag.person_id = $1 or c.person_id = $1
 		order by h.at desc
 		limit ${LIMIT}`,
 		[viewer.id, like],

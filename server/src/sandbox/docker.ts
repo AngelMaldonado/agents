@@ -314,11 +314,11 @@ export class DockerSandbox implements SandboxProvider {
 			} as RequestInit);
 			const logs = await response.text();
 			const marker = logs.split(/\r?\n/).find((line) => line.startsWith('AGENTS_HARNESS_PROBE '));
-			// An image older than the contract does not know its newer parts (encargos, flujos, a new tool):
+			// An image older than the contract does not know its newer parts (a new tool, a new task kind):
 			// its own validation refuses the whole manifest. Said so, not as a stack trace.
 			if (!marker && /Harness: (campos no admitidos|elige herramientas del catálogo)/.test(logs))
 				throw new Error(
-					`La imagen de computadora con que se probó (${imageId.replace(/^sha256:/, '').slice(0, 12)}) es anterior a este contrato: no conoce algo de él (por ejemplo, encargos, flujos o una herramienta nueva). Hay que construir o publicar la imagen nueva (en dev: just sandbox build) y volver a probar.`,
+					`La imagen de computadora con que se probó (${imageId.replace(/^sha256:/, '').slice(0, 12)}) es anterior a este contrato: no conoce algo de él (por ejemplo, una herramienta nueva). Hay que construir o publicar la imagen nueva (en dev: just sandbox build) y volver a probar.`,
 				);
 			if (!marker) throw new Error(`La imagen no confirmó la prueba del harness: ${logs.slice(-1000)}`);
 			const report = JSON.parse(marker.slice('AGENTS_HARNESS_PROBE '.length));

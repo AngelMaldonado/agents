@@ -8,23 +8,19 @@ import '@xyflow/react/dist/style.css';
 import { ArrowLeft, Bot, Clock, Handshake, MessageCircleQuestion, Square, Users, type LucideIcon } from 'lucide-react';
 import { api, ago } from '@/api';
 import { InfoTip } from '@/WhatsApp';
-import { DelegationDetail } from '@/components/agent-delegations';
 import { useConfirm } from '@/components/confirm-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import type { FlowRecipe } from '../../../sandbox/harness';
 
 type FlowStatus = 'running' | 'done' | 'failed' | 'cancelled' | 'expired';
 type StepStatus = 'pending' | 'working' | 'waiting' | 'blocked' | 'done' | 'skipped' | 'failed' | 'removed';
+/** delegation: an old encargo's task (history: encargos are gone since 11-dic-2026). */
 type Kind = 'agent' | 'subagent' | 'delegation' | 'question' | 'wait';
-type Field = { name: string; description: string; type: 'text' | 'number' | 'boolean' };
 type Item = {
 	id: number;
 	title: string;
-	/** Its recipe's name; null for a free list. */
-	recipe: string | null;
 	conversation_id: number | null;
 	status: FlowStatus;
 	waiting_for: string | null;
@@ -44,7 +40,6 @@ type Step = {
 		instructions: string;
 		optional: boolean;
 		hours: number | null;
-		encargo: { plantilla: string; contacto: string; parametros: Record<string, string>; contexto: string } | null;
 		/** A question: what the agent wrote for its owner, and the files it sent with it. */
 		question?: string;
 		files?: string[];
@@ -52,7 +47,6 @@ type Step = {
 	status: StepStatus;
 	result: unknown;
 	note: string | null;
-	delegation_id: number | null;
 	until: string | null;
 	started_at: string | null;
 	ended_at: string | null;
@@ -62,7 +56,6 @@ type Detail = {
 	flow: {
 		id: number;
 		title: string;
-		recipe: { name: string; objective: string; produces: { list: boolean; fields: Field[] }; maxWakes: number } | null;
 		conversation_id: number | null;
 		status: FlowStatus;
 		waiting_for: string | null;
@@ -138,10 +131,9 @@ export function AgentFlows({
 			<h2 className="inline-flex items-center gap-2">
 				Tareas
 				<InfoTip label="Qué son las tareas">
-					La lista de tareas de cada trabajo de varios pasos: la escribe el agente (o la precarga una receta de su
-					contrato) y tú la editas desde el chat del trabajo. La plataforma lleva sus encargos, preguntas a ti y esperas
-					(también la respuesta de una persona), y despierta al agente cuando una tarea es suya. Cada cambio queda en su
-					historia con el motivo.
+					La lista de tareas de cada trabajo de varios pasos: la escribe el agente y tú la editas desde el chat del
+					trabajo. La plataforma lleva sus preguntas a ti y sus esperas (también la respuesta de una persona), y
+					despierta al agente cuando una tarea es suya. Cada cambio queda en su historia con el motivo.
 				</InfoTip>
 			</h2>
 			{error && (
@@ -179,8 +171,7 @@ export function AgentFlows({
 									</button>
 									<span className="muted small">
 										{' '}
-										· {f.conversation_id ? `trabajo #${f.conversation_id} · ` : ''}
-										{f.recipe ? `receta ${f.recipe}` : 'lista libre'}
+										· {f.conversation_id ? `trabajo #${f.conversation_id}` : 'lista libre'}
 									</span>
 								</TableCell>
 								<TableCell>
@@ -199,9 +190,7 @@ export function AgentFlows({
 				</Table>
 			) : (
 				<p className="muted">
-					Este agente todavía no tiene listas de tareas: las escribe cuando un trabajo tiene varios pasos. Para trabajos
-					que se repiten, pídele en el chat una receta (por ejemplo, «el carrito de la semana: cotizar en el súper y con
-					la carnicería, armarlo y preguntarme si lo compro»).
+					Este agente todavía no tiene listas de tareas: las escribe cuando un trabajo tiene varios pasos.
 				</p>
 			)}
 		</section>
@@ -209,7 +198,7 @@ export function AgentFlows({
 }
 
 /** One step as a node: its kind, title and state; it pulses while it is under way. */
-function StepNode({ data }: NodeProps<Node<{ step: Step; selected: boolean; ideal?: boolean }>>) {
+function StepNode({ data }: NodeProps<Node<{ step: Step; selected: boolean }>>) {
 	const s = data.step;
 	const K = KIND[s.kind];
 	const live = s.status === 'working' || s.status === 'waiting';
@@ -228,7 +217,7 @@ function StepNode({ data }: NodeProps<Node<{ step: Step; selected: boolean; idea
 				</code>
 			</div>
 			<div className="truncate text-xs font-medium">{s.title}</div>
-			{!data.ideal && <div className="text-2xs">{STEP_STATUS[s.status]}</div>}
+			<div className="text-2xs">{STEP_STATUS[s.status]}</div>
 			<Handle type="source" position={Position.Right} isConnectable={false} />
 		</div>
 	);
@@ -236,11 +225,11 @@ function StepNode({ data }: NodeProps<Node<{ step: Step; selected: boolean; idea
 const nodeTypes = { step: StepNode };
 
 /** Left to right by depth (a step goes after everything it depends on), top to bottom within a column. */
-function layout(steps: Step[], selected: string | null, ideal = false) {
+function layout(steps: Step[], selected: string | null) {
 	const depth = new Map<string, number>();
 	for (const s of steps) depth.set(s.key, 1 + Math.max(-1, ...s.depends.map((d) => depth.get(d) ?? 0)));
 	const rows = new Map<number, number>();
-	const nodes: Node<{ step: Step; selected: boolean; ideal?: boolean }>[] = steps.map((s) => {
+	const nodes: Node<{ step: Step; selected: boolean }>[] = steps.map((s) => {
 		const col = depth.get(s.key)!;
 		const row = rows.get(col) ?? 0;
 		rows.set(col, row + 1);
@@ -248,7 +237,7 @@ function layout(steps: Step[], selected: string | null, ideal = false) {
 			id: s.key,
 			type: 'step',
 			position: { x: col * 230, y: row * 100 },
-			data: { step: s, selected: s.key === selected, ideal },
+			data: { step: s, selected: s.key === selected },
 		};
 	});
 	const byKey = new Map(steps.map((s) => [s.key, s]));
@@ -265,95 +254,6 @@ function layout(steps: Step[], selected: string | null, ideal = false) {
 			})),
 	);
 	return { nodes, edges };
-}
-
-/**
- * A recipe's ideal steps on the canvas (Avanzado → its workflow): the same nodes as a running list, without a
- * state; a step clicked shows what it does.
- */
-export function RecipeCanvas({ recipe }: { recipe: FlowRecipe }) {
-	const [selected, setSelected] = useState<string | null>(null);
-	const steps = useMemo(
-		() =>
-			recipe.steps.map(
-				(r, i) =>
-					({
-						id: i,
-						key: r.key,
-						title: r.title,
-						kind: r.kind,
-						depends: r.depends,
-						spec: {
-							instructions: r.instructions,
-							optional: r.optional,
-							hours: r.hours,
-							encargo: r.delegation
-								? {
-										plantilla: r.delegation.template,
-										contacto: r.delegation.contact,
-										parametros: Object.fromEntries(r.delegation.params.map((p) => [p.name, p.value])),
-										contexto: '',
-									}
-								: null,
-						},
-						status: 'pending',
-						result: null,
-						note: null,
-						delegation_id: null,
-						until: null,
-						started_at: null,
-						ended_at: null,
-					}) as Step,
-			),
-		[recipe],
-	);
-	const graph = useMemo(() => layout(steps, selected, true), [steps, selected]);
-	const step = steps.find((s) => s.key === selected) ?? null;
-	const dark = typeof document !== 'undefined' && document.documentElement.classList.contains('dark');
-	return (
-		<div className="grid min-w-0 gap-3">
-			<div
-				className="flow-canvas h-[min(62vh,620px)] min-h-[360px] min-w-0 rounded-lg border"
-				aria-label="Lienzo del workflow"
-			>
-				<ReactFlow
-					nodes={graph.nodes}
-					edges={graph.edges}
-					nodeTypes={nodeTypes}
-					onNodeClick={(_, n) => setSelected((k) => (k === n.id ? null : n.id))}
-					nodesDraggable={false}
-					nodesConnectable={false}
-					fitView
-					fitViewOptions={{ padding: 0.2 }}
-					colorMode={dark ? 'dark' : 'light'}
-					proOptions={{ hideAttribution: true }}
-				>
-					<Background />
-					<Controls showInteractive={false} />
-				</ReactFlow>
-			</div>
-			{step ? (
-				<div className="rounded-lg border p-3 text-sm">
-					<p className="flex flex-wrap items-center gap-2 font-medium">
-						{step.title}
-						<Badge variant="outline">{KIND[step.kind].label}</Badge>
-						{step.spec.optional && <Badge variant="outline">Opcional</Badge>}
-						{step.spec.hours ? <Badge variant="outline">{step.spec.hours} h</Badge> : null}
-					</p>
-					{step.spec.encargo && (
-						<p className="muted small mt-1">
-							Encargo {step.spec.encargo.plantilla}
-							{step.spec.encargo.contacto ? ` con ${step.spec.encargo.contacto}` : ''}
-						</p>
-					)}
-					{step.spec.instructions && <p className="mt-2 whitespace-pre-wrap">{step.spec.instructions}</p>}
-					{!!step.depends.length && <p className="muted small mt-2">Después de: {step.depends.join(', ')}</p>}
-				</div>
-			) : (
-				<p className="muted small">Haz clic en un paso para ver qué hace.</p>
-			)}
-		</div>
-	);
 }
 
 /** One list of tasks: its canvas, the selected task's detail, what is established and its saga. */
@@ -437,7 +337,7 @@ export function FlowDetail({
 		if (
 			!(await ask({
 				title: '¿Detener esta lista de tareas?',
-				description: 'Sus encargos en curso se cancelan y el agente deja de despertar por ella.',
+				description: 'Sus tareas abiertas se omiten y el agente deja de despertar por ella.',
 				action: 'Detener',
 				destructive: true,
 			}))
@@ -482,16 +382,13 @@ export function FlowDetail({
 							<Badge variant={FLOW_STATUS[f.status].variant}>{FLOW_STATUS[f.status].label}</Badge>
 						</h2>
 						<p className="muted small mt-1">
-							{f.recipe ? `Receta ${f.recipe.name}` : 'Lista libre'}
-							{f.conversation_id ? ` del trabajo #${f.conversation_id}` : ''} ·{' '}
+							{f.conversation_id ? `Lista del trabajo #${f.conversation_id}` : 'Lista libre'} ·{' '}
 							{f.status === 'running'
 								? f.waiting_for
 									? `espera a ${f.waiting_for}${f.waiting_since ? ` desde ${when(f.waiting_since)}` : ''}`
 									: 'trabajando'
 								: (f.end_reason ?? 'terminó')}{' '}
-							· {f.wakes}
-							{f.recipe ? ` de ${f.recipe.maxWakes}` : ''} despertares ·{' '}
-							{f.status === 'running' ? `vence ${clock(f.deadline)}` : ''}
+							· {f.wakes} despertares · {f.status === 'running' ? `vence ${clock(f.deadline)}` : ''}
 						</p>
 						{f.summary && <p className="mt-1 text-sm">{f.summary}</p>}
 					</div>
@@ -527,7 +424,6 @@ export function FlowDetail({
 				{canvas && step && (
 					<StepPanel agentId={agentId} flowId={f.id} step={step} running={f.status === 'running'} onDone={reload} />
 				)}
-				{canvas && f.status === 'done' && f.recipe && <Result fields={f.recipe.produces.fields} value={f.result} />}
 				{!bare && !!d.facts.length && (
 					<div className="text-sm">
 						<h3 className="text-sm font-medium">Ya establecido</h3>
@@ -569,7 +465,7 @@ export function FlowDetail({
 	);
 }
 
-/** A node's detail: what it was asked, what it got; its encargo's conversation; a question's answer box. */
+/** A node's detail: what it was asked, what it got; a question's answer box. */
 function StepPanel({
 	agentId,
 	flowId,
@@ -623,16 +519,6 @@ function StepPanel({
 					{step.spec.question ? `Lo que el agente debía preguntar: ${step.spec.instructions}` : step.spec.instructions}
 				</p>
 			)}
-			{step.spec.encargo && (
-				<p className="muted small">
-					Encargo «{step.spec.encargo.plantilla}» con {step.spec.encargo.contacto || '(contacto por elegir)'}
-					{Object.keys(step.spec.encargo.parametros).length
-						? ` · ${Object.entries(step.spec.encargo.parametros)
-								.map(([k, v]) => `${k}: ${v}`)
-								.join(' · ')}`
-						: ''}
-				</p>
-			)}
 			{step.note && <p className="muted small">{step.note}</p>}
 			{step.result !== null && step.result !== undefined && (
 				<pre className="max-h-48 overflow-auto rounded bg-muted/50 p-2 text-2xs whitespace-pre-wrap break-words">
@@ -662,41 +548,6 @@ function StepPanel({
 					)}
 				</div>
 			)}
-			{step.delegation_id && <DelegationDetail agentId={agentId} id={step.delegation_id} />}
-		</div>
-	);
-}
-
-/** What the flow produced, in its recipe's fields. */
-function Result({ fields, value }: { fields: Field[]; value: unknown }) {
-	const list = (Array.isArray(value) ? value : value ? [value] : []) as Record<string, unknown>[];
-	const show = (v: unknown) =>
-		v === null || v === undefined ? '—' : typeof v === 'boolean' ? (v ? 'Sí' : 'No') : String(v);
-	return (
-		<div className="grid min-w-0 gap-1">
-			<h3 className="text-sm font-medium">Resultado</h3>
-			<Table>
-				<TableHeader>
-					<TableRow>
-						{fields.map((f) => (
-							<TableHead key={f.name} title={f.description}>
-								{f.name}
-							</TableHead>
-						))}
-					</TableRow>
-				</TableHeader>
-				<TableBody>
-					{list.map((r, i) => (
-						<TableRow key={i}>
-							{fields.map((f) => (
-								<TableCell key={f.name} className={f.type === 'number' ? 'tabular-nums' : ''}>
-									{show(r?.[f.name])}
-								</TableCell>
-							))}
-						</TableRow>
-					))}
-				</TableBody>
-			</Table>
 		</div>
 	);
 }

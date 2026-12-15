@@ -1,6 +1,6 @@
 // Evaluaciones (Angel 5-nov-2026): another agent judges each trabajo that ends, with the rubric of the
 // contract (sandbox/harness.ts RUBRIC, weighed by the owner). The platform measures what can be measured
-// (time, turns, help asked, takeovers, tool errors, tokens, encargos, files) and the evaluator, a model of
+// (time, turns, help asked, takeovers, tool errors, tokens, lists, files) and the evaluator, a model of
 // its own with no stake in the work, judges the rest from the evidence: what the agent says of itself is
 // not evidence. It reads, never writes; its scores cite what they rest on.
 import { row, rows, exec } from './db';
@@ -99,13 +99,6 @@ export async function metrics(conversationId: number) {
 		"select count(*)::int as n from messages where conversation_id = $1 and source in ('web', 'whatsapp') and person_id is not null",
 		[conversationId],
 	))!.n;
-	const d = (await row<Record<string, number>>(
-		`select count(*)::int as delegations, coalesce(sum(sent), 0)::int as delegation_messages,
-		   count(*) filter (where status = 'done')::int as delegations_done,
-		   (select count(*)::int from delegation_messages m join delegations x on x.id = m.delegation_id where x.conversation_id = $1 and m.role = 'agent') as escalations_answered
-		 from delegations where conversation_id = $1`,
-		[conversationId],
-	))!;
 	const flows = await rows<{ status: string }>('select status from flows where conversation_id = $1', [conversationId]);
 	const files = (await row<{ n: number }>(
 		"select count(*)::int as n from files where direction = 'out' and run_id = any($1::bigint[])",
@@ -121,7 +114,6 @@ export async function metrics(conversationId: number) {
 		cost: Math.round(runs.reduce((s, r) => s + Number(r.cost ?? 0), 0) * 10000) / 10000,
 		messages_from_people: people,
 		...ev,
-		...d,
 		flows: flows.length,
 		flows_done: flows.filter((f) => f.status === 'done').length,
 		files_delivered: files,
@@ -190,11 +182,6 @@ async function evidence(conversationId: number, m: Awaited<ReturnType<typeof met
 		'select e.flow_id, e.at, e.text from flow_events e join flows f on f.id = e.flow_id where f.conversation_id = $1 order by e.id limit 60',
 		[conversationId],
 	);
-	const talks = await rows<{ id: number; contact: string; role: string; text: string }>(
-		`select d.id, d.contact, m.role, m.text from delegation_messages m join delegations d on d.id = m.delegation_id
-		 where d.conversation_id = $1 order by m.id limit 40`,
-		[conversationId],
-	);
 	return [
 		`# Trabajo #${conversationId} de ${c.agent}`,
 		`Objetivo: ${c.goal ?? '(no se declaró)'}${c.title ? ` · título: ${c.title}` : ''} · vino por ${c.origin ?? 'web'}`,
@@ -235,16 +222,6 @@ async function evidence(conversationId: number, m: Awaited<ReturnType<typeof met
 		...(saga.length
 			? ['', '## Sus tareas (historia de la lista)', ...saga.map((s) => `- [${at(s.at)}] ${clip(s.text, 250)}`)]
 			: []),
-		...(talks.length
-			? [
-					'',
-					'## Sus encargos (pláticas con contactos externos)',
-					...talks.map(
-						(t) =>
-							`- Encargo #${t.id} ${t.role === 'contact' ? t.contact : t.role === 'delegate' ? 'encargo' : t.role}: ${clip(t.text, 250)}`,
-					),
-				]
-			: []),
 		'',
 		'## Notas de su dueño que tuvo en este trabajo (no las cambias)',
 		...(playbook.some((l) => l.kind === 'note')
@@ -273,9 +250,9 @@ async function evidence(conversationId: number, m: Awaited<ReturnType<typeof met
 const INSTRUCTIONS = (criteria: { key: string; name: string; description: string; weight: number }[]) =>
 	[
 		'Eres el evaluador independiente de un trabajo que hizo un agente de IA contratado por una persona. No trabajaste en él y no tienes interés en que salga bien: juzgas con la evidencia.',
-		'- Lo que el agente dice de sí mismo (su resumen, sus respuestas) no es evidencia: compruébalo contra lo medido, los turnos, los errores, los flujos y los encargos.',
+		'- Lo que el agente dice de sí mismo (su resumen, sus respuestas) no es evidencia: compruébalo contra lo medido, los turnos, los errores y sus tareas.',
 		'- Califica cada criterio de 0 a 4: 0 muy mal, 1 mal, 2 regular, 3 bien, 4 excelente. null sólo si de verdad no aplica a este trabajo (por ejemplo, trato con terceros sin contactos externos).',
-		'- En justification di por qué, en una o dos frases; en evidence cita de dónde sale (por ejemplo «turno #301», «encargo #2», «mensaje 10:05», «medido: takeovers 2»).',
+		'- En justification di por qué, en una o dos frases; en evidence cita de dónde sale (por ejemplo «turno #301», «mensaje 10:05», «medido: takeovers 2»).',
 		'- Sé exigente pero justo: no castigues lo que el dueño pidió ni lo que la plataforma impidió.',
 		'- comment: una o dos frases con el balance.',
 		'- suggestions: hasta 4 cambios concretos para su contrato o su configuración que habrían mejorado este trabajo; vacío si no hay.',

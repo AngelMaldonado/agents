@@ -50,7 +50,6 @@ run('own contacts: «Yo» derived, notify by name, channel switch, answers allow
 		ana,
 	]);
 	const agent = await agents.create(ana, { name: `wa-${tag}`, role: 'Cotizas material.', model });
-	await db!.exec('update agents set simulated_conversations = true where id = $1', [agent.id]);
 
 	// Its list: «Yo» first (read-only, not stored), then its contacts; E.164 in, E.164 out.
 	const ferre = digits();
@@ -64,7 +63,8 @@ run('own contacts: «Yo» derived, notify by name, channel switch, answers allow
 	await expect(contacts.add(agent, { name: 'Otra', phone: `+${ferre}` })).rejects.toThrow('ya es de');
 	await expect(contacts.add(agent, { name: 'Mía', phone: `+${mine}` })).rejects.toThrow('«Yo»');
 
-	// whatsapp_notify by name: its contact needs no contract section.
+	// whatsapp_notify by name: its contact needs no contract section (her chat simulated: it stays here).
+	await db!.exec('insert into whatsapp_sim_on (agent_id, phone) values ($1, $2)', [agent.id, ferre]);
 	const conv = (await db!.row<{ id: number }>('select id from conversations where agent_id = $1', [agent.id]))!.id;
 	const runId = (await db!.row<{ id: number }>(
 		`insert into runs (agent_id, person_id, conversation_id, workflow_id, model, status) values ($1,$2,$3,$4,$5,'running') returning id`,

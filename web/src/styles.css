@@ -637,7 +637,7 @@
 		@apply flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-[0.5625rem] font-medium;
 	}
 	/* A trabajo's page, like a card opened in Notion or Trello: the objective as its title, its properties, a
-	   description with the long text, its to-dos; then its flow, conversations and encargos. */
+	   description with the long text, its to-dos; then its flow and conversations. */
 	.job-page {
 		@apply flex w-full min-w-0 flex-col gap-8 pb-12;
 	}
@@ -686,13 +686,8 @@
 	.job-desc ul {
 		@apply mt-1 list-disc space-y-1 pl-5;
 	}
-	/* An encargo as a chat, like its WhatsApp: ours on the right, the contact on the left, notes in the middle. */
-	.encargo {
-		@apply flex min-w-0 flex-col gap-3;
-	}
-	.encargo-head {
-		@apply flex min-w-0 items-center gap-3 border-b pb-3;
-	}
+	/* A chat, like its WhatsApp (Conversaciones): ours on the right, the contact on the left, notes in the middle.
+	   Its classes kept the name of the encargos it was first drawn for. */
 	.encargo-avatar {
 		@apply flex size-10 shrink-0 items-center justify-center rounded-full bg-primary/15 text-sm font-semibold text-primary;
 	}
@@ -701,33 +696,6 @@
 	}
 	.encargo-row.is-grouped .encargo-avatar.is-small {
 		@apply bg-transparent;
-	}
-	.encargo-name {
-		@apply flex min-w-0 items-center gap-2 text-sm font-semibold;
-	}
-	.encargo-sub {
-		@apply truncate text-xs text-muted-foreground;
-	}
-	/* Its parts as quick accesses; one slides in over the list, with a way back. */
-	.encargo-parts {
-		@apply grid gap-2;
-	}
-	.encargo-parts .job-hub-conv:hover .job-eval-arrow,
-	.encargo-parts .job-hub-conv:focus-visible .job-eval-arrow {
-		@apply translate-x-0.5 text-foreground;
-	}
-	.encargo-part {
-		@apply flex min-w-0 flex-col gap-3;
-	}
-	.encargo-part-head {
-		@apply flex min-w-0 items-center gap-2;
-	}
-	.encargo-text {
-		@apply rounded-card border bg-card px-4 py-3 text-sm break-words whitespace-pre-wrap;
-	}
-	.encargo-thread {
-		@apply flex max-h-[min(60vh,40rem)] min-h-48 min-w-0 flex-col gap-1 overflow-y-auto rounded-card border p-3 sm:p-4;
-		background: color-mix(in oklab, var(--muted) 45%, var(--background));
 	}
 	.encargo-day {
 		@apply my-3 flex justify-center text-2xs font-medium text-muted-foreground first:mt-0;
@@ -799,14 +767,9 @@
 	.encargo-time {
 		@apply mt-0.5 text-right text-2xs text-muted-foreground tabular-nums;
 	}
-	.encargo-instruction,
 	.encargo-note {
 		@apply mx-auto my-2 max-w-[85%] rounded-lg px-3 py-1.5 text-center text-xs text-muted-foreground;
 	}
-	.encargo-instruction {
-		@apply border border-dashed bg-background;
-	}
-	.encargo-instruction .encargo-time,
 	.encargo-note .encargo-time {
 		@apply mt-0 inline text-2xs;
 	}
@@ -817,19 +780,11 @@
 		overflow-clip-margin: 6px;
 		transition: height 240ms cubic-bezier(0.2, 0, 0, 1);
 	}
-	/* Lists of rows inside modals: each row as wide as the modal, its long line cut with an ellipsis. */
-	.encargo-parts {
-		grid-template-columns: minmax(0, 1fr);
-	}
-	.encargo-parts > li {
-		@apply min-w-0;
-	}
 	.hub-main-link {
 		@apply py-1.5 pr-2 pl-2.5 text-sm;
 	}
 	@media (prefers-reduced-motion: reduce) {
-		.smooth-height,
-		.slide-stack-track {
+		.smooth-height {
 			transition: none;
 		}
 	}
@@ -1052,12 +1007,6 @@
 	.chats-readonly {
 		@apply border-t px-3 py-2.5 text-center text-xs text-muted-foreground;
 	}
-	.chats-composer {
-		@apply flex min-w-0 flex-wrap items-end gap-2 border-t p-3;
-	}
-	.chats-composer textarea {
-		@apply max-h-40 min-h-10 min-w-0 flex-1 resize-none;
-	}
 	.chats-sim {
 		@apply flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 border-b border-warning/30 bg-warning-soft/60 px-3 py-1.5 text-xs text-warning-on-soft;
 	}
@@ -1070,6 +1019,48 @@
 	}
 	.chats-sim-state {
 		@apply flex items-center gap-1.5 opacity-80;
+	}
+	/* «Personaje»: its title and field labels in the simulation's color (its fields and buttons: agent-chats.tsx). */
+	.chats-sim-pop [data-slot='popover-title'] {
+		@apply text-warning-on-soft;
+	}
+	.chats-sim-field {
+		@apply grid min-w-0 gap-1.5 text-xs font-medium text-warning-on-soft;
+	}
+	/* The messages and, floating over their foot, the simulated composer (they scroll behind it). */
+	.chats-body {
+		@apply relative flex min-h-0 flex-1 flex-col;
+	}
+	/* Writing as the contact: the chat's composer (designer-composer), growing with its text, over the messages
+	   (no band: only its box takes clicks); disabled-looking while the AI answers. */
+	.designer-composer-wrap.chats-sim-composer {
+		@apply pointer-events-none absolute inset-x-0 bottom-0 max-w-none pt-2;
+	}
+	.chats-sim-composer > * {
+		@apply pointer-events-auto mx-auto max-w-[48rem];
+	}
+	.chats-sim-composer .designer-composer {
+		@apply bg-card/85 shadow-lg backdrop-blur-md;
+	}
+	.chats-sim-input {
+		@apply field-sizing-content max-h-40 min-h-16;
+	}
+	.chats-sim-composer [data-locked] .chats-sim-input {
+		@apply cursor-pointer opacity-60;
+	}
+	/* A schedule's row (read-only): its clock for an avatar, its time before its latest firing's line. */
+	.encargo-avatar.is-schedule {
+		@apply bg-muted text-muted-foreground;
+	}
+	.encargo-avatar.is-schedule svg {
+		@apply size-4;
+	}
+	.chats-row-cron {
+		@apply font-medium text-foreground/80;
+	}
+	/* «Simulación», picked, wears its warning color. */
+	.chats-sim-tab[data-state='active'] {
+		@apply text-warning-on-soft;
 	}
 	/* Configuración → Avanzado: the agent as a character (its card, its skill tree, its prompt by sections). */
 	.brain-tune {
@@ -1124,75 +1115,6 @@
 	.panel > .brain-heading:first-child {
 		@apply mt-0;
 	}
-	/* Its recipes and encargo templates: tiles with a light that runs around their edge, each in its color
-	   (--glow: a recipe, the theme's; an encargo, WhatsApp's green, where it talks). */
-	.brain-workflows {
-		@apply mb-4 grid min-w-0 gap-2 @xl:grid-cols-2;
-	}
-	.brain-workflow {
-		--glow: var(--primary);
-		@apply relative isolate flex min-w-0 items-center gap-3 overflow-hidden rounded-card px-3.5 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring;
-		box-shadow: 0 0 12px -6px color-mix(in oklab, var(--glow) 35%, transparent);
-	}
-	.brain-workflow.is-encargo {
-		--glow: #25d366;
-	}
-	.brain-workflow::before {
-		@apply absolute -inset-1/2 -z-20 content-[''];
-		background: conic-gradient(
-			from 0deg,
-			transparent 0deg,
-			color-mix(in oklab, var(--glow) 55%, transparent) 80deg,
-			transparent 160deg,
-			transparent 360deg
-		);
-		animation: brain-orbit 7s linear infinite;
-	}
-	.brain-workflow.is-encargo::before {
-		animation-duration: 9s;
-		animation-direction: reverse;
-	}
-	.brain-workflow::after {
-		@apply absolute inset-[1.5px] -z-10 rounded-[calc(var(--radius-card)-1.5px)] bg-card content-[''];
-		background-image: linear-gradient(110deg, color-mix(in oklab, var(--glow) 7%, transparent), transparent 55%);
-	}
-	.brain-workflow > * {
-		@apply relative;
-	}
-	.brain-workflow:hover {
-		box-shadow: 0 0 16px -6px color-mix(in oklab, var(--glow) 50%, transparent);
-	}
-	.brain-workflow-icon {
-		@apply flex size-9 shrink-0 items-center justify-center rounded-lg;
-		color: var(--glow);
-		background: color-mix(in oklab, var(--glow) 12%, transparent);
-	}
-	.brain-workflow-icon > svg {
-		@apply size-5;
-	}
-	.brain-workflow-arrow {
-		@apply size-4 shrink-0 text-muted-foreground transition-transform;
-	}
-	.brain-workflow:hover .brain-workflow-arrow {
-		@apply translate-x-0.5;
-		color: var(--glow);
-	}
-	/* Its alias as the tools and the prompt name it: a code snippet. */
-	.brain-alias {
-		@apply rounded-sm border px-1 py-px font-mono text-xs font-medium;
-		border-color: color-mix(in oklab, var(--glow, var(--primary)) 35%, transparent);
-		background: color-mix(in oklab, var(--glow, var(--primary)) 10%, transparent);
-	}
-	@keyframes brain-orbit {
-		to {
-			transform: rotate(1turn);
-		}
-	}
-	@media (prefers-reduced-motion: reduce) {
-		.brain-workflow::before {
-			animation: none;
-		}
-	}
 	/* A section's editor: most of the screen; editing and its render, in tabs. */
 	.brain-editor-tabs {
 		@apply flex min-h-0 flex-1 flex-col gap-3;
@@ -1202,31 +1124,6 @@
 	}
 	.brain-editor-view {
 		@apply overflow-y-auto rounded-md border p-4;
-	}
-	.brain-dial {
-		@apply grid min-w-0 grid-cols-[6.5rem_4.5rem_auto_4.5rem] items-center justify-start gap-2 text-xs;
-	}
-	.brain-dial-name {
-		@apply font-medium;
-	}
-	.brain-dial-end {
-		@apply truncate text-2xs text-muted-foreground;
-	}
-	.brain-dial-end:last-child {
-		@apply text-right;
-	}
-	/* A dial: a slider with whole steps (1 to 5), its steps marked under it. */
-	.brain-slider {
-		@apply grid w-36 gap-1;
-	}
-	.brain-ticks {
-		@apply flex justify-between px-[7px];
-	}
-	.brain-ticks > span {
-		@apply size-1 rounded-full bg-muted-foreground/30;
-	}
-	.brain-ticks > span.is-on {
-		@apply bg-primary;
 	}
 	.brain-branches {
 		@apply grid min-w-0 gap-4 @xl:grid-cols-2 @4xl:grid-cols-3;
@@ -1348,22 +1245,6 @@
 	.brain-section-icon > svg {
 		@apply size-3.5;
 	}
-	/* An encargo template as a form. */
-	.brain-form {
-		@apply grid max-h-[62vh] min-w-0 gap-4 overflow-y-auto pr-1;
-	}
-	.brain-form-row {
-		@apply grid min-w-0 gap-1.5 text-sm font-medium;
-	}
-	.brain-form-inline {
-		@apply grid min-w-0 gap-3 text-sm sm:grid-cols-2;
-	}
-	.brain-form-inline > label {
-		@apply grid gap-1.5 font-medium;
-	}
-	.brain-field {
-		@apply grid min-w-0 grid-cols-[minmax(0,9rem)_7.5rem_minmax(0,1fr)_auto] items-center gap-2;
-	}
 	.brain-pre {
 		@apply max-h-[65vh] overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words;
 	}
@@ -1402,41 +1283,6 @@
 	}
 	.sim-card-icon {
 		@apply size-5 shrink-0 text-warning-on-soft;
-	}
-	.sim-tiles {
-		@apply flex min-w-0 flex-col gap-2;
-	}
-	/* Horizontal: avatar, who and their last line, when; its «IA» switch on the right. */
-	.sim-tile {
-		@apply flex min-w-0 items-stretch overflow-hidden rounded-card border border-warning/25 bg-card transition-[border-color,box-shadow] hover:border-warning/60 hover:shadow-sm;
-	}
-	.sim-tile.is-ai {
-		@apply border-warning/50;
-	}
-	.sim-tile-open {
-		@apply flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset;
-	}
-	.sim-tile-name {
-		@apply flex min-w-0 items-baseline gap-2 truncate text-sm font-medium;
-	}
-	.sim-tile-role {
-		@apply truncate text-xs font-normal text-muted-foreground;
-	}
-	.sim-tile-last {
-		@apply block truncate text-xs text-muted-foreground;
-	}
-	.sim-tile-when {
-		@apply shrink-0 self-start pt-0.5 text-xs text-muted-foreground;
-	}
-	.sim-tile-ai {
-		@apply flex shrink-0 cursor-pointer flex-row items-center gap-2.5 border-l border-warning/20 bg-warning-soft/50 px-4 text-xs font-medium text-warning-on-soft;
-	}
-	.sim-tile-ai > svg {
-		@apply size-3.5 shrink-0;
-	}
-	/* Modo objetivo: its pill. */
-	.goal-mode-pill {
-		@apply rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary;
 	}
 	/* Quick access to the rest of the trabajo: each opens its modal. */
 	.job-quick {
@@ -1517,18 +1363,6 @@
 	}
 	.job-hub-count {
 		@apply ml-1 rounded-full bg-muted px-1.5 text-2xs tabular-nums text-muted-foreground;
-	}
-	.job-hub-conv {
-		@apply flex w-full min-w-0 items-center gap-3 rounded-card border bg-card p-3 text-left transition-colors outline-none hover:border-primary/50 focus-visible:ring-2 focus-visible:ring-ring;
-	}
-	.job-hub-conv-icon {
-		@apply size-5 shrink-0 text-muted-foreground;
-	}
-	.job-hub-conv-title {
-		@apply flex min-w-0 items-center gap-2 text-sm font-medium;
-	}
-	.job-hub-conv-sub {
-		@apply block truncate text-xs text-muted-foreground;
 	}
 	.hub-files {
 		@apply grid gap-2 sm:grid-cols-2 xl:grid-cols-3;
@@ -1726,24 +1560,6 @@
 	}
 	button.harness-tile {
 		@apply transition-colors hover:border-primary/40 hover:bg-muted/50;
-	}
-	/* Two panes side by side: the list, and what opened from it; it slides left to show it and back. */
-	.slide-stack {
-		@apply min-w-0 overflow-hidden;
-	}
-	.slide-stack-track {
-		@apply flex w-[200%] items-start;
-		transition: transform 260ms cubic-bezier(0.2, 0, 0, 1);
-	}
-	.slide-stack[data-detail='true'] > .slide-stack-track {
-		transform: translateX(-50%);
-	}
-	.slide-stack-pane {
-		@apply w-1/2 min-w-0 shrink-0;
-	}
-	/* Once the slide ends, the hidden pane takes no height (the panel scrolls only what is shown). */
-	.slide-stack-hidden {
-		@apply max-h-0 overflow-hidden;
 	}
 	/* Compartir: a person's tile, checked when the agent is shared with them. */
 	button.share-tile {
@@ -2117,6 +1933,16 @@
 	}
 	.work-chat-empty h2 {
 		@apply text-base text-foreground;
+	}
+	/* A shared agent's scheduled trabajo going on (ScheduledCallout): only its clock and how long, not openable. */
+	.scheduled-callout {
+		@apply mb-2 flex items-center gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-xs text-muted-foreground;
+	}
+	.scheduled-callout svg {
+		@apply size-4 shrink-0;
+	}
+	.scheduled-callout strong {
+		@apply font-medium text-foreground tabular-nums;
 	}
 	.work-composer > p {
 		@apply mt-2;
@@ -3079,7 +2905,7 @@ html[data-sidebar-resize='drag'] {
 .flow-node {
 	@apply w-[190px] rounded-lg border bg-card px-3 py-2 text-card-foreground shadow-sm;
 }
-/* Its key, as task_update and the recipe name it: a code snippet. */
+/* Its key, as task_update names it: a code snippet. */
 .flow-node-key {
 	@apply ml-auto max-w-[6.5rem] truncate rounded-sm border border-primary/30 bg-primary/10 px-1 font-mono text-[10px] text-foreground;
 }

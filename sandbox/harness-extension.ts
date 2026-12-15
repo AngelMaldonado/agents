@@ -132,54 +132,6 @@ export default function (pi: ExtensionAPI) {
 			}),
 			execute: async (_id, p, signal) => command('agents-notify', [JSON.stringify(p)], signal, 95000),
 		});
-	if (h.tools.includes('delegations') && h.delegations?.length) {
-		const templates = h.delegations.map((t) => t.name);
-		const delegation = (op: string, p: unknown, signal?: AbortSignal) =>
-			command('agents-delegation', [op, JSON.stringify(p)], signal, 60000);
-		pi.registerTool({
-			name: 'delegation_start',
-			label: 'Lanzar encargo',
-			description: `Lanza un encargo: la plataforma conversa por WhatsApp con un contacto externo hacia el objetivo de la plantilla, con su propio contexto, y te devuelve los datos en esta conversación (los de este trabajo, juntos). Plantillas: ${templates.join(', ')}. contacto: su nombre en tus contactos (Canales → Contactos). parametros: el valor de cada {parámetro} de la plantilla. contexto (opcional): lo que el encargo debe saber de tu trabajo; lo usa para conversar y sólo le comparte al contacto lo que su objetivo y sus reglas permiten. archivos (opcional, si la plantilla lo permite): rutas relativas a ~/work (p. ej. "out/pedido.pdf"), hasta 5 de 8 MB, que el encargo le manda al contacto cuando haga falta. Devuelve el id del encargo.`,
-			parameters: Type.Object({
-				plantilla: Type.String({ minLength: 1, maxLength: 40 }),
-				contacto: Type.String({ minLength: 1, maxLength: 80 }),
-				parametros: Type.Optional(Type.Record(Type.String(), Type.String({ maxLength: 2000 }))),
-				contexto: Type.Optional(Type.String({ maxLength: 4000 })),
-				archivos: Type.Optional(Type.Array(Type.String({ maxLength: 300 }), { maxItems: 5 })),
-			}),
-			execute: async (_id, p, signal) => delegation('start', p, signal),
-		});
-		pi.registerTool({
-			name: 'delegation_status',
-			label: 'Estado de encargos',
-			description:
-				'El estado de un encargo (o de todos los de esta conversación si no das id): activo, terminado, vencido o cancelado; los datos que lleva y si espera tu respuesta.',
-			parameters: Type.Object({ id: Type.Optional(Type.Integer({ minimum: 1 })) }),
-			execute: async (_id, p, signal) => delegation('status', p, signal),
-		});
-		pi.registerTool({
-			name: 'delegation_message',
-			label: 'Instrucción a un encargo',
-			description:
-				'Le da una instrucción a un encargo activo (por ejemplo, la respuesta a lo que escaló, o un dato nuevo). No se le reenvía al contacto tal cual: el encargo decide qué decirle. archivos (opcional, si la plantilla lo permite): rutas de ~/work para que se los mande al contacto.',
-			parameters: Type.Object({
-				id: Type.Integer({ minimum: 1 }),
-				texto: Type.String({ minLength: 1, maxLength: 2000 }),
-				archivos: Type.Optional(Type.Array(Type.String({ maxLength: 300 }), { maxItems: 5 })),
-			}),
-			execute: async (_id, p, signal) => delegation('message', p, signal),
-		});
-		pi.registerTool({
-			name: 'delegation_cancel',
-			label: 'Cancelar encargo',
-			description: 'Cierra un encargo activo. despedida: un último mensaje al contacto, opcional.',
-			parameters: Type.Object({
-				id: Type.Integer({ minimum: 1 }),
-				despedida: Type.Optional(Type.String({ maxLength: 500 })),
-			}),
-			execute: async (_id, p, signal) => delegation('cancel', p, signal),
-		});
-	}
 	if (h.tools.includes('browser'))
 		pi.registerTool({
 			name: 'browser',
@@ -292,41 +244,28 @@ export default function (pi: ExtensionAPI) {
 			parameters: Type.Object({ objetivo: Type.String({ minLength: 1, maxLength: 1000 }) }),
 			execute: async (_id, p, signal) => job('goal', p, signal),
 		});
-		// Tareas: the trabajo's list, which its owner sees and edits too. The platform keeps it (encargos,
-		// questions to the owner, waits for a time or for a person's reply) and wakes the agent when it is its turn.
+		// Tareas: the trabajo's list, which its owner sees and edits too. The platform keeps it (questions to the
+		// owner, waits for a time or for a person's reply) and wakes the agent when it is its turn.
 		const tasks = async (op: string, p: unknown, signal?: AbortSignal) =>
 			process.env.AGENTS_INTERACTIVE === '1'
 				? result('En la terminal no hay un trabajo: las tareas se llevan desde el chat de trabajo.')
 				: command('agents-flow', [op, JSON.stringify(p)], signal, 60000);
-		const recipes = h.tools.includes('flows') ? (h.flows ?? []).map((r) => r.name) : [];
 		const Task = Type.Object({
 			key: Type.String({ minLength: 1, maxLength: 40 }),
 			titulo: Type.String({ minLength: 1, maxLength: 120 }),
-			tipo: Type.Optional(
-				Type.Union(['agent', 'subagent', 'delegation', 'question', 'wait'].map((k) => Type.Literal(k))),
-			),
+			tipo: Type.Optional(Type.Union(['agent', 'subagent', 'question', 'wait'].map((k) => Type.Literal(k)))),
 			depende: Type.Optional(Type.Array(Type.String({ maxLength: 40 }), { maxItems: 10 })),
 			instrucciones: Type.Optional(Type.String({ maxLength: 1000 })),
 			opcional: Type.Optional(Type.Boolean()),
 			horas: Type.Optional(Type.Integer({ minimum: 1, maximum: 168 })),
 			persona: Type.Optional(Type.String({ maxLength: 80 })),
-			encargo: Type.Optional(
-				Type.Object({
-					plantilla: Type.String({ maxLength: 40 }),
-					contacto: Type.String({ maxLength: 80 }),
-					parametros: Type.Optional(Type.Record(Type.String(), Type.String({ maxLength: 2000 }))),
-					contexto: Type.Optional(Type.String({ maxLength: 4000 })),
-				}),
-			),
 		});
 		pi.registerTool({
 			name: 'task_plan',
 			label: 'Tareas del trabajo',
-			description: `Escribe o ajusta la lista de tareas de tu trabajo (hasta 12, sin subtareas): tú y tu dueño la ven y la siguen. La primera vez la crea (agregar; o receta y parametros${recipes.length ? `: ${recipes.join(', ')}` : ', si tu contrato tiene recetas'}). Después agrega, redefine las que no empezaron o quita (quitar: claves), siempre con motivo. tipo: agent (tuya, por omisión), subagent, delegation (un encargo: plantilla, contacto, parámetros), question (a tu dueño), wait (horas; o persona: el nombre de un contacto cuya respuesta esperas, que llega a este trabajo). depende: claves de tareas que van antes. trabajo: otro de tus trabajos (por omisión, éste).`,
+			description: `Escribe o ajusta la lista de tareas de tu trabajo (hasta 12, sin subtareas): tú y tu dueño la ven y la siguen. La primera vez la crea (agregar). Después agrega, redefine las que no empezaron o quita (quitar: claves), siempre con motivo. tipo: agent (tuya, por omisión), subagent, question (a tu dueño), wait (horas; o persona: el nombre de un contacto de tu equipo cuya respuesta esperas, que llega a este trabajo). A un contacto externo le escribes tú directo (whatsapp_notify): su respuesta llega a este trabajo. depende: claves de tareas que van antes. trabajo: otro de tus trabajos (por omisión, éste).`,
 			parameters: Type.Object({
 				trabajo: Type.Optional(Type.Integer({ minimum: 1 })),
-				receta: Type.Optional(Type.String({ maxLength: 40 })),
-				parametros: Type.Optional(Type.Record(Type.String(), Type.String({ maxLength: 2000 }))),
 				titulo: Type.Optional(Type.String({ maxLength: 80 })),
 				motivo: Type.Optional(Type.String({ maxLength: 500 })),
 				agregar: Type.Optional(Type.Array(Task, { maxItems: 12 })),
@@ -338,10 +277,10 @@ export default function (pi: ExtensionAPI) {
 			name: 'task_update',
 			label: 'Registrar una tarea',
 			description:
-				'Cambia el estado de una tarea: working al empezarla, done al terminarla (con su resultado), blocked si te atoras (nota: qué la bloquea), skipped o failed. Sin tarea, en una receta: entrega su resultado en la forma de la receta cuando todas terminaron. Devuelve la tarea que te toca después.',
+				'Cambia el estado de una tarea: working al empezarla, done al terminarla (con su resultado), blocked si te atoras (nota: qué la bloquea), skipped o failed. Devuelve la tarea que te toca después.',
 			parameters: Type.Object({
 				trabajo: Type.Optional(Type.Integer({ minimum: 1 })),
-				tarea: Type.Optional(Type.String({ maxLength: 40 })),
+				tarea: Type.String({ minLength: 1, maxLength: 40 }),
 				estado: Type.Optional(
 					Type.Union(['working', 'done', 'blocked', 'skipped', 'failed'].map((k) => Type.Literal(k))),
 				),
@@ -482,11 +421,11 @@ async function subagentLaunch() {
 	const h = validateHarness(JSON.parse(process.env.AGENTS_HARNESS ?? 'null'));
 	const granted = JSON.parse(process.env.AGENTS_GRANTED_MCP ?? '[]') as string[];
 	// Without the subagents tool: a subagent never creates more. Nor does it talk to people: only the main
-	// agent sends WhatsApp notices and starts encargos. Granted MCP servers count only for --tools (their
+	// agent sends WhatsApp notices. Granted MCP servers count only for --tools (their
 	// config is in the agent's own mcp.json already).
 	const child = {
 		...h,
-		tools: h.tools.filter((t) => t !== 'subagents' && t !== 'whatsapp_notify' && t !== 'delegations' && t !== 'flows'),
+		tools: h.tools.filter((t) => t !== 'subagents' && t !== 'whatsapp_notify'),
 	};
 	const prepared = prepareHarness(
 		child,

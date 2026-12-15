@@ -32,7 +32,7 @@ beforeAll(async () => {
 run('conversations carry last_at (their latest message or run) and can be renamed and reset', async () => {
 	const conversations = await import('./conversations');
 	const principal = (await conversations.list(agentId)).find((c) => c.is_default)!;
-	const other = await conversations.create(agentId, crypto.randomUUID());
+	const other = await conversations.create(agentId, crypto.randomUUID(), personId);
 	expect(other.last_at).toBe(other.started_at);
 	await db!.exec(
 		`insert into messages (agent_id, conversation_id, source, person_id, text, received_at)
@@ -93,8 +93,8 @@ run('pins: only what the person uses; recent conversations skip empty and closed
 	expect((await pins.set(me, 'agent', agentId, true)).map((p) => [p.kind, p.ref_id])).toEqual([['agent', agentId]]);
 	await pins.set(me, 'agent', agentId, true); // twice: still one pin
 
-	const empty = await conversations.create(agentId, crypto.randomUUID());
-	const talked = await conversations.create(agentId, crypto.randomUUID());
+	const empty = await conversations.create(agentId, crypto.randomUUID(), personId);
+	const talked = await conversations.create(agentId, crypto.randomUUID(), personId);
 	await db!.exec(
 		`insert into messages (agent_id, conversation_id, source, person_id, text) values ($1, $2, 'web', $3, 'Hola')`,
 		[agentId, talked.id, personId],
@@ -120,7 +120,7 @@ run('removing a conversation hides it everywhere and keeps its data; Principal a
 	const principal = (await conversations.list(agentId)).find((c) => c.is_default)!;
 	expect(conversations.remove(agentId, principal.id)).rejects.toThrow('Principal');
 
-	const chat = await conversations.create(agentId, crypto.randomUUID());
+	const chat = await conversations.create(agentId, crypto.randomUUID(), personId);
 	await db!.exec(
 		`insert into messages (agent_id, conversation_id, source, person_id, text) values ($1, $2, 'web', $3, 'Borrar')`,
 		[agentId, chat.id, personId],

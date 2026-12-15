@@ -33,6 +33,7 @@ type Status = 'pending' | 'working' | 'waiting' | 'blocked' | 'done' | 'skipped'
 type Task = {
 	key: string;
 	title: string;
+	/** delegation: an old encargo's task (history: encargos are gone since 11-dic-2026). */
 	kind: 'agent' | 'subagent' | 'delegation' | 'question' | 'wait';
 	status: Status;
 	note: string | null;
@@ -44,7 +45,7 @@ type Task = {
 	};
 };
 type View = {
-	list: { id: number; recipe: { name: string } | null; waiting_for: string | null; simulation: boolean } | null;
+	list: { id: number; waiting_for: string | null; simulation: boolean } | null;
 	tasks: Task[];
 	canEdit: boolean;
 };
@@ -163,7 +164,6 @@ export function JobTasks({
 					{done}/{tasks.length}
 				</span>
 				<TaskMeter done={done} total={tasks.length} />
-				{v.list?.recipe && <span className="truncate text-xs text-muted-foreground">receta {v.list.recipe.name}</span>}
 				{!hub && v.list?.waiting_for && (
 					<span className="min-w-0 flex-1 truncate text-right text-xs text-muted-foreground">
 						espera a {v.list.waiting_for}

@@ -8,7 +8,7 @@ export type Settings = {
 	maxCostUsd: number; // per task, from the usage pi reports
 	blockedWaitMinutes: number; // how long a stuck agent waits for a steer before skipping
 	noticesPerDay: number; // whatsapp_notify: notices a person may get from one agent in 24 h; 0 = no cap
-	quietFrom: number; // quiet hours (platform's time zone): from this hour notices wait (and encargos do not open)…
+	quietFrom: number; // quiet hours (platform's time zone): from this hour notices wait…
 	quietTo: number; // …until this one; the same hour in both = no quiet hours
 	sandboxImage: string;
 	// openai/<model>: GPT only, no Claude. The id must exist in pi's catalog AND in CLIProxyAPI's.

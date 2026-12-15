@@ -352,7 +352,10 @@ run('explicit tabs are idempotent pi contexts; channels keep their default and m
 	const a = await agents.create(person, { name: 'Conversaciones aisladas', model: 'openai/gpt-6-sol' }),
 		main = (await agents.conversations(a.id))[0];
 	const key = crypto.randomUUID(),
-		[tab, retry] = await Promise.all([conversations.create(a.id, key), conversations.create(a.id, key)]);
+		[tab, retry] = await Promise.all([
+			conversations.create(a.id, key, person),
+			conversations.create(a.id, key, person),
+		]);
 	expect(tab.id).toBe(retry.id);
 	expect(tab.id).not.toBe(main.id);
 	expect((await agents.conversations(a.id)).length).toBe(2);
@@ -1174,290 +1177,25 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		await row('select conversation_id, text from messages where id = $1', [thanks.delivered[0].messageId]),
 	).toEqual({ conversation_id: radarRun.conversation_id, text: 'Gracias' });
 
-	// Encargos: Radar delegates a job to the ferretería (an external contact). The platform talks to them
-	// with its own context and no agent's name; their messages go to it; a question comes back at once; the
-	// results of the work's encargos come back together.
-	const delegations = await import('./delegations');
+	// Its own contacts: an external one (Ferretería), whom it writes to itself (no encargos since 11-dic-2026).
 	const { validateHarness } = await import('../../sandbox/harness');
 	const { defaultHarness } = await import('./harnesses');
-	const template = {
-		name: 'cotizar',
-		description: 'Cotiza con un contacto externo.',
-		objective: 'Cotiza {lista} con entrega el {fecha}.',
-		intro: 'Buen día, le escribo de parte de Ana.',
-		rules: ['No aceptes anticipos sin preguntar.'],
-		collect: {
-			list: true,
-			fields: [
-				{ name: 'producto', description: 'Qué', type: 'text' },
-				{ name: 'precio', description: 'Por bulto, en pesos', type: 'number' },
-			],
-		},
-		escalate: ['Si pide anticipo.'],
-		files: true,
-		maxMessages: 5,
-		maxHours: 48,
-	};
-	await exec('update agents set harness = $2 where id = $1', [
-		radar.id,
-		JSON.stringify(
-			validateHarness({
-				...defaultHarness(),
-				tools: [...defaultHarness().tools, 'delegations'],
-				delegations: [template, { ...template, name: 'avisar', files: false }],
-			}),
-		),
-	]);
 	await exec("insert into agent_contacts (agent_id, name, phone) values ($1, 'Ferretería', '524446667777')", [
 		radar.id,
 	]);
-	// The model, scripted per contact: what each turn decides, and what it was told.
-	type Turn = Awaited<ReturnType<typeof delegations.model.ask>>['value'];
-	const script: Record<string, Turn[]> = {};
-	const told: { instructions: string; transcript: string }[] = [];
-	const realAsk = delegations.model.ask;
-	delegations.model.ask = async (_p, _m, instructions, transcript) => {
-		told.push({ instructions, transcript });
-		const who = Object.keys(script).find((name) => instructions.includes(`con ${name} de parte`))!;
-		return { value: script[who].shift()!, tokens: 100 };
-	};
-	delegations.clock.now = () => noon;
 	const job = (await row<{ id: number; conversation_id: number }>(
 		`insert into runs (agent_id, person_id, conversation_id, workflow_id, model, status)
 		 values ($1, $2, $3, $4, 'openai/gpt-6-sol', 'running') returning id, conversation_id`,
-		[radar.id, ana.id, radarRun.conversation_id, `wa-delegation-${radar.id}`],
+		[radar.id, ana.id, radarRun.conversation_id, `wa-principal-${radar.id}`],
 	))!;
-	const params = { lista: '10 bultos de cemento', fecha: 'lunes' };
-	expect((await delegations.start(job.id, { plantilla: 'otra', contacto: 'Ferretería' })).error).toContain('cotizar');
-	expect((await delegations.start(job.id, { plantilla: 'cotizar', contacto: 'Ferretería' })).error).toContain(
-		'lista, fecha',
-	);
-	expect(
-		(await delegations.start(job.id, { plantilla: 'cotizar', contacto: 'Nadie', parametros: params })).error,
-	).toContain('no es uno de tus contactos');
-	expect(
-		(await delegations.start(job.id, { plantilla: 'cotizar', contacto: 'Ana', parametros: params })).error,
-	).toContain('contacto externo');
-	waSent.length = 0;
-	script['Ferretería'] = [
-		{
-			message: 'Buen día, le escribo de parte de Ana. ¿Me cotiza 10 bultos de cemento para el lunes?',
-			data: [],
-			status: 'continue',
-			question: null,
-			summary: 'Pedí precio.',
-		},
-	];
-	// The agent tells it about its work and gives it the order to send; a template without files refuses them.
-	const order = { name: 'pedido.pdf', data: Buffer.from('%PDF-1.4 pedido').toString('base64') };
-	expect(
-		(
-			await delegations.start(job.id, {
-				plantilla: 'avisar',
-				contacto: 'Ferretería',
-				parametros: params,
-				files: [order],
-			})
-		).error,
-	).toContain('no manda archivos');
-	script['Ferretería'][0].attach = ['pedido.pdf', 'otro.pdf'];
-	const a1 = await delegations.start(job.id, {
-		plantilla: 'cotizar',
-		contacto: 'Ferretería',
-		parametros: params,
-		contexto: 'En el HEB el bulto está a 210.',
-		files: [order],
-	});
-	expect(a1).toMatchObject({ ok: true, contacto: 'Ferretería', archivos: ['pedido.pdf'] });
-	await delegations.idle(a1.id as number);
-	expect(told[0].instructions).toContain('Cotiza 10 bultos de cemento con entrega el lunes.');
-	expect(told[0].instructions).toContain('En el HEB el bulto está a 210.');
-	expect(told[0].instructions).toContain('Puedes mandarle estos archivos: pedido.pdf');
-	// As it is: no agent's name, nothing added.
-	expect(waSent).toEqual([
-		{
-			jid: pubJid,
-			phone: '524446667777',
-			resolve: true,
-			text: 'Buen día, le escribo de parte de Ana. ¿Me cotiza 10 bultos de cemento para el lunes?',
-			// Only the agent's file; a name it made up is dropped.
-			files: [{ name: 'pedido.pdf', mime: 'application/pdf', data: order.data }],
-		},
-	]);
-	// One active encargo per contact; and no notices to them meanwhile.
-	expect(
-		(await delegations.start(job.id, { plantilla: 'cotizar', contacto: 'Ferretería', parametros: params })).error,
-	).toContain('ya tiene un encargo activo');
-	expect((await whatsapp.notify(job.id, { to: ['Ferretería'], text: 'Hola' }, noon)).no_enviado).toEqual([
-		{ para: 'Ferretería', motivo: expect.stringContaining('encargo activo') },
-	]);
-	// Anything they write is for the encargo, even with nobody having asked lately.
-	expect(await whatsapp.allowed({ number: pubJid, phone: '5214446667777', text: 'Buenas' })).toEqual({ allowed: true });
-	script['Ferretería'].push({
-		message: 'Déjeme confirmarlo y le aviso.',
-		data: [{ producto: 'cemento', precio: 200 }],
-		status: 'escalate',
-		question: 'Pide 50 % de anticipo, ¿lo acepto?',
-		summary: 'Cotizó a 200 y pide anticipo.',
-	});
-	waSent.length = 0;
-	expect(
-		await whatsapp.event({
-			type: 'message',
-			number: pubJid,
-			id: 'm-delegation-1',
-			phone: '5214446667777',
-			name: 'Ferre',
-			text: 'A 200 el bulto, con 50 % de anticipo',
-		}),
-	).toEqual({ delegation: a1.id, duplicate: false });
-	await delegations.idle(a1.id as number);
-	expect(told[1].transcript).toContain('Ferretería: A 200 el bulto, con 50 % de anticipo');
-	expect(waSent.map((m) => m.text)).toEqual(['Déjeme confirmarlo y le aviso.']);
-	// Its question reaches the conversation that started it, at once.
-	const question = await row<{ text: string; conversation_id: number }>(
-		"select text, conversation_id from messages where agent_id = $1 and source = 'delegation' order by id desc limit 1",
-		[radar.id],
-	);
-	expect(question).toMatchObject({
-		conversation_id: job.conversation_id,
-		text: expect.stringContaining('te pregunta: Pide 50 %'),
-	});
-	// A second encargo of the same work, with the direct guest: the results wait for both.
-	script['Cliente'] = [
-		{
-			message: 'Buen día, ¿le confirmo la entrega del lunes?',
-			data: [],
-			status: 'continue',
-			question: null,
-			summary: 'Pregunté.',
-		},
-	];
-	const a2 = await delegations.start(job.id, { plantilla: 'cotizar', contacto: 'Cliente', parametros: params });
-	await delegations.idle(a2.id as number);
-	// The agent answers the question; the encargo goes on with it and ends.
-	script['Ferretería'].push({
-		message: 'Sin anticipo no podemos esta vez, gracias por la cotización.',
-		data: [{ producto: 'cemento', precio: 200 }],
-		status: 'done',
-		question: null,
-		summary: 'Cotizó cemento a 200 el bulto; no aceptamos anticipo.',
-	});
-	expect(await delegations.message(job.id, { id: a1.id, texto: 'No aceptes anticipo.' })).toMatchObject({ ok: true });
-	await delegations.idle(a1.id as number);
-	expect(told.at(-1)!.transcript).toContain('[Instrucción de quien te mandó: No aceptes anticipo.]');
-	expect((await delegations.status(job.id, { id: a1.id })).encargos).toMatchObject([
-		{ estado: 'done', datos: [{ producto: 'cemento', precio: 200 }] },
-	]);
-	const results = () =>
-		rows<{ text: string }>(
-			"select text from messages where agent_id = $1 and source = 'delegation' and text like 'Encargo #%' order by id",
-			[radar.id],
-		);
-	expect(await results()).toEqual([]); // the other one is still active
-	expect(await delegations.cancel(job.id, { id: a2.id })).toMatchObject({ ok: true });
-	const [together] = await results();
-	expect(together.text).toContain(`Encargo #${a1.id} · cotizar · con Ferretería · terminado`);
-	expect(together.text).toContain('"precio":200');
-	expect(together.text).toContain(`Encargo #${a2.id} · cotizar · con Cliente · cancelado`);
-	// After it ended, what the ferretería writes is no longer the encargo's (it goes as before it).
-	expect(
-		await whatsapp.event({
-			type: 'message',
-			number: pubJid,
-			id: 'm-delegation-2',
-			phone: '5214446667777',
-			name: 'F',
-			text: '¿Entonces?',
-		}),
-	).not.toHaveProperty('delegation');
-	// At night it does not open a chat: the first message waits for the morning.
-	delegations.clock.now = () => night;
-	waSent.length = 0;
-	const late = await delegations.start(job.id, { plantilla: 'cotizar', contacto: 'Ferretería', parametros: params });
-	expect(late.aviso).toContain('7:00');
-	await delegations.idle(late.id as number);
-	expect(waSent).toEqual([]);
-	await delegations.cancel(job.id, { id: late.id });
-	// A new encargo with someone it already talked to picks up from there: no introduction again, and it knows
-	// what was said and obtained (the one that never wrote does not count).
-	delegations.clock.now = () => noon;
-	script['Ferretería'].push({
-		message: '¿El precio de 200 sigue en pie?',
-		data: null,
-		status: 'continue',
-		question: null,
-		summary: 'Preguntó.',
-		attach: [],
-	});
-	const resume = await delegations.start(job.id, { plantilla: 'cotizar', contacto: 'Ferretería', parametros: params });
-	await delegations.idle(resume.id as number);
-	const resumed = told.at(-1)!.instructions;
-	expect(resumed).toContain('Ya platicaste antes con Ferretería por este mismo chat');
-	expect(resumed).not.toContain('El primer mensaje empieza con esta presentación');
-	expect(resumed).toContain('## Lo que ya platicaron');
-	expect(resumed).toContain('"precio":200');
-	expect(resumed).toContain('Tú: Buen día, le escribo de parte de Ana. ¿Me cotiza 10 bultos de cemento para el lunes?');
-	expect(told[0].instructions).toContain('El primer mensaje empieza con esta presentación');
-	await delegations.cancel(job.id, { id: resume.id });
 
-	// Tareas from a recipe: in its own trabajo, the recipe preloads the list. The platform launches its
-	// encargo with the list's parameters, the agent does its tasks and adjusts the list (saying why), the
-	// owner is asked by their group and answers in the web, and the agent hands in the result in the
-	// recipe's shape; the saga has all of it.
+	// Tareas: in its own trabajo, the agent writes the list. It does its tasks and adjusts the list (saying
+	// why), the owner is asked by their group and answers in the web; the saga has all of it.
 	const flows = await import('./flows');
 	const jobsMod = await import('./jobs');
-	const step = (key: string, kind: string, depends: string[], extra: Record<string, unknown> = {}) => ({
-		key,
-		title: key,
-		kind,
-		depends,
-		instructions: kind === 'delegation' ? '' : `Haz ${key}.`,
-		optional: false,
-		hours: null,
-		delegation: null,
-		...extra,
-	});
-	const recipe = {
-		name: 'carrito',
-		description: 'El carrito de la semana.',
-		objective: 'Arma el carrito de la semana {semana}.',
-		produces: {
-			list: true,
-			fields: [
-				{ name: 'producto', description: 'Qué', type: 'text' },
-				{ name: 'precio', description: 'Pesos', type: 'number' },
-			],
-		},
-		steps: [
-			step('heb', 'subagent', [], { instructions: 'Cotiza la lista en HEB.' }),
-			step('carne', 'delegation', [], {
-				delegation: {
-					template: 'cotizar',
-					contact: 'Ferretería',
-					params: [
-						{ name: 'lista', value: 'lo de la semana {semana}' },
-						{ name: 'fecha', value: 'lunes' },
-					],
-				},
-			}),
-			step('armar', 'agent', ['heb', 'carne'], { instructions: 'Combina las cotizaciones.' }),
-			step('confirmar', 'question', ['armar'], { instructions: '¿Compro el carrito?' }),
-		],
-		maxHours: 48,
-		maxDelegations: 2,
-		maxWakes: 10,
-	};
 	await exec('update agents set harness = $2 where id = $1', [
 		radar.id,
-		JSON.stringify(
-			validateHarness({
-				...defaultHarness(),
-				tools: [...defaultHarness().tools, 'delegations', 'flows', 'subagents'],
-				delegations: [template],
-				flows: [recipe],
-			}),
-		),
+		JSON.stringify(validateHarness({ ...defaultHarness(), tools: [...defaultHarness().tools, 'subagents'] })),
 	]);
 	// A trabajo of its own, and a work in it (the Principal has no list).
 	const trabajo = async (title: string) => {
@@ -1472,65 +1210,48 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		))!.id;
 		return { conv, run };
 	};
-	expect((await flows.plan(job.id, { receta: 'carrito', parametros: { semana: '46' } })).error).toContain('Principal');
-	const cart = await trabajo('Carrito');
-	delegations.clock.now = () => noon;
-	script['Ferretería'] = [
+	const cartTasks = [
+		{ key: 'heb', titulo: 'Cotizar en HEB', tipo: 'subagent', instrucciones: 'Cotiza la lista en HEB.' },
+		{ key: 'armar', titulo: 'Armar el carrito', depende: ['heb'], instrucciones: 'Combina las cotizaciones.' },
 		{
-			message: 'Buen día, ¿me cotiza lo de la semana 46?',
-			data: [{ producto: 'cemento', precio: 200 }],
-			status: 'done',
-			question: null,
-			summary: 'Cemento a 200.',
-			attach: [],
+			key: 'confirmar',
+			titulo: 'Confirmar',
+			tipo: 'question',
+			depende: ['armar'],
+			instrucciones: '¿Compro el carrito?',
 		},
 	];
-	expect((await flows.plan(cart.run, { receta: 'carrito' })).error).toContain('semana');
-	const fr = await flows.plan(cart.run, {
-		receta: 'carrito',
-		parametros: { semana: '46' },
-		titulo: 'Carrito semana 46',
-	});
-	// Its own task comes back right away (it is in its work); the encargo goes on its own.
+	expect((await flows.plan(job.id, { agregar: cartTasks })).error).toContain('Principal');
+	const cart = await trabajo('Carrito');
+	const fr = await flows.plan(cart.run, { titulo: 'Carrito semana 46', agregar: cartTasks });
+	// Its own task comes back right away (it is in its work).
 	expect(fr).toMatchObject({ ok: true, trabajo: cart.conv, tareas_tuyas: [{ tarea: 'heb', tipo: 'subagent' }] });
-	// The recipe states the trabajo's objective.
-	expect((await jobsMod.get(cart.conv))!.goal).toBe('Arma el carrito de la semana 46.');
-	expect((await flows.plan(cart.run, { receta: 'carrito', parametros: { semana: '47' } })).error).toContain(
-		'ya tiene su lista',
-	);
 	const flowId = (await flows.tasksOf(radar.id, cart.conv)).list!.id;
-	const carne = async () =>
-		(await row<{ status: string; delegation_id: number | null; result: { datos: unknown } }>(
-			"select status, delegation_id, result from flow_steps where flow_id = $1 and key = 'carne'",
-			[flowId],
-		))!;
-	await delegations.idle((await carne()).delegation_id!);
-	await flows.idle(flowId);
-	expect(told.at(-1)!.instructions).toContain('Cotiza lo de la semana 46 con entrega el lunes.');
-	expect(await carne()).toMatchObject({ status: 'done', result: { datos: [{ producto: 'cemento', precio: 200 }] } });
 	// The agent registers its task; the next one is its.
 	const u1 = await flows.update(cart.run, { tarea: 'heb', resultado: [{ producto: 'leche', precio: 25 }] });
 	expect(u1.tareas_tuyas).toEqual([expect.objectContaining({ tarea: 'armar' })]);
-	// It may adjust the list, always saying why, never undoing what is done, only with what its contract has.
+	// It may adjust the list, always saying why, never undoing what is done, only with the kinds a list has.
 	const extra = { key: 'revisar', titulo: 'Revisar precios', tipo: 'agent', depende: ['armar'] };
 	expect((await flows.plan(cart.run, { agregar: [extra] })).error).toContain('motivo');
 	expect((await flows.plan(cart.run, { motivo: 'x', quitar: ['heb'] })).error).toContain('terminó');
 	expect(
+		(await flows.plan(cart.run, { motivo: 'x', agregar: [{ key: 'otra', titulo: 'Otra', tipo: 'delegation' }] })).error,
+	).toContain('agent, subagent, question o wait');
+	// An external contact is not waited for with a task: the agent writes to them itself.
+	expect(
 		(
 			await flows.plan(cart.run, {
 				motivo: 'x',
-				agregar: [
-					{ key: 'otra', titulo: 'Otra', tipo: 'delegation', encargo: { plantilla: 'nope', contacto: 'Cliente' } },
-				],
+				agregar: [{ key: 'precio', titulo: 'Precio', tipo: 'wait', persona: 'Ferretería' }],
 			})
 		).error,
-	).toContain('plantilla de encargo');
+	).toContain('escríbele directo');
 	expect(
 		await flows.plan(cart.run, { motivo: 'Conviene revisar antes de preguntar.', agregar: [extra] }),
 	).toMatchObject({ ok: true });
 	expect(await flows.plan(cart.run, { motivo: 'Ya no hace falta.', quitar: ['revisar'] })).toMatchObject({ ok: true });
 	// Done with its task, the question is its to write: short, with the report attached; then it reaches
-	// its owner's group, as the agent wrote it (never the recipe's instructions), and waits.
+	// its owner's group, as the agent wrote it (never the task's instructions), and waits.
 	const u2 = await flows.update(cart.run, { tarea: 'armar', resultado: 'Carrito armado: leche y cemento.' });
 	expect(u2.tareas_tuyas).toEqual([expect.objectContaining({ tarea: 'confirmar', tipo: 'question' })]);
 	expect((await flows.ask(cart.run, { tarea: 'confirmar', pregunta: 'x'.repeat(700) })).error).toContain(
@@ -1568,12 +1289,12 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	// Its work in this trabajo starts with the whole list; any other, with it in short.
 	const here = await flows.activeBlock(radar.id, cart.conv);
 	expect(here).toContain('## Tus tareas');
-	expect(here).toContain(`Tareas del trabajo #${cart.conv} (receta carrito) · 3 de 4`);
+	expect(here).toContain(`Tareas del trabajo #${cart.conv} · 2 de 3`);
 	expect(here).toContain('Espera a: tu respuesta');
 	expect(await flows.activeBlock(radar.id, radarRun.conversation_id)).toContain(
-		`- Trabajo #${cart.conv} · Carrito semana 46 (receta carrito): 3 de 4; espera a tu respuesta.`,
+		`- Trabajo #${cart.conv} · Carrito semana 46: 2 de 3; espera a tu respuesta.`,
 	);
-	// The owner answers in the web: it becomes a fact, and the agent is woken to hand in the result.
+	// The owner answers in the web: it becomes a fact, and the agent is woken with it.
 	await flows.answer(radar.id, flowId, 'confirmar', 'Sí, cómpralo');
 	await flows.idle(flowId);
 	const lastWake = async () =>
@@ -1582,34 +1303,23 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 			[radar.id],
 		))!;
 	const wakeText = (await lastWake()).text;
-	expect(wakeText).toContain('entrega el resultado con task_update sin tarea');
+	expect(wakeText).toContain('Tu dueño respondió a «¿Compro el carrito?');
 	expect(wakeText).toContain(
 		'¿Compro el carrito? Son leche y cemento por $225; el detalle va en el PDF. → Sí, cómpralo',
 	);
-	// The trabajo does not end with its result still to hand in.
-	expect((await jobsMod.done(cart.run, { resumen: 'Listo.' })).error).toContain('resultado de la receta');
-	// The result has the recipe's shape, or it is refused.
-	expect((await flows.update(cart.run, { resultado: [{ producto: 'leche' }] })).error).toContain('precio');
-	waSent.length = 0;
-	expect(
-		await flows.update(cart.run, {
-			resultado: [
-				{ producto: 'leche', precio: 25 },
-				{ producto: 'cemento', precio: 200 },
-			],
-			nota: 'Carrito listo.',
-		}),
-	).toMatchObject({ ok: true, terminado: true });
+	// A task's state needs its task: a list hands in no result of its own.
+	expect((await flows.update(cart.run, { resultado: 'x' })).error).toContain('Di qué tarea');
+	// Its trabajo done, the list ends done with it.
+	expect(await jobsMod.done(cart.run, { resumen: 'Carrito comprado.' })).toMatchObject({ ok: true });
 	expect((await row<{ status: string }>('select status from flows where id = $1', [flowId]))!.status).toBe('done');
-	// Done, its agent tells it: the platform adds no note of its own (only when a recipe does not finish).
-	expect(waSent.some((m) => m.group === anaGroup.ref && /receta/.test(m.text))).toBe(false);
-	// The saga: every task, the encargo's messages, the change with its reason, the question, the end.
+	// The saga: every task, the change with its reason, the question, the end.
 	const sagaKinds = (await flows.detail(radar.id, flowId))!.events.map((e) => e.kind);
-	for (const k of ['started', 'delegation', 'message', 'step', 'planned', 'question', 'answer', 'wake', 'ended'])
-		expect(sagaKinds).toContain(k);
-	expect((await flows.detail(radar.id, flowId))!.events.find((e) => e.kind === 'planned')!.text).toContain(
-		'Conviene revisar antes de preguntar.',
-	);
+	for (const k of ['started', 'step', 'planned', 'question', 'answer', 'wake', 'ended']) expect(sagaKinds).toContain(k);
+	expect(
+		(await flows.detail(radar.id, flowId))!.events.some(
+			(e) => e.kind === 'planned' && e.text.includes('Conviene revisar antes de preguntar.'),
+		),
+	).toBe(true);
 
 	// A free list: the agent writes it for a trabajo of several steps; its tasks are its one at a time.
 	const trip = await trabajo('Viaje');
@@ -1622,7 +1332,6 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		],
 	});
 	expect(free).toMatchObject({ ok: true, tareas_tuyas: [{ tarea: 'vuelos' }] });
-	expect((await flows.tasksOf(radar.id, trip.conv)).list!.recipe).toBeNull();
 	// Up to 12 tasks.
 	expect(
 		(
@@ -1696,16 +1405,14 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	expect((await row<{ status: string }>('select status from flows where id = $1', [tripList.id]))!.status).toBe(
 		'cancelled',
 	);
-	delegations.model.ask = realAsk;
-	delegations.clock.now = () => new Date();
 
-	// Conversaciones simuladas: with its switch on, what Radar says to its contacts stays in the simulator, where
-	// its owner writes as them, through the same paths, in conversations and encargos of their own. What it
+	// Conversaciones simuladas: with their chats switched to the simulator, what Radar says to its contacts stays
+	// there, where its owner writes as them, through the same paths, in conversations of their own. What it
 	// tells its owner stays real.
 	const waSim = await import('./whatsapp-sim');
-	await waSim.setOn(radar.id, true);
 	waSent.length = 0;
 	const simChats = await whatsapp.simChats(radar.id, ana);
+	for (const c of simChats) await waSim.setOn(radar.id, c.chat, true);
 	expect(simChats.map((c) => c.name)).not.toContain('Ana');
 	expect(simChats.find((c) => c.name === 'Ferretería')).toMatchObject({ chat: 'e:524446667777', kind: 'external' });
 	expect(simChats.find((c) => c.name === 'Cliente')).toMatchObject({ chat: 'e:524443334444', kind: 'external' });
@@ -1743,54 +1450,6 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	await expect(whatsapp.simulate(radar.id, ana, 'e:524440000000', { text: 'x' })).rejects.toThrow(
 		'no es uno de sus contactos',
 	);
-	// A simulated encargo: it talks with the simulator, and only what is written there reaches it.
-	delegations.clock.now = () => noon;
-	delegations.model.ask = async () => ({
-		value: {
-			message: 'Hola, ¿me cotiza 5 bultos?',
-			data: [],
-			status: 'continue',
-			question: null,
-			summary: 'Pedí precio.',
-		},
-		tokens: 10,
-	});
-	const simEncargo = await delegations.start(job.id, {
-		plantilla: 'cotizar',
-		contacto: 'Ferretería',
-		parametros: params,
-	});
-	expect(simEncargo.ok).toBe(true);
-	await delegations.idle(simEncargo.id as number);
-	expect(waSent).toEqual([]);
-	expect(await row('select simulated from delegations where id = $1', [simEncargo.id])).toEqual({ simulated: true });
-	expect((await waSim.messages(radar.id, 'e:524446667777')).at(-1)).toMatchObject({
-		author: 'Encargo',
-		text: 'Hola, ¿me cotiza 5 bultos?',
-		delegation_id: simEncargo.id,
-	});
-	await whatsapp.inbound({ number: pubJid, phone: '524446667777', id: 'real-to-sim', text: 'Mensaje real' });
-	delegations.model.ask = async () => ({
-		value: {
-			message: 'Gracias',
-			data: [{ producto: 'cemento', precio: 190 }],
-			status: 'done',
-			question: null,
-			summary: 'Cotizó a 190.',
-		},
-		tokens: 10,
-	});
-	await whatsapp.simulate(radar.id, ana, 'e:524446667777', { text: 'A 190 el bulto' });
-	await delegations.idle(simEncargo.id as number);
-	expect(
-		(
-			await rows<{ text: string }>(
-				"select text from delegation_messages where delegation_id = $1 and role = 'contact'",
-				[simEncargo.id],
-			)
-		).map((m) => m.text),
-	).toEqual(['A 190 el bulto']);
-	expect(waSent).toEqual([]);
 	// Written from an open trabajo, a contact's reply goes back to it (its saga), not to a conversation of its own.
 	expect(
 		(await whatsapp.notify(simJob.run, { to: ['Cliente'], text: '¿Le confirmo el lunes?' }, noon)).enviado_a,
@@ -1799,7 +1458,8 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	expect(
 		(await row<{ c: number }>('select conversation_id as c from messages where id = $1', [back.message_id]))!.c,
 	).toBe(simJob.conv);
-	// An actor plays Ferretería: on «auto» it answers the encargo as them, and stops once it judges it done.
+	// An actor plays Ferretería: on «auto» it answers the agent as them, in the trabajo it wrote from, and stops
+	// once it judges it done.
 	const waActor = await import('./whatsapp-actor');
 	const realActor = waActor.actorModel.ask;
 	const actorSaw: string[] = [];
@@ -1807,61 +1467,39 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		actorSaw.push(`${instructions}\n---\n${transcript}`);
 		return { value: { message: 'Le queda en 185 el bulto', done: true, reason: 'ya cotizó' }, tokens: 10 };
 	};
-	delegations.model.ask = async () => ({
-		value: { message: '¿A cuánto los 5 bultos?', data: [], status: 'continue', question: null, summary: 'Pregunté.' },
-		tokens: 10,
-	});
-	const acted = await delegations.start(job.id, { plantilla: 'cotizar', contacto: 'Ferretería', parametros: params });
-	await delegations.idle(acted.id as number);
+	expect(
+		(await whatsapp.notify(simJob.run, { to: ['Ferretería'], text: '¿A cuánto los 5 bultos?' }, noon)).enviado_a,
+	).toEqual(['Ferretería']);
 	await waActor.set(radar.id, 'e:524446667777', { persona: 'Ferretero de El Martillo; el cemento a 185.', auto: true });
 	await Bun.sleep(300); // its first step waits for the agent to stop writing
-	delegations.model.ask = async () => ({
-		value: {
-			message: 'Gracias',
-			data: [{ producto: 'cemento', precio: 185 }],
-			status: 'done',
-			question: null,
-			summary: 'Cotizó a 185.',
-		},
-		tokens: 10,
-	});
 	await waActor.tick(radar.id, 'e:524446667777', Date.now() + 10_000);
-	await delegations.idle(acted.id as number);
 	expect(
-		(
-			await rows<{ text: string }>(
-				"select text from delegation_messages where delegation_id = $1 and role = 'contact'",
-				[acted.id],
-			)
-		).map((m) => m.text),
-	).toEqual(['Le queda en 185 el bulto']);
+		await row(
+			"select conversation_id, text from messages where agent_id = $1 and source = 'whatsapp' order by id desc limit 1",
+			[radar.id],
+		),
+	).toEqual({ conversation_id: simJob.conv, text: 'Le queda en 185 el bulto' });
 	expect(actorSaw[0]).toContain('Ferretero de El Martillo');
-	expect(actorSaw[0]).toContain('te escribe por un encargo');
-	expect(actorSaw[0]).toContain('Radar: ¿A cuánto los 5 bultos?');
-	// It answered and keeps listening (the trabajo goes on); once its encargo ended, it waits without asking again.
+	expect(actorSaw[0]).not.toContain('encargo');
+	expect(actorSaw[0]).toContain('¿A cuánto los 5 bultos?');
+	// It answered and keeps listening (the trabajo goes on), without asking again until the agent writes.
 	expect((await waActor.list(radar.id)).find((x) => x.chat === 'e:524446667777')).toMatchObject({
 		auto: true,
 		replies: 1,
 	});
 	await waActor.tick(radar.id, 'e:524446667777', Date.now() + 20_000);
-	await waActor.tick(radar.id, 'e:524446667777', Date.now() + 30_000);
 	expect(actorSaw).toHaveLength(1);
-	expect((await waActor.list(radar.id)).find((x) => x.chat === 'e:524446667777')).toMatchObject({
-		auto: true,
-		replies: 1,
-		note: 'El encargo terminó: espera a que el agente vuelva a escribir.',
-	});
-	// A chat that followed a closed trabajo does not silence a line of another trabajo (its encargo's): the
-	// line's own trabajo decides (here, open; its encargo is what ended).
+	// A line of a closed trabajo is not answered: it waits for the agent's next line.
 	const closedConv = (await row<{ id: number }>(
 		"insert into conversations (agent_id, pi_session_id, status) values ($1, gen_random_uuid()::text, 'closed') returning id",
 		[radar.id],
 	))!.id;
 	await waSim.follow(radar.id, 'e:524446667777', closedConv);
-	await waSim.out(radar.id, 'e:524446667777', 'Encargo', '¿Y para el lunes?', [], { delegationId: acted.id as number });
+	await waSim.out(radar.id, 'e:524446667777', 'Radar', '¿Y para el lunes?');
 	await waActor.tick(radar.id, 'e:524446667777', Date.now() + 40_000);
+	expect(actorSaw).toHaveLength(1);
 	expect((await waActor.list(radar.id)).find((x) => x.chat === 'e:524446667777')!.note).toBe(
-		'El encargo terminó: espera a que el agente vuelva a escribir.',
+		'El trabajo terminó: espera a que el agente vuelva a escribir.',
 	);
 	expect(waSent).toEqual([]);
 	// By default the AI answers: the agent writing to a chat turns its actor on, not when its owner turned it off.
@@ -1874,7 +1512,7 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		stopped: 'lo detuviste',
 	});
 	waActor.actorModel.ask = realActor;
-	await waSim.setOn(radar.id, false);
+	for (const c of simChats) await waSim.setOn(radar.id, c.chat, false);
 	// The same for real: a direct guest's reply lands in the trabajo the agent wrote to them from.
 	waSent.length = 0;
 	await whatsapp.notify(simJob.run, { to: ['Cliente'], text: '¿Y el martes?' }, noon);
@@ -1890,7 +1528,7 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 			realBack.delivered[0].messageId,
 		]))!.c,
 	).toBe(simJob.conv);
-	// Conversaciones: the real chat keeps both sides, in the trabajo; the simulated encargo chat is listed apart.
+	// Conversaciones: the real chat keeps both sides, in the trabajo; the simulated chat is listed apart.
 	const waLog = await import('./whatsapp-log');
 	const direct = await waLog.messages(radar.id, 'e:524443334444');
 	expect(direct.lines.slice(-2).map((l) => [l.direction, l.text, l.conversation_id])).toEqual([
@@ -1904,7 +1542,6 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		kind: 'external',
 		simulated: true,
 		name: 'Ferretería',
-		encargos: 2,
 	});
 	// An old direct guest's chat (d:, before agents#30) is still listed, as a contact's one to one.
 	await waLog.record(radar.id, 'd:524448889999', 'in', 'Viejo', 'Hola de antes', []);
@@ -1918,8 +1555,6 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 		.inbound({ number: pubJid, phone: '524443334444', id: 'reply-to-trabajo', text: 'También' })
 		.catch(() => {}); // the inbox refuses it too (its notice was answered the first time)
 	expect((await waLog.messages(radar.id, 'e:524443334444')).lines.filter((l) => l.text === 'También')).toHaveLength(1);
-	delegations.model.ask = realAsk;
-	delegations.clock.now = () => new Date();
 
 	// A question for its owner (request_help para: dueño) in a work a contact asked for one to one: it goes, whole,
 	// to its owner's group; nothing goes back to the contact on its own.
@@ -1989,58 +1624,6 @@ run('WhatsApp: numbers, lists, and one group per (owner of agents, person) where
 	await aged();
 	await flows.sweep();
 	expect(waSent).toEqual([]);
-
-	// Modo objetivo: after a turn, a list with a task of its own goes on right away; three autonomous turns without
-	// progress stall it (its owner hears); at its budget it stops going on by itself (its owner hears).
-	await exec('update agents set goal_mode = true where id = $1', [radar.id]);
-	const goalJob = await trabajo('Objetivo');
-	await flows.plan(goalJob.run, { agregar: [{ key: 'cotizar', titulo: 'Cotizar la ferretería' }] });
-	const turnOf = async (since: string, cost = 0.1) => {
-		const id = (await row<{ id: number }>(
-			`insert into runs (agent_id, person_id, conversation_id, workflow_id, model, status, kind, cost, started_at, ended_at)
-			 values ($1, $2, $3, $4, 'openai/gpt-6-sol', 'done', 'task', $5, now() - $6::interval, now()) returning id`,
-			[radar.id, ana.id, goalJob.conv, `goal-${crypto.randomUUID()}`, cost, since],
-		))!.id;
-		// The wake it was woken by is its message (an autonomous turn).
-		await exec(
-			"update messages set run_id = $3, routed_as = 'new_run', routed_at = now() where agent_id = $1 and conversation_id = $2 and run_id is null",
-			[radar.id, goalJob.conv, id],
-		);
-		if (!(await row('select 1 from messages where run_id = $1', [id])))
-			await exec(
-				"insert into messages (agent_id, conversation_id, source, text, run_id, routed_as, routed_at) values ($1, $2, 'flow', 'sigue', $3, 'new_run', now())",
-				[radar.id, goalJob.conv, id],
-			);
-		return id;
-	};
-	const woken = () =>
-		row<{ n: number }>(
-			"select count(*)::int as n from messages where conversation_id = $1 and source = 'flow' and run_id is null",
-			[goalJob.conv],
-		);
-	await flows.afterRun(await turnOf('1 minute')); // it planned: progress
-	expect((await woken())!.n).toBe(1);
-	expect(
-		(await row<{ text: string }>(
-			"select text from messages where conversation_id = $1 and source = 'flow' and run_id is null",
-			[goalJob.conv],
-		))!.text,
-	).toContain('Sigue con tu trabajo hasta cumplir su objetivo');
-	waSent.length = 0;
-	for (let i = 0; i < 3; i++) await flows.afterRun(await turnOf('0 seconds')); // nothing changed in its list
-	expect((await row<{ n: number }>('select idle_turns as n from conversations where id = $1', [goalJob.conv]))!.n).toBe(
-		3,
-	);
-	expect(waSent.find((m) => m.group === anaGroup.ref)?.text).toContain(
-		`La lista del trabajo #${goalJob.conv} quedó detenida`,
-	);
-	await exec('update conversations set budget_usd = 0.2, idle_turns = 0 where id = $1', [goalJob.conv]);
-	waSent.length = 0;
-	await flows.afterRun(await turnOf('0 seconds'));
-	expect(waSent.find((m) => m.group === anaGroup.ref)?.text).toContain(
-		`El trabajo #${goalJob.conv} llegó a su presupuesto`,
-	);
-	expect((await woken())!.n).toBe(0);
 
 	// Sharing an agent makes no WhatsApp group (agents#30); adding a person as its contact does, or says why not
 	// and saves nothing.
@@ -2343,10 +1926,7 @@ run(
 			harness: defaultHarness(),
 			image: `sha256:${'a'.repeat(64)}`,
 		});
-		await exec(
-			"update agents set goal_mode = true, personality = $2, style = 'pirate', soul = 'Hablo así.' where id = $1",
-			[a.id, JSON.stringify({ autonomia: 5 })],
-		);
+		await exec("update agents set style = 'pirate', soul = 'Hablo así.' where id = $1", [a.id]);
 		await lessons.teach(a.id, null, 'Miguel da el visto bueno.');
 		const keyName = `BUNDLE_${tag}`.toUpperCase().replace(/-/g, '_');
 		const key = (
@@ -2403,10 +1983,6 @@ run(
 				soul: 'Hablo así.',
 				harness_image: `sha256:${'b'.repeat(64)}`,
 			});
-			expect(b.personality).toEqual({ autonomia: 5 });
-			expect((await row<{ goal_mode: boolean }>('select goal_mode from agents where id = $1', [b.id]))!.goal_mode).toBe(
-				true,
-			);
 			expect((await lessons.list(b.id)).map((l) => [l.kind, l.text, l.stated])).toEqual([
 				['note', 'Miguel da el visto bueno.', true],
 			]);
@@ -2565,7 +2141,7 @@ run(
 		).toContain('Mensaje de Ana Compartida, con quien tu dueño compartió este agente');
 		expect(inbox.render({ id: 1, source: 'web', sender: null, schedule_name: null, text: 'Hola' })).toBe('Hola');
 		const conversations = await import('./conversations'),
-			conv = (await conversations.list(a.id))[0] ?? (await conversations.create(a.id, 'Compartida'));
+			conv = (await conversations.list(a.id))[0] ?? (await conversations.create(a.id, 'Compartida', person));
 		const sent = await inbox.receive(
 			{
 				agentId: a.id,
@@ -2890,19 +2466,12 @@ run(
 			{ routeNow: false },
 		);
 		expect((await jobs.get(first))!.goal).toBe('El reporte con ventas por región, en PDF');
-		// /goal also turns on Modo objetivo, and the trabajo's list starts with its objective.
-		const flowsMod = await import('./flows');
-		expect((await row<{ on: boolean }>('select goal_mode as on from agents where id = $1', [a.id]))!.on).toBe(true);
-		expect((await flowsMod.tasksOf(a.id, first)).tasks.map((t) => [t.key, t.status])).toEqual([
-			['objetivo', 'pending'],
-		]);
 		// The agent meets it in a work and closes it with its summary; another agent evaluates it.
 		const turn = (await row<{ id: number }>(
 			`insert into runs (agent_id, person_id, conversation_id, workflow_id, model, status, tokens, started_at, ended_at, answer)
 		 values ($1, $2, $3, $4, $5, 'done', 1200, now() - interval '5 minutes', now(), 'Listo: reporte.pdf') returning id`,
 			[a.id, owner, first, `job-${tag}`, model],
 		))!.id;
-		await flowsMod.update(turn, { tarea: 'objetivo', estado: 'done', resultado: 'reporte.pdf' });
 		const realAsk = evaluations.evaluator.ask;
 		let evidence = '';
 		evaluations.evaluator.ask = async (_p, _m, instructions, ev) => {
@@ -2936,22 +2505,6 @@ run(
 			};
 		};
 		expect((await jobs.done(turn, { resumen: '' })).error).toContain('resumen');
-		// An independent auditor checks job_done against its objective: «not yet» comes back as its next step.
-		const auditMod = await import('./audit');
-		const realAudit = auditMod.auditor.ask;
-		const verdicts: { verdict: 'met' | 'not_yet' | 'impossible'; reason: string }[] = [
-			{ verdict: 'not_yet', reason: 'Falta la región norte en el reporte.' },
-			{ verdict: 'met', reason: 'Entregó el reporte en PDF.' },
-		];
-		const audited: string[] = [];
-		auditMod.auditor.ask = async (_p, _m, input) => {
-			audited.push(input);
-			return { value: verdicts.shift()!, tokens: 10 };
-		};
-		expect((await jobs.done(turn, { resumen: 'Hice el reporte de ventas por región en PDF.' })).error).toContain(
-			'todavía no lo da por cumplido: Falta la región norte en el reporte.',
-		);
-		expect(audited[0]).toContain('Su afirmación al terminar (no es evidencia)');
 		expect(
 			await jobs.done(turn, {
 				resumen: 'Hice el reporte de ventas por región en PDF.',
@@ -2961,7 +2514,6 @@ run(
 			ok: true,
 			trabajo: first,
 		});
-		auditMod.auditor.ask = realAudit;
 		await evaluations.idle(first);
 		expect(evidence).toContain('El reporte con ventas por región');
 		expect(evidence).toContain('su versión; no es evidencia');
@@ -3078,7 +2630,6 @@ run(
 		const agents = await import('./agents');
 		const tune = await import('./harness-tune');
 		const { defaultHarness } = await import('./harnesses');
-		const { personalitySection } = await import('./personality');
 		const a = await agents.create(person, { name: 'Afinado a mano', model: 'openai/gpt-6-sol' });
 		await exec('update agents set harness_image = $2 where id = $1', [a.id, `sha256:${'a'.repeat(64)}`]);
 		const realDocker = tune.tuning.docker,
@@ -3130,11 +2681,6 @@ run(
 		await expect(tune.request(a.id, person, { harness: after.harness })).rejects.toThrow('No hay cambios');
 		tune.tuning.docker = realDocker;
 		tune.tuning.pause = realPause;
-		// Its personality: off the middle, a line each; at the middle, nothing.
-		expect(personalitySection({ rigor: 5, proactividad: 3, autonomia: 4 })).toBe(
-			'## Tu personalidad (la ajustó tu dueño)\n\n- Si tu contrato no lo dice, decide tú lo razonable y avisa después.\n- Sé meticuloso: comprueba dos veces cada dato, suma y fuente.',
-		);
-		expect(personalitySection({ proactividad: 3 })).toBe('');
 		// How it sounds is its style: Cuby YOLO unless its owner picked another or wrote their own.
 		const { soulOf, styleOf } = await import('../../shared/souls');
 		expect(soulOf({})).toBe(styleOf('cuby-yolo').text);

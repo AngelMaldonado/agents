@@ -1,10 +1,10 @@
 // The work chat's «/» menu (assistant-ui trigger popover), as the schedule editor's (markdown-mini.tsx) and
-// asterion's chat: categories first, always all four (Skills · MCP · Recetas · Comandos) with their count or
+// asterion's chat: categories first, always all three (Skills · MCP · Comandos) with their count or
 // «vacío»; → or Enter into one, ← (or Backspace with nothing typed) or «Atrás» back, Enter inserts, Esc closes.
 // Typing after «/» searches every category, with a title per category when several match.
-// Skills, MCP and recipes come from lib/agent-commands.ts. Picking a skill leaves «/skill:<name> » first in the
-// composer (pi loads those skills and the harness tells the agent what that prefix means); an MCP server or a
-// recipe leaves its words where «/» was; /reload and /clear (Comandos) run.
+// Skills and MCP come from lib/agent-commands.ts. Picking a skill leaves «/skill:<name> » first in the
+// composer (pi loads those skills and the harness tells the agent what that prefix means); an MCP server leaves
+// its words where «/» was; /reload and /clear (Comandos) run.
 import { Fragment, useEffect, useMemo, useRef } from 'react';
 import {
 	ComposerPrimitive,
@@ -49,7 +49,7 @@ export function useWorkCommands({
 	harness?: Harness;
 	onCommand: (command: WorkCommand) => void;
 	onSkill: (name: string) => void;
-	/** An MCP server's or a recipe's words, where «/» was (the menu already removed what was typed). */
+	/** An MCP server's words, where «/» was (the menu already removed what was typed). */
 	onInsert: (text: string) => void;
 }) {
 	const commands = useAgentCommands(agentId, harness);

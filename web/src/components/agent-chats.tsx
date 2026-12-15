@@ -1,6 +1,8 @@
 // Conversaciones (Angel 11-nov-2026): the agent's WhatsApp chats with people, as WhatsApp shows them: its chats
 // on the left (the latest first, searchable), the one open on the right, the agent's lines on the right side.
 // Real chats are read-only; in a simulated one its owner writes as the contact, or lets the AI answer for them.
+// A contact's real and simulated chats are one row (angel 11-dic-2026): a «WhatsApp | Simulación» tab at the right
+// of its header switches that chat (that contact's) between its real WhatsApp and the simulator.
 // Pinned on top, the conversation with the agent itself: its Principal, or the trabajo's own while the list is
 // filtered by a trabajo (a message's trabajo, clicked); opened (#/agent/:id/chat/:c), the chat with the agent
 // slides in on the right. The list folds to a narrow column of avatars (remembered in this browser).
@@ -8,37 +10,44 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
 	ArrowLeft,
+	ArrowUp,
 	Briefcase,
 	PanelLeftClose,
 	PanelLeftOpen,
 	X,
+	CalendarClock,
 	CheckCheck,
 	FlaskConical,
 	Handshake,
 	History,
 	LoaderCircle,
+	Lock,
 	MessagesSquare,
 	Crown,
 	Pin,
 	Search,
-	Send,
 	Sparkles,
+	Trash2,
 	UserPen,
 } from 'lucide-react';
-import { api } from '@/api';
+import { api, type Model } from '@/api';
 import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-	Dialog,
-	DialogContent,
-	DialogDescription,
-	DialogFooter,
-	DialogHeader,
-	DialogTitle,
-} from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { OptionSelect } from '@/components/option-select';
+import {
+	Popover,
+	PopoverContent,
+	PopoverDescription,
+	PopoverHeader,
+	PopoverTitle,
+	PopoverTrigger,
+} from '@/components/ui/popover';
+import { AttachButton, AttachmentChips, useAttachments } from '@/components/attachments';
+import { useConfirm } from '@/components/confirm-dialog';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { useSlidePhase } from '@/lib/use-slide-phase';
 import { Textarea } from '@/components/ui/textarea';
@@ -46,23 +55,26 @@ import { ChannelBadge } from '@/components/channel-icon';
 import { initials, useSimChats } from '@/components/whatsapp-simulator';
 import { clearFresh, isFresh } from '@/lib/left-panels';
 import { jumpTo, takeJump } from '@/lib/chat-jump';
+import { cronPhrase } from '@/lib/cron-human';
 
 type Who = { key: string; name: string };
 type ChatRow = {
-	/** A WhatsApp chat (g:/e:/d:, s… simulated) or a web conversation (c:<id>). */
+	/** A WhatsApp chat (g:/e:/d:; its simulated side is s<id>) or a web conversation (c:<id>). */
 	id: string;
 	/** external: one to one (the server lists old direct guests' chats as such); web: a web conversation. */
-	kind: 'group' | 'external' | 'web';
-	role: 'owner' | 'person' | 'guest' | 'external' | 'web';
-	channel: 'whatsapp' | 'web';
+	kind: 'group' | 'external' | 'web' | 'schedule';
+	role: 'owner' | 'person' | 'guest' | 'external' | 'web' | 'schedule';
+	/** cron: one of its schedules (h:<stem>), at its latest firing; it opens that trabajo, read-only. */
+	channel: 'whatsapp' | 'web' | 'cron';
 	who: Who | null;
 	conversation_id?: number;
 	name: string;
 	shown: string;
+	/** It has a simulated side (or, while simulating, is a contact to write as). */
 	simulated: boolean;
 	count: number;
 	last: { direction: 'in' | 'out'; author: string; text: string; at: number; actor: boolean } | null;
-	encargos: number;
+	/** A web conversation with a run going. */
 	active: boolean;
 };
 type Line = {
@@ -72,6 +84,7 @@ type Line = {
 	text: string;
 	files: string[] | null;
 	conversation_id: number | null;
+	/** An old encargo's line (history: encargos are gone since 11-dic-2026). */
 	delegation_id: number | null;
 	actor: boolean;
 	backfilled: boolean;
@@ -84,6 +97,7 @@ const ROLE: Record<ChatRow['role'], string> = {
 	guest: 'Invitado · su grupo',
 	external: 'Contacto',
 	web: 'Web',
+	schedule: 'Horario',
 };
 /** A message of Chat's search (server chat-list.ts). */
 type Hit = {
@@ -97,8 +111,13 @@ type Hit = {
 	anchor: string;
 };
 type ListPage = { chats: ChatRow[]; next: number | null; people: Who[]; sim: boolean };
+/** A chat's row id: its simulated side (s…, old links and search results) is the same row. */
+const rowId = (id: string) => id.replace(/^s(?=[gde]:)/, '');
+/** The same contact's row: one row per contact, whichever of its chats (an old group, its one to one) is asked. */
+const sameRow = (a: string, b: string) =>
+	a === b || (/^[gde]:/.test(a) && /^[gde]:/.test(b) && a.slice(2) === b.slice(2));
 const BACKFILL =
-	'Antes de este punto el historial se reconstruyó: lo que escribieron las personas y sus encargos están completos; de lo que el agente dijo en los grupos sólo quedaron sus primeras líneas, y lo que les mandó uno a uno no se guardaba.';
+	'Antes de este punto el historial se reconstruyó: lo que escribieron las personas está completo; de lo que el agente dijo en los grupos sólo quedaron sus primeras líneas, y lo que les mandó uno a uno no se guardaba.';
 
 /** «14:05» today, «ayer», the weekday this week, else the date: as WhatsApp's list. */
 function when(ms: number) {
@@ -183,8 +202,9 @@ export function AgentChats({
 	agentId,
 	agentName,
 	conversationId,
-	chat,
+	chat: chatParam,
 	onChat,
+	models = [],
 	pinned,
 	pinnedOpen = false,
 	trabajo: trabajoFilter,
@@ -197,6 +217,8 @@ export function AgentChats({
 	conversationId?: number;
 	chat?: string;
 	onChat: (chat: string | null) => void;
+	/** The models its simulation may play its contacts with. */
+	models?: Model[];
 	/** The conversation with the agent, pinned on top: its Principal, or the trabajo's. */
 	pinned?: { href: string; title: string; sub: string; principal: boolean; live?: boolean; origin?: string | null };
 	/** It is the one open: `children` (its chat and turn) take the right side. */
@@ -206,8 +228,11 @@ export function AgentChats({
 	onTrabajo?: (trabajo: number | null) => void;
 	children?: ReactNode;
 }) {
+	const chat = chatParam && rowId(chatParam);
 	const [chats, setChats] = useState<ChatRow[] | null>(null);
 	const [next, setNext] = useState<number | null>(null);
+	// The list's load, to run at once (after a chat switches sides).
+	const reloadList = useRef<() => void>(() => {});
 	// Without a page holding it, the filter lives here.
 	const [picked, setPicked] = useState<number | null>(null);
 	const trabajo = conversationId ?? (onTrabajo ? trabajoFilter : picked) ?? undefined;
@@ -259,6 +284,7 @@ export function AgentChats({
 				})
 				.catch((e) => !gone && setError((e as Error).message));
 		void load();
+		reloadList.current = () => void load();
 		const timer = setInterval(load, 5_000);
 		return () => {
 			gone = true;
@@ -317,7 +343,8 @@ export function AgentChats({
 	};
 	const moreHitsRef = useSeen(moreHits, hitsNext !== null && !compact);
 	/** A row or a result, picked: a web conversation opens in Chat; a WhatsApp chat, here. */
-	const openRow = (id: string, anchor?: string) => {
+	const openRow = (picked: string, anchor?: string) => {
+		const id = rowId(picked);
 		if (anchor) jumpTo(id, anchor);
 		const conv = id.match(/^c:(\d+)$/)?.[1];
 		if (conv) location.hash = `#/agent/${agentId}/chat/${conv}`;
@@ -326,7 +353,7 @@ export function AgentChats({
 	const shown = chats ?? [];
 	// The chat open, also when it is not on a loaded page (a search result, a link): fetched alone.
 	const [alone, setAlone] = useState<ChatRow | null>(null);
-	const listed = chats?.find((c) => c.id === chat) ?? null;
+	const listed = (chat && chats?.find((c) => sameRow(c.id, chat))) || null;
 	useEffect(() => {
 		if (!chat || listed || pinnedOpen || !chats) return;
 		let gone = false;
@@ -337,7 +364,7 @@ export function AgentChats({
 			gone = true;
 		};
 	}, [agentId, chat, !!listed, pinnedOpen, !!chats]);
-	const open = pinnedOpen ? null : (listed ?? (alone?.id === chat ? alone : null));
+	const open = pinnedOpen ? null : (listed ?? (alone && chat && sameRow(alone.id, chat) ? alone : null));
 	// The open chat is a screen that slides in over the pane, and out on going back.
 	const paneOpen = !!(open || pinnedOpen);
 	const slide = useSlidePhase(paneOpen);
@@ -357,6 +384,8 @@ export function AgentChats({
 			agentName={agentName}
 			chat={open}
 			conversationId={trabajo}
+			onSwitched={() => reloadList.current()}
+			models={models}
 			onBack={() => onChat(null)}
 			onTrabajo={conversationId ? undefined : (id) => pickTrabajo(id)}
 		/>
@@ -418,15 +447,25 @@ export function AgentChats({
 				<button
 					type="button"
 					className="chats-row"
-					aria-current={c.id === chat ? 'true' : undefined}
+					aria-current={chat && sameRow(c.id, chat) ? 'true' : undefined}
 					aria-label={compact ? c.name : undefined}
-					onClick={() => openRow(c.id)}
+					onClick={() =>
+						c.channel === 'cron' && c.conversation_id
+							? (location.hash = `#/agent/${agentId}/job/${c.conversation_id}/conversaciones`)
+							: openRow(c.id)
+					}
 				>
 					<span className="chats-avatar">
-						<span className={cn('encargo-avatar', c.simulated && 'is-sim')} aria-hidden="true">
-							{initials(c.name)}
-						</span>
-						<ChannelBadge origin={c.channel} />
+						{c.channel === 'cron' ? (
+							<span className="encargo-avatar is-schedule" aria-hidden="true">
+								<CalendarClock />
+							</span>
+						) : (
+							<span className={cn('encargo-avatar', c.simulated && 'is-sim')} aria-hidden="true">
+								{initials(c.name)}
+							</span>
+						)}
+						{c.channel !== 'cron' && <ChannelBadge origin={c.channel} />}
 						{compact && c.active && <span className="chats-dot" aria-hidden="true" />}
 					</span>
 					<span className="chats-label min-w-0 flex-1">
@@ -438,6 +477,9 @@ export function AgentChats({
 							<span className="chats-row-last">
 								{c.last?.direction === 'out' && <CheckCheck aria-label="El agente:" />}
 								<span className="truncate">
+									{c.channel === 'cron' && (
+										<span className="chats-row-cron">{cronPhrase(c.shown) || 'Horario'} · </span>
+									)}
 									{c.last
 										? `${c.last.direction === 'in' && c.kind === 'group' && c.last.author !== c.name ? `${c.last.author}: ` : ''}${c.last.text}`
 										: c.channel === 'web'
@@ -446,12 +488,13 @@ export function AgentChats({
 								</span>
 							</span>
 							{c.simulated && <FlaskConical className="chats-row-sim" aria-label="Simulado" />}
-							{c.active &&
-								(c.channel === 'web' ? (
-									<LoaderCircle className="chats-row-encargo animate-spin" aria-label="Trabajando" />
-								) : (
-									<Handshake className="chats-row-encargo" aria-label="Encargo activo" />
-								))}
+							{c.channel === 'cron' && !c.active && (
+								<Lock
+									className="chats-row-sim text-muted-foreground"
+									aria-label="Sólo lectura: un trabajo programado"
+								/>
+							)}
+							{c.active && <LoaderCircle className="chats-row-encargo animate-spin" aria-label="Trabajando" />}
 						</span>
 					</span>
 				</button>,
@@ -615,6 +658,8 @@ function ChatThread({
 	agentName,
 	chat,
 	conversationId,
+	onSwitched,
+	models,
 	onBack,
 	onTrabajo,
 }: {
@@ -622,6 +667,9 @@ function ChatThread({
 	agentName: string;
 	chat: ChatRow;
 	conversationId?: number;
+	/** It switched sides (real or simulated): the list shows its other side. */
+	onSwitched: () => void;
+	models: Model[];
 	onBack: () => void;
 	/** A message's trabajo, clicked: the chats list filters by it. */
 	onTrabajo?: (trabajo: number) => void;
@@ -629,13 +677,52 @@ function ChatThread({
 	const [lines, setLines] = useState<Line[]>([]);
 	const [loaded, setLoaded] = useState(false);
 	const [completeSince, setCompleteSince] = useState<number | null>(null);
-	// Who is writing now (the server knows: its run thinking for this chat, its encargo, the contact's AI).
+	// Who is writing now (the server knows: its run thinking for this chat, the contact's AI).
 	const [typing, setTyping] = useState<'agent' | 'contact' | null>(null);
 	const [error, setError] = useState('');
 	const [whole, setWhole] = useState(!conversationId);
 	const lastId = useRef(0);
 	const thread = useRef<HTMLDivElement>(null);
 	const [version, setVersion] = useState(0);
+	// A contact's chat (never its owner's group, nor a web one) has a simulated side; its own switch picks which
+	// shows (per chat, angel 11-dic-2026), changed at once here and then in the list.
+	const simmable = chat.channel === 'whatsapp' && chat.role !== 'owner';
+	const [simulated, setSimulated] = useState(chat.simulated);
+	useEffect(() => setSimulated(chat.simulated), [chat.simulated]);
+	const sim = simmable && simulated;
+	const [simError, setSimError] = useState('');
+	const [ask, confirmDialog] = useConfirm();
+	const switchSim = async (on: boolean) => {
+		if (on === sim) return;
+		if (
+			!on &&
+			!(await ask({
+				title: '¿Volver al WhatsApp real?',
+				description: `Desde ahora, lo que el agente le diga a ${chat.name} por WhatsApp sí le llega.`,
+				action: 'Usar WhatsApp real',
+				destructive: true,
+			}))
+		)
+			return;
+		setSimError('');
+		try {
+			await api(`/agents/${agentId}/sim/${encodeURIComponent(chat.id)}/on`, { method: 'PUT', body: { on } });
+			setSimulated(on);
+			onSwitched();
+		} catch (e) {
+			setSimError((e as Error).message);
+		}
+	};
+	const view = sim ? `s${chat.id}` : chat.id;
+	// Its simulator (actors, model), polled only while it shows its simulated side.
+	const simData = useSimChats(agentId, sim);
+	// The composer floats over the messages: they end above it (its height, as it grows).
+	const [composerHeight, setComposerHeight] = useState(0);
+	useEffect(() => {
+		const el = thread.current;
+		if (el && el.scrollHeight - el.scrollTop - el.clientHeight < composerHeight + 80)
+			el.scrollTo({ top: el.scrollHeight });
+	}, [composerHeight]);
 	useEffect(() => {
 		let gone = false;
 		lastId.current = 0;
@@ -643,7 +730,7 @@ function ChatThread({
 		setLoaded(false);
 		const load = () =>
 			api<{ lines: Line[]; completeSince: number | null; typing: 'agent' | 'contact' | null }>(
-				`/agents/${agentId}/chats/${encodeURIComponent(chat.id)}?after=${lastId.current}`,
+				`/agents/${agentId}/chats/${encodeURIComponent(view)}?after=${lastId.current}`,
 			)
 				.then((r) => {
 					if (gone) return;
@@ -661,7 +748,7 @@ function ChatThread({
 			gone = true;
 			clearInterval(timer);
 		};
-	}, [agentId, chat.id, version]);
+	}, [agentId, view, version]);
 	const visible = whole || !conversationId ? lines : lines.filter((l) => l.conversation_id === conversationId);
 	// To the end as lines come; to a search result's line once it shows (lib/chat-jump.ts).
 	useEffect(() => {
@@ -673,12 +760,13 @@ function ChatThread({
 	const boundary = completeSince === null ? -1 : visible.findIndex((l) => !l.backfilled);
 	return (
 		<div className="chats-thread">
+			{confirmDialog}
 			<header className="chats-thread-head">
 				<Button variant="ghost" size="icon-sm" className="chats-back" aria-label="Chats" onClick={onBack}>
 					<ArrowLeft aria-hidden="true" />
 				</Button>
 				<span className="chats-avatar">
-					<span className={cn('encargo-avatar', chat.simulated && 'is-sim')} aria-hidden="true">
+					<span className={cn('encargo-avatar', sim && 'is-sim')} aria-hidden="true">
 						{initials(chat.name)}
 					</span>
 					<ChannelBadge origin="whatsapp" />
@@ -686,13 +774,15 @@ function ChatThread({
 				<div className="min-w-0 flex-1">
 					<p className="flex min-w-0 items-center gap-2 text-sm font-medium">
 						<span className="truncate">{chat.name}</span>
-						{chat.simulated && <Badge variant="warning">Simulado</Badge>}
-						{chat.active && <Badge variant="default">Encargo activo</Badge>}
+						{sim && (
+							<Badge variant="warning" className="h-4 px-1.5 py-0 text-2xs leading-none">
+								Simulado
+							</Badge>
+						)}
 					</p>
 					<p className="truncate text-xs text-muted-foreground">
 						{ROLE[chat.role]}
 						{chat.kind !== 'group' || chat.role !== 'owner' ? ` · ${chat.shown}` : ''}
-						{chat.encargos ? ` · ${chat.encargos} ${chat.encargos === 1 ? 'encargo' : 'encargos'}` : ''}
 					</p>
 				</div>
 				{conversationId && (
@@ -701,130 +791,153 @@ function ChatThread({
 						{whole ? 'Sólo este trabajo' : 'Todo el chat'}
 					</Button>
 				)}
+				{simmable && (
+					<Tabs value={sim ? 'sim' : 'real'} onValueChange={(v) => void switchSim(v === 'sim')}>
+						<TabsList aria-label={`WhatsApp real o simulación con ${chat.name}`}>
+							<TabsTrigger value="real">WhatsApp</TabsTrigger>
+							<TabsTrigger value="sim" className="chats-sim-tab">
+								<FlaskConical aria-hidden="true" />
+								Simulación
+							</TabsTrigger>
+						</TabsList>
+					</Tabs>
+				)}
 			</header>
-			{chat.simulated && <SimControls agentId={agentId} chat={chat} />}
-			<div ref={thread} className="chats-messages" aria-label={`Mensajes con ${chat.name}`} aria-live="polite">
-				{!loaded ? (
-					<p role="status" className="encargo-note">
-						Cargando el chat…
-					</p>
-				) : !visible.length ? (
-					<p className="encargo-note">
-						{lines.length ? 'En este trabajo no hay mensajes de este chat.' : 'Sin mensajes todavía.'}
-					</p>
-				) : (
-					visible.map((m, i) => {
-						const prev = visible[i - 1];
-						const grouped =
-							!!prev &&
-							prev.direction === m.direction &&
-							prev.author === m.author &&
-							day(prev.at) === day(m.at) &&
-							prev.conversation_id === m.conversation_id &&
-							prev.delegation_id === m.delegation_id;
-						const ours = m.direction === 'out';
-						return (
-							<Fragment key={m.id}>
-								{i === boundary && i > 0 && <p className="chats-backfill">{BACKFILL}</p>}
-								{(!prev || day(prev.at) !== day(m.at)) && (
-									<p className="encargo-day">
-										<span>
-											{new Date(m.at).toLocaleDateString('es-MX', {
-												weekday: 'long',
-												day: 'numeric',
-												month: 'long',
-											})}
-										</span>
-									</p>
-								)}
-								{m.delegation_id && (!prev || prev.delegation_id !== m.delegation_id) && (
-									<p className="chats-context">
-										<Handshake aria-hidden="true" />
-										{m.conversation_id ? (
-											<a href={`#/agent/${agentId}/job/${m.conversation_id}/encargos/${m.delegation_id}`}>
-												Encargo #{m.delegation_id}
-											</a>
-										) : (
-											`Encargo #${m.delegation_id}`
-										)}
-									</p>
-								)}
-								<div
-									className={`encargo-row ${ours ? 'is-ours' : 'is-theirs'} ${grouped ? 'is-grouped' : ''}`}
-									data-mid={`line:${m.id}`}
-								>
-									{!ours && (
-										<span className="encargo-avatar is-small" aria-hidden="true">
-											{grouped ? '' : initials(m.author)}
-										</span>
-									)}
-									<div className={cn('encargo-bubble', m.backfilled && ours && 'is-partial')}>
-										{!grouped && (
-											<p className="encargo-author">
-												{ours
-													? m.author === agentName
-														? agentName
-														: `${agentName} · ${m.author}`
-													: chat.simulated
-														? `${m.actor ? 'IA' : 'Tú'} (como ${chat.name})`
-														: m.author}
-											</p>
-										)}
-										<p className="break-words whitespace-pre-wrap">{m.text}</p>
-										{m.files?.length ? <p className="encargo-files">{m.files.join(', ')}</p> : null}
-										<p className="encargo-time">
-											{m.conversation_id &&
-												(onTrabajo ? (
-													<button
-														type="button"
-														className="chats-msg-job"
-														title={`Ver los chats del trabajo #${m.conversation_id}`}
-														aria-label={`Trabajo #${m.conversation_id}: ver sus chats`}
-														onClick={() => onTrabajo(m.conversation_id!)}
-													>
-														<Briefcase aria-hidden="true" />#{m.conversation_id}
-													</button>
-												) : (
-													<a className="chats-msg-job" href={`#/agent/${agentId}/job/${m.conversation_id}`}>
-														<Briefcase aria-hidden="true" />#{m.conversation_id}
-													</a>
-												))}
-											{m.backfilled && ours && <span title="Sólo se guardó su inicio">inicio · </span>}
-											{time(m.at)}
+			{simError && (
+				<p role="alert" className="error px-3 pt-2">
+					{simError}
+				</p>
+			)}
+			{sim && <SimControls agentId={agentId} chat={chat} models={models} sim={simData} />}
+			<div className="chats-body">
+				<div
+					ref={thread}
+					className="chats-messages"
+					style={sim && composerHeight ? { paddingBottom: composerHeight + 12 } : undefined}
+					aria-label={`Mensajes con ${chat.name}`}
+					aria-live="polite"
+				>
+					{!loaded ? (
+						<p role="status" className="encargo-note">
+							Cargando el chat…
+						</p>
+					) : !visible.length ? (
+						<p className="encargo-note">
+							{lines.length ? 'En este trabajo no hay mensajes de este chat.' : 'Sin mensajes todavía.'}
+						</p>
+					) : (
+						visible.map((m, i) => {
+							const prev = visible[i - 1];
+							const grouped =
+								!!prev &&
+								prev.direction === m.direction &&
+								prev.author === m.author &&
+								day(prev.at) === day(m.at) &&
+								prev.conversation_id === m.conversation_id &&
+								prev.delegation_id === m.delegation_id;
+							const ours = m.direction === 'out';
+							return (
+								<Fragment key={m.id}>
+									{i === boundary && i > 0 && <p className="chats-backfill">{BACKFILL}</p>}
+									{(!prev || day(prev.at) !== day(m.at)) && (
+										<p className="encargo-day">
+											<span>
+												{new Date(m.at).toLocaleDateString('es-MX', {
+													weekday: 'long',
+													day: 'numeric',
+													month: 'long',
+												})}
+											</span>
 										</p>
+									)}
+									{m.delegation_id && (!prev || prev.delegation_id !== m.delegation_id) && (
+										<p className="chats-context">
+											<Handshake aria-hidden="true" />
+											Encargo #{m.delegation_id}
+										</p>
+									)}
+									<div
+										className={`encargo-row ${ours ? 'is-ours' : 'is-theirs'} ${grouped ? 'is-grouped' : ''}`}
+										data-mid={`line:${m.id}`}
+									>
+										{!ours && (
+											<span className="encargo-avatar is-small" aria-hidden="true">
+												{grouped ? '' : initials(m.author)}
+											</span>
+										)}
+										<div className={cn('encargo-bubble', m.backfilled && ours && 'is-partial')}>
+											{!grouped && (
+												<p className="encargo-author">
+													{ours
+														? m.author === agentName
+															? agentName
+															: `${agentName} · ${m.author}`
+														: sim
+															? `${m.actor ? 'IA' : 'Tú'} (como ${chat.name})`
+															: m.author}
+												</p>
+											)}
+											<p className="break-words whitespace-pre-wrap">{m.text}</p>
+											{m.files?.length ? <p className="encargo-files">{m.files.join(', ')}</p> : null}
+											<p className="encargo-time">
+												{m.conversation_id &&
+													(onTrabajo ? (
+														<button
+															type="button"
+															className="chats-msg-job"
+															title={`Ver los chats del trabajo #${m.conversation_id}`}
+															aria-label={`Trabajo #${m.conversation_id}: ver sus chats`}
+															onClick={() => onTrabajo(m.conversation_id!)}
+														>
+															<Briefcase aria-hidden="true" />#{m.conversation_id}
+														</button>
+													) : (
+														<a className="chats-msg-job" href={`#/agent/${agentId}/job/${m.conversation_id}`}>
+															<Briefcase aria-hidden="true" />#{m.conversation_id}
+														</a>
+													))}
+												{m.backfilled && ours && <span title="Sólo se guardó su inicio">inicio · </span>}
+												{time(m.at)}
+											</p>
+										</div>
 									</div>
-								</div>
-							</Fragment>
-						);
-					})
-				)}
-				{loaded && typing && (
-					<div
-						className={`encargo-row ${typing === 'agent' ? 'is-ours' : 'is-theirs'}`}
-						role="status"
-						aria-label={`${typing === 'agent' ? agentName : chat.name} está escribiendo`}
-					>
-						{typing === 'contact' && (
-							<span className="encargo-avatar is-small" aria-hidden="true">
-								{initials(chat.name)}
-							</span>
-						)}
-						<div className="encargo-bubble chats-typing" aria-hidden="true">
-							<span />
-							<span />
-							<span />
+								</Fragment>
+							);
+						})
+					)}
+					{loaded && typing && (
+						<div
+							className={`encargo-row ${typing === 'agent' ? 'is-ours' : 'is-theirs'}`}
+							role="status"
+							aria-label={`${typing === 'agent' ? agentName : chat.name} está escribiendo`}
+						>
+							{typing === 'contact' && (
+								<span className="encargo-avatar is-small" aria-hidden="true">
+									{initials(chat.name)}
+								</span>
+							)}
+							<div className="encargo-bubble chats-typing" aria-hidden="true">
+								<span />
+								<span />
+								<span />
+							</div>
 						</div>
-					</div>
-				)}
-				{loaded && completeSince !== null && boundary === -1 && visible.length > 0 && (
-					<p className="chats-backfill">{BACKFILL.replace('Antes de este punto', 'Hasta aquí')}</p>
+					)}
+					{loaded && completeSince !== null && boundary === -1 && visible.length > 0 && (
+						<p className="chats-backfill">{BACKFILL.replace('Antes de este punto', 'Hasta aquí')}</p>
+					)}
+				</div>
+				{sim && (
+					<SimComposer
+						agentId={agentId}
+						chat={chat}
+						sim={simData}
+						onSent={() => setVersion((v) => v + 1)}
+						onHeight={setComposerHeight}
+					/>
 				)}
 			</div>
-			{chat.simulated ? (
-				<SimComposer agentId={agentId} chat={chat} onSent={() => setVersion((v) => v + 1)} />
-			) : (
-				<p className="chats-readonly">Sólo lectura: es su chat real de WhatsApp.</p>
-			)}
+			{!sim && <p className="chats-readonly">Sólo lectura: es su chat real de WhatsApp.</p>}
 			{error && (
 				<p role="alert" className="error px-3 pb-2">
 					{error}
@@ -834,32 +947,103 @@ function ChatThread({
 	);
 }
 
-/** A simulated chat: whether the AI answers as the contact, and who that contact is for it. */
-function SimControls({ agentId, chat }: { agentId: number; chat: ChatRow }) {
-	const sim = useSimChats(agentId);
-	const c = sim.chats?.find((x) => `s${x.chat}` === chat.id) ?? null;
-	const actor = c?.actor ?? null;
-	const auto = actor ? actor.auto : true;
-	const [editing, setEditing] = useState<{ persona: string; goal: string } | null>(null);
+/** The model the agent's own: its simulation plays its contacts with it unless another is picked. */
+const AGENT_MODEL = 'agent';
+/** The simulation's color on a field (utilities, so they win over the field's own). */
+const SIM_FIELD =
+	'border-warning/30 bg-warning-soft/30 text-foreground placeholder:text-warning-on-soft/50 focus-visible:border-warning focus-visible:ring-warning/30';
+
+type SimData = ReturnType<typeof useSimChats>;
+
+/** This chat's actor (the AI that plays the contact) and how to change it: on by default. */
+function useActor(agentId: number, chat: ChatRow, sim: SimData) {
+	const actor = sim.actors?.find((x) => x.chat === chat.id) ?? null;
+	return {
+		actor,
+		auto: actor ? actor.auto : true,
+		set: async (body: Record<string, unknown>) => {
+			await api(`/agents/${agentId}/sim/${encodeURIComponent(chat.id)}/actor`, { method: 'PUT', body });
+			sim.reload();
+		},
+	};
+}
+
+/**
+ * A simulated chat: whether the AI answers as the contact; «Personaje» (an overlay) for who that contact is and
+ * what they want (this contact's) and the model that plays them (all its contacts'). «Limpiar» starts it over.
+ */
+function SimControls({
+	agentId,
+	chat,
+	models,
+	sim,
+}: {
+	agentId: number;
+	chat: ChatRow;
+	models: Model[];
+	sim: SimData;
+}) {
+	const { actor, auto, set } = useActor(agentId, chat, sim);
+	const [editing, setEditing] = useState<{ persona: string; goal: string; model: string } | null>(null);
+	const [saving, setSaving] = useState(false);
 	const [error, setError] = useState('');
-	const set = async (body: Record<string, unknown>) => {
+	const [ask, confirmDialog] = useConfirm();
+	const run = async (work: () => Promise<void>) => {
 		setError('');
 		try {
-			await api(`/agents/${agentId}/sim/${encodeURIComponent(chat.id.slice(1))}/actor`, { method: 'PUT', body });
-			sim.reload();
+			await work();
 		} catch (e) {
 			setError((e as Error).message);
 		}
 	};
-	if (!c) return null;
+	const save = () =>
+		run(async () => {
+			if (!editing) return;
+			setSaving(true);
+			try {
+				await set({ persona: editing.persona, goal: editing.goal });
+				const model = editing.model === AGENT_MODEL ? null : editing.model;
+				if (model !== sim.model)
+					await api(`/agents/${agentId}/sim-model`, { method: 'PUT', body: { model: model ?? '' } });
+				sim.reload();
+				setEditing(null);
+			} finally {
+				setSaving(false);
+			}
+		});
+	const clear = async () => {
+		if (
+			!(await ask({
+				title: '¿Limpiar la simulación?',
+				description: 'Se borran los mensajes de todos sus chats simulados. Sus conversaciones y personajes se quedan.',
+				action: 'Limpiar',
+				destructive: true,
+			}))
+		)
+			return;
+		await run(async () => {
+			await api(`/agents/${agentId}/sim`, { method: 'DELETE' });
+			sim.reload();
+		});
+	};
+	if (!sim.actors) return null;
+	// Its model, also when the catalog no longer offers it.
+	const options = [
+		{ id: AGENT_MODEL, label: 'El del agente' },
+		...models,
+		...(sim.model && !models.some((m) => m.id === sim.model)
+			? [{ id: sim.model, label: `${sim.model.replace(/^openai\//, '')} (ya no se ofrece)` }]
+			: []),
+	];
 	return (
 		<div className="chats-sim">
+			{confirmDialog}
 			<label className="chats-sim-ai">
 				<Sparkles aria-hidden="true" />
 				<span>La IA responde como {chat.name}</span>
 				<Switch
 					checked={auto}
-					onCheckedChange={(on) => void set({ auto: on })}
+					onCheckedChange={(on) => void run(() => set({ auto: on }))}
 					className="data-[state=checked]:bg-warning"
 					aria-label={`La IA responde como ${chat.name}`}
 				/>
@@ -871,77 +1055,162 @@ function SimControls({ agentId, chat }: { agentId: number; chat: ChatRow }) {
 				</span>
 			)}
 			{!auto && actor?.stopped && <span className="chats-sim-state">Se detuvo: {actor.stopped}</span>}
-			<Button
-				variant="ghost"
-				size="sm"
-				className="ml-auto"
-				onClick={() => setEditing({ persona: actor?.persona ?? '', goal: actor?.goal ?? '' })}
-			>
-				<UserPen aria-hidden="true" />
-				Personaje
-			</Button>
-			{error && (
-				<p role="alert" className="error w-full">
-					{error}
-				</p>
-			)}
-			<Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
-				<DialogContent className="sm:max-w-lg">
-					<DialogHeader>
-						<DialogTitle>Personaje de {chat.name}</DialogTitle>
-						<DialogDescription>Lo que la IA sabe de esta persona cuando contesta por ella.</DialogDescription>
-					</DialogHeader>
-					<div className="grid gap-3">
-						<Textarea
-							aria-label="Quién es y qué sabe"
-							value={editing?.persona ?? ''}
-							onChange={(e) => setEditing((x) => (x ? { ...x, persona: e.target.value } : x))}
-							rows={4}
-							maxLength={3000}
-							placeholder="Quién es y qué sabe: p. ej. «Carnicero de Las Dos Marías. Pechuga a $255/kg. Entrega martes y jueves de 9 a 15.»"
-						/>
-						<Input
-							aria-label="Qué quiere de la conversación"
-							value={editing?.goal ?? ''}
-							onChange={(e) => setEditing((x) => (x ? { ...x, goal: e.target.value } : x))}
-							maxLength={1000}
-							placeholder="Qué quiere de la conversación (opcional; con esto también puede escribir primero)"
-						/>
-					</div>
-					<DialogFooter>
-						<Button variant="ghost" onClick={() => setEditing(null)}>
-							Cancelar
-						</Button>
+			<span className="ml-auto flex items-center gap-1">
+				<Popover
+					open={!!editing}
+					onOpenChange={(open) =>
+						setEditing(
+							open ? { persona: actor?.persona ?? '', goal: actor?.goal ?? '', model: sim.model ?? AGENT_MODEL } : null,
+						)
+					}
+				>
+					<PopoverTrigger asChild>
 						<Button
-							onClick={async () => {
-								if (!editing) return;
-								await set({ persona: editing.persona, goal: editing.goal });
-								setEditing(null);
+							variant="ghost"
+							size="sm"
+							className="text-warning-on-soft hover:bg-warning/15 hover:text-warning-on-soft aria-expanded:bg-warning/15"
+						>
+							<UserPen aria-hidden="true" />
+							Personaje
+						</Button>
+					</PopoverTrigger>
+					<PopoverContent align="end" className="chats-sim-pop w-[min(30rem,calc(100vw-2rem))] border-warning/35">
+						<form
+							className="grid gap-3"
+							aria-label={`Personaje de ${chat.name}`}
+							onSubmit={(e) => {
+								e.preventDefault();
+								void save();
 							}}
 						>
-							Guardar
-						</Button>
-					</DialogFooter>
-				</DialogContent>
-			</Dialog>
+							<PopoverHeader>
+								<PopoverTitle className="flex items-center gap-2">
+									<UserPen aria-hidden="true" className="size-4" />
+									Personaje de {chat.name}
+								</PopoverTitle>
+								<PopoverDescription>Lo que la IA sabe de esta persona cuando contesta por ella.</PopoverDescription>
+							</PopoverHeader>
+							<label className="chats-sim-field">
+								<span>Quién es y qué sabe</span>
+								<Textarea
+									value={editing?.persona ?? ''}
+									onChange={(e) => setEditing((x) => (x ? { ...x, persona: e.target.value } : x))}
+									rows={5}
+									maxLength={3000}
+									className={SIM_FIELD}
+									placeholder="p. ej. «Carnicero de Las Dos Marías. Pechuga a $255/kg. Entrega martes y jueves de 9 a 15.»"
+								/>
+							</label>
+							<label className="chats-sim-field">
+								<span>Qué quiere de la conversación</span>
+								<Input
+									value={editing?.goal ?? ''}
+									onChange={(e) => setEditing((x) => (x ? { ...x, goal: e.target.value } : x))}
+									maxLength={1000}
+									className={SIM_FIELD}
+									placeholder="Opcional; con esto también puede escribir primero"
+								/>
+							</label>
+							<label className="chats-sim-field">
+								<span>Modelo de la simulación · todos sus contactos</span>
+								<OptionSelect
+									label="Modelo de la simulación"
+									size="sm"
+									value={editing?.model ?? AGENT_MODEL}
+									onValueChange={(model) => setEditing((x) => (x ? { ...x, model } : x))}
+									options={options}
+									className={SIM_FIELD}
+								/>
+							</label>
+							<div className="flex justify-end gap-2">
+								<Button type="button" variant="ghost" size="sm" onClick={() => setEditing(null)}>
+									Cancelar
+								</Button>
+								<Button
+									type="submit"
+									size="sm"
+									className="bg-warning text-warning-foreground hover:bg-warning/90"
+									disabled={saving}
+								>
+									Guardar
+								</Button>
+							</div>
+						</form>
+					</PopoverContent>
+				</Popover>
+				<Button variant="danger-ghost" size="sm" onClick={() => void clear()}>
+					<Trash2 aria-hidden="true" />
+					Limpiar
+				</Button>
+			</span>
+			{(error || sim.error) && (
+				<p role="alert" className="error w-full">
+					{error || sim.error}
+				</p>
+			)}
 		</div>
 	);
 }
 
-/** What its owner writes as the simulated contact: it reaches the agent as that person's WhatsApp. */
-function SimComposer({ agentId, chat, onSent }: { agentId: number; chat: ChatRow; onSent: () => void }) {
+/**
+ * What its owner writes as the simulated contact (text and files): it reaches the agent as that person's WhatsApp.
+ * While the AI answers as them it shows disabled; a click on it stops the AI and lets its owner write.
+ */
+function SimComposer({
+	agentId,
+	chat,
+	sim,
+	onSent,
+	onHeight,
+}: {
+	agentId: number;
+	chat: ChatRow;
+	sim: SimData;
+	onSent: () => void;
+	/** Its height, as it changes (the messages leave room for it). */
+	onHeight: (px: number) => void;
+}) {
+	const { auto, set } = useActor(agentId, chat, sim);
+	const locked = !!sim.actors && auto;
 	const [text, setText] = useState('');
 	const [busy, setBusy] = useState(false),
 		[error, setError] = useState('');
+	const attach = useAttachments({ files: 10, fileBytes: 10 * 1024 * 1024, totalBytes: 25 * 1024 * 1024 });
+	const box = useRef<HTMLTextAreaElement>(null);
+	const wrap = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		const el = wrap.current;
+		if (!el) return;
+		const seen = new ResizeObserver(() => onHeight(el.offsetHeight));
+		seen.observe(el);
+		return () => {
+			seen.disconnect();
+			onHeight(0);
+		};
+	}, []);
+	// Taking the contact's place: the AI stops (its owner turned it off), and the cursor stays in the box.
+	const takeOver = async () => {
+		if (!locked) return;
+		setError('');
+		try {
+			await set({ auto: false });
+			box.current?.focus();
+		} catch (err) {
+			setError((err as Error).message);
+		}
+	};
 	const send = async (e?: FormEvent) => {
 		e?.preventDefault();
 		const body = text.trim();
-		if (!body || busy) return;
+		if ((!body && !attach.files.length) || busy || locked) return;
 		setBusy(true);
 		setError('');
 		try {
-			await api(`/agents/${agentId}/sim/${encodeURIComponent(chat.id.slice(1))}`, { body: { text: body } });
+			await api(`/agents/${agentId}/sim/${encodeURIComponent(chat.id)}`, {
+				body: { text: body, files: attach.files.map((f) => ({ name: f.name, mime: f.mime, data: f.data })) },
+			});
 			setText('');
+			attach.clear();
 			onSent();
 		} catch (err) {
 			setError((err as Error).message);
@@ -949,30 +1218,67 @@ function SimComposer({ agentId, chat, onSent }: { agentId: number; chat: ChatRow
 			setBusy(false);
 		}
 	};
+	// The chat's composer (work-chat.tsx), with only what writing as a contact needs: attach and send.
 	return (
-		<form className="chats-composer" onSubmit={send}>
-			<Textarea
-				aria-label={`Mensaje como ${chat.name}`}
-				value={text}
-				onChange={(e) => setText(e.target.value)}
-				onKeyDown={(e) => {
-					if (e.key === 'Enter' && !e.shiftKey) {
-						e.preventDefault();
-						void send();
-					}
-				}}
-				placeholder={`Escribe como ${chat.name}… (/terminar cierra la conversación)`}
-				rows={1}
-				maxLength={4000}
-			/>
-			<Button type="submit" size="icon" aria-label="Enviar" disabled={busy || !text.trim()}>
-				<Send aria-hidden="true" />
-			</Button>
-			{error && (
-				<p role="alert" className="error w-full">
-					{error}
+		<div ref={wrap} className="designer-composer-wrap chats-sim-composer">
+			{(error || attach.error) && (
+				<p role="alert" className="error mb-2">
+					{error || attach.error}
 				</p>
 			)}
-		</form>
+			<form
+				className="designer-composer"
+				data-locked={locked || undefined}
+				onSubmit={send}
+				onDrop={attach.onDrop}
+				onDragOver={attach.onDragOver}
+			>
+				<AttachmentChips files={attach.files} onRemove={attach.remove} />
+				<textarea
+					ref={box}
+					className="designer-composer-input chats-sim-input"
+					aria-label={`Mensaje como ${chat.name}`}
+					aria-disabled={locked || undefined}
+					readOnly={locked}
+					value={text}
+					onChange={(e) => setText(e.target.value)}
+					onPointerDown={() => void takeOver()}
+					onPaste={attach.onPaste}
+					onKeyDown={(e) => {
+						if (locked) {
+							if (e.key === 'Enter' || e.key === ' ') {
+								e.preventDefault();
+								void takeOver();
+							}
+							return;
+						}
+						if (e.key === 'Enter' && !e.shiftKey) {
+							e.preventDefault();
+							void send();
+						}
+					}}
+					placeholder={
+						locked
+							? `La IA responde como ${chat.name}: haz clic para escribir tú (la detiene)`
+							: `Escribe como ${chat.name}… (/terminar cierra la conversación)`
+					}
+					rows={2}
+					maxLength={4000}
+				/>
+				<div className="designer-composer-actions">
+					<div className="mr-auto flex items-center gap-1">
+						<AttachButton onFiles={(f) => void (locked ? takeOver() : attach.add(f))} disabled={busy} />
+					</div>
+					<Button
+						type="submit"
+						size="icon"
+						aria-label="Enviar"
+						disabled={busy || locked || (!text.trim() && !attach.files.length)}
+					>
+						<ArrowUp aria-hidden="true" />
+					</Button>
+				</div>
+			</form>
+		</div>
 	);
 }

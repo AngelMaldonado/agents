@@ -1,11 +1,11 @@
 // What «/» offers about an agent, for both «/» menus: the schedule editor's (markdown-mini.tsx) and the work
-// chat composer's (slash-commands.tsx). One source: its skills, its MCP servers and its recipes, by category.
+// chat composer's (slash-commands.tsx). One source: its skills and its MCP servers, by category.
 import { useEffect, useMemo, useState } from 'react';
-import { BookOpen, Plug, Workflow, type LucideIcon } from 'lucide-react';
+import { BookOpen, Plug, type LucideIcon } from 'lucide-react';
 import { api, type Agent, type Harness } from '@/api';
 import type { AppEntry, AppsResponse } from '../../../shared/apps';
 
-export type SlashKind = 'skill' | 'mcp' | 'recipe';
+export type SlashKind = 'skill' | 'mcp';
 /** One entry of a «/» menu: its category, what it shows and the text it leaves in place of «/query». */
 export type SlashItem = { id: string; kind: SlashKind; label: string; description?: string; insert: string };
 
@@ -13,7 +13,6 @@ export type SlashItem = { id: string; kind: SlashKind; label: string; descriptio
 export const SLASH_KINDS: { kind: SlashKind; label: string; icon: LucideIcon; empty: string }[] = [
 	{ kind: 'skill', label: 'Skills', icon: BookOpen, empty: 'Este agente no tiene skills.' },
 	{ kind: 'mcp', label: 'MCP', icon: Plug, empty: 'Sin MCP conectados.' },
-	{ kind: 'recipe', label: 'Recetas', icon: Workflow, empty: 'Sin recetas.' },
 ];
 
 /**
@@ -22,8 +21,6 @@ export const SLASH_KINDS: { kind: SlashKind; label: string; icon: LucideIcon; em
  *   the skill).
  * - MCP: its contract's servers and the MCP apps granted to it (Apps): «el MCP «<name>» », in words, as the
  *   agent knows them by name.
- * - Recetas: its contract's recipes, when it has the flows tool: «la receta «<name>» » (the agent starts one
- *   by name with task_plan).
  * Its harness comes from the caller when given, else from the list of agents.
  */
 export function useAgentCommands(agentId: number, given?: Harness): SlashItem[] {
@@ -79,13 +76,6 @@ export function useAgentCommands(agentId: number, given?: Harness): SlashItem[] 
 					description: 'App conectada',
 					insert: `el MCP «${a.name}» `,
 				});
-		const recipes: SlashItem[] = (h?.tools.includes('flows') ? (h.flows ?? []) : []).map((r) => ({
-			id: `recipe:${r.name}`,
-			kind: 'recipe',
-			label: r.name,
-			description: r.description,
-			insert: `la receta «${r.name}» `,
-		}));
-		return [...skills, ...mcp.values(), ...recipes];
+		return [...skills, ...mcp.values()];
 	}, [h, mcpApps]);
 }

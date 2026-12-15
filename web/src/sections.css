@@ -597,7 +597,7 @@ a.schedule-run:hover {
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-/* Its categories (Skills · MCP · Recetas), as asterion's «@»: an icon, the name and a chevron. */
+/* Its categories (Skills · MCP), as asterion's «@»: an icon, the name and a chevron. */
 .slash-category {
 	display: flex;
 	align-items: center;

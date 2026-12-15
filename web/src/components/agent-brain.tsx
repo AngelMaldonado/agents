@@ -1,16 +1,14 @@
 // Configuración → Avanzado (Angel 12-nov-2026): the agent as a character. Its card (face, level = its revision,
-// its model, its five personality dials, the rubric it is judged by), its skill tree (the harness by branch:
-// tools, skills, MCP, CLI, plugins, encargo templates and recipes) and its prompt by sections (its contract's,
-// editable and reorderable; the platform's and its personality's, to read). Tuning is easy: a node clicked off
+// its model, its style, the rubric it is judged by), its skill tree (the harness by branch:
+// tools, skills, MCP, CLI, plugins) and its prompt by sections (its contract's,
+// editable and reorderable; the platform's, to read). Tuning is easy: a node clicked off
 // or a star changed goes to a background test on its computer's image and applies only if it passes; if it
 // fails, the agent stays as it was and the error shows.
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
 	BookOpen,
 	Brain,
-	ChevronRight,
 	Globe,
-	Handshake,
 	GripVertical,
 	Loader2,
 	Lock,
@@ -19,24 +17,14 @@ import {
 	Pencil,
 	Plug,
 	ScrollText,
-	Sparkles,
 	SquareTerminal,
 	Star,
 	TriangleAlert,
-	Workflow,
 	X,
 	type LucideIcon,
 } from 'lucide-react';
 import { api, type Agent, type Harness, type PublicSettings } from '@/api';
-import {
-	PLUGINS,
-	RUBRIC,
-	TOOLS,
-	type DelegationField,
-	type DelegationTemplate,
-	type FlowRecipe,
-} from '../../../sandbox/harness';
-import { DIALS, personalitySection, type Personality } from '../../../shared/personality';
+import { PLUGINS, RUBRIC, TOOLS } from '../../../sandbox/harness';
 import { useAgentConfiguration } from '@/AgentConfiguration';
 import { AgentFace } from '@/components/agent-face';
 import { AgentStyle } from '@/components/agent-style';
@@ -50,21 +38,13 @@ import {
 	DialogTitle,
 } from '@/components/ui/dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { Slider } from '@/components/ui/slider';
-import { Input } from '@/components/ui/input';
-import { Switch } from '@/components/ui/switch';
-import { Textarea } from '@/components/ui/textarea';
-import { OptionSelect } from '@/components/option-select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { ContractMarkdown } from '@/components/design-content';
-import { RecipeDetail, TemplateDetail } from '@/components/harness-content';
 import { cn } from '@/lib/utils';
 import { keepOpenForVim } from '@/lib/vim-escape';
 
 // Its editor (CodeMirror, markdown): loaded when a section opens.
 const RoleEditor = lazy(() => import('@/components/role-editor').then((m) => ({ default: m.RoleEditor })));
-// The canvas library is heavy: loaded when a workflow opens.
-const RecipeCanvas = lazy(() => import('@/components/agent-flows').then((m) => ({ default: m.RecipeCanvas })));
 
 type Tune = {
 	id: number;
@@ -213,20 +193,6 @@ function Character({
 	/** A change in test, or why it did not apply. */
 	notice?: ReactNode;
 }) {
-	const [dials, setDials] = useState<Personality>((agent.personality ?? {}) as Personality);
-	const [error, setError] = useState('');
-	useEffect(() => setDials((agent.personality ?? {}) as Personality), [agent.personality]);
-	const setDial = async (key: string, value: number) => {
-		const next = { ...dials, [key]: value };
-		setDials(next);
-		setError('');
-		try {
-			await api(`/agents/${agent.id}/personality`, { method: 'PUT', body: { personality: next } });
-			onChanged();
-		} catch (e) {
-			setError((e as Error).message);
-		}
-	};
 	const model = settings.models.find((m) => m.id === agent.model)?.label ?? agent.model;
 	return (
 		<section className="panel brain-card" aria-label="Personaje">
@@ -243,44 +209,6 @@ function Character({
 				</div>
 			</div>
 			<AgentStyle agent={agent} mine={mine} onChanged={onChanged} />
-			<h3 className="brain-heading">Personalidad</h3>
-			<div className="grid gap-2">
-				{DIALS.map((d) => {
-					const v = dials[d.key] ?? 3;
-					return (
-						<div key={d.key} className="brain-dial">
-							<span className="brain-dial-name">{d.name}</span>
-							<span className="brain-dial-end">{d.low}</span>
-							<span
-								className="brain-slider"
-								title={v === 3 ? 'Como dice la plataforma' : (d.lines as Record<number, string>)[v]}
-							>
-								<Slider
-									min={1}
-									max={5}
-									step={1}
-									value={[v]}
-									disabled={!mine}
-									aria-label={d.name}
-									onValueChange={([n]) => setDials((x) => ({ ...x, [d.key]: n }))}
-									onValueCommit={([n]) => void setDial(d.key, n)}
-								/>
-								<span className="brain-ticks" aria-hidden="true">
-									{[1, 2, 3, 4, 5].map((n) => (
-										<span key={n} className={cn(n === v && 'is-on')} />
-									))}
-								</span>
-							</span>
-							<span className="brain-dial-end">{d.high}</span>
-						</div>
-					);
-				})}
-			</div>
-			{error && (
-				<p role="alert" className="error">
-					{error}
-				</p>
-			)}
 		</section>
 	);
 }
@@ -355,13 +283,8 @@ type Node = {
 	state: 'on' | 'off' | 'locked';
 	/** Clicking it: what the harness becomes, and in its owner's words. */
 	toggle?: () => [Harness, string];
-	/** Read more: a skill's instructions, an encargo's whole template. */
-	sheet?: {
-		label: string;
-		body: ReactNode | ((close: () => void) => ReactNode);
-		/** It already says its description (an encargo's objective). */
-		whole?: boolean;
-	};
+	/** Read more: a skill's instructions. */
+	sheet?: { label: string; body: ReactNode };
 };
 
 function SkillTree({
@@ -406,45 +329,7 @@ function SkillTree({
 		{
 			name: 'Delegar',
 			icon: Network,
-			nodes: [
-				tool('subagents'),
-				tool('delegations'),
-				...(h.delegations ?? []).map((d) => ({
-					key: `delegation:${d.name}`,
-					name: `Encargo: ${d.name}`,
-					description: d.objective,
-					sheet: {
-						label: 'Ver plantilla',
-						whole: true,
-						body: (close: () => void) => (
-							<TemplateSheet
-								t={d}
-								mine={mine}
-								busy={busy}
-								onClose={close}
-								onSave={(next) =>
-									onTune(
-										{ ...h, delegations: (h.delegations ?? []).map((x) => (x.name === d.name ? next : x)) },
-										`Editó el encargo ${d.name}`,
-									)
-								}
-							/>
-						),
-					},
-					state: 'on' as const,
-					toggle: () =>
-						without('delegations', (x: { name: string }) => x.name !== d.name, `Quitó el encargo ${d.name}`),
-				})),
-				tool('flows'),
-				...(h.flows ?? []).map((f) => ({
-					key: `flow:${f.name}`,
-					name: `Receta: ${f.name}`,
-					description: f.description,
-					sheet: { label: 'Ver receta', body: <RecipeDetail r={f} /> },
-					state: 'on' as const,
-					toggle: () => without('flows', (x: { name: string }) => x.name !== f.name, `Quitó la receta ${f.name}`),
-				})),
-			],
+			nodes: [tool('subagents')],
 		},
 		{
 			name: 'Skills',
@@ -501,27 +386,6 @@ function SkillTree({
 	return (
 		<section className="panel brain-tree" aria-label="Árbol de habilidades">
 			<h3 className="brain-heading">Habilidades</h3>
-			{!!(h.flows?.length || h.delegations?.length) && (
-				<div className="brain-workflows">
-					{(h.flows ?? []).map((f) => (
-						<WorkflowTile key={f.name} recipe={f} />
-					))}
-					{(h.delegations ?? []).map((d) => (
-						<EncargoTile
-							key={d.name}
-							t={d}
-							mine={mine}
-							busy={busy}
-							onSave={(next) =>
-								onTune(
-									{ ...h, delegations: (h.delegations ?? []).map((x) => (x.name === d.name ? next : x)) },
-									`Editó el encargo ${d.name}`,
-								)
-							}
-						/>
-					))}
-				</div>
-			)}
 			<div className="brain-branches">
 				{branches.map((b) => (
 					<div key={b.name} className="brain-branch">
@@ -608,206 +472,13 @@ function SkillNode({
 					<DialogContent className="sm:max-w-2xl">
 						<DialogHeader>
 							<DialogTitle>{n.name}</DialogTitle>
-							{n.sheet.whole ? (
-								<DialogDescription className="sr-only">{n.description}</DialogDescription>
-							) : (
-								<DialogDescription>{n.description}</DialogDescription>
-							)}
+							<DialogDescription>{n.description}</DialogDescription>
 						</DialogHeader>
-						{typeof n.sheet.body === 'function' ? n.sheet.body(() => setDetail(false)) : n.sheet.body}
+						{n.sheet.body}
 					</DialogContent>
 				</Dialog>
 			)}
 		</Popover>
-	);
-}
-
-/**
- * An encargo template: read, or edited as a form. Saving it goes the tree's way: tested in the background,
- * applied only if it passes. Its name stays (its recipes name it).
- */
-function TemplateSheet({
-	t,
-	mine,
-	busy,
-	onSave,
-	onClose,
-}: {
-	t: DelegationTemplate;
-	mine: boolean;
-	busy: boolean;
-	onSave: (next: DelegationTemplate) => void;
-	onClose: () => void;
-}) {
-	const [draft, setDraft] = useState<DelegationTemplate | null>(null);
-	const lines = (text: string) =>
-		text
-			.split('\n')
-			.map((x) => x.trim())
-			.filter(Boolean);
-	if (!draft)
-		return (
-			<>
-				<TemplateDetail t={t} />
-				{mine && (
-					<DialogFooter>
-						<Button variant="outline" disabled={busy} onClick={() => setDraft(structuredClone(t))}>
-							<Pencil aria-hidden="true" />
-							Editar
-						</Button>
-					</DialogFooter>
-				)}
-			</>
-		);
-	const d = draft;
-	const set = (patch: Partial<DelegationTemplate>) => setDraft({ ...d, ...patch });
-	const setField = (i: number, patch: Partial<DelegationField>) =>
-		set({ collect: { ...d.collect, fields: d.collect.fields.map((f, j) => (j === i ? { ...f, ...patch } : f)) } });
-	return (
-		<>
-			<div className="brain-form">
-				<label className="brain-form-row">
-					<span>Objetivo</span>
-					<Textarea rows={3} value={d.objective} onChange={(e) => set({ objective: e.target.value })} />
-				</label>
-				<label className="brain-form-row">
-					<span>Presentación</span>
-					<Textarea rows={2} value={d.intro} onChange={(e) => set({ intro: e.target.value })} />
-				</label>
-				<label className="brain-form-row">
-					<span>Reglas · una por línea</span>
-					<Textarea rows={5} value={d.rules.join('\n')} onChange={(e) => set({ rules: e.target.value.split('\n') })} />
-				</label>
-				<div className="brain-form-row">
-					<span className="flex items-center justify-between gap-2">
-						Datos que obtiene
-						<label className="flex flex-row items-center gap-2 text-xs font-normal text-muted-foreground">
-							Varios renglones
-							<Switch
-								checked={d.collect.list}
-								onCheckedChange={(list) => set({ collect: { ...d.collect, list } })}
-								aria-label="Varios renglones"
-							/>
-						</label>
-					</span>
-					<div className="grid gap-2">
-						{d.collect.fields.map((f, i) => (
-							<div key={i} className="brain-field">
-								<Input
-									aria-label="Nombre del dato"
-									value={f.name}
-									onChange={(e) => setField(i, { name: e.target.value })}
-									placeholder="nombre"
-								/>
-								<OptionSelect
-									label="Tipo"
-									value={f.type}
-									onValueChange={(type) => setField(i, { type: type as DelegationField['type'] })}
-									options={[
-										{ id: 'text', label: 'Texto' },
-										{ id: 'number', label: 'Número' },
-										{ id: 'boolean', label: 'Sí/no' },
-									]}
-								/>
-								<Input
-									aria-label="Qué es"
-									value={f.description}
-									onChange={(e) => setField(i, { description: e.target.value })}
-									placeholder="Qué es"
-								/>
-								<Button
-									variant="ghost"
-									size="icon-sm"
-									aria-label={`Quitar ${f.name}`}
-									disabled={d.collect.fields.length <= 1}
-									onClick={() => set({ collect: { ...d.collect, fields: d.collect.fields.filter((_, j) => j !== i) } })}
-								>
-									<X aria-hidden="true" />
-								</Button>
-							</div>
-						))}
-						<div>
-							<Button
-								variant="outline"
-								size="sm"
-								disabled={d.collect.fields.length >= 12}
-								onClick={() =>
-									set({
-										collect: {
-											...d.collect,
-											fields: [...d.collect.fields, { name: '', type: 'text', description: '' }],
-										},
-									})
-								}
-							>
-								Agregar dato
-							</Button>
-						</div>
-					</div>
-				</div>
-				<label className="brain-form-row">
-					<span>Escala al agente si · uno por línea</span>
-					<Textarea
-						rows={4}
-						value={d.escalate.join('\n')}
-						onChange={(e) => set({ escalate: e.target.value.split('\n') })}
-					/>
-				</label>
-				<div className="brain-form-inline">
-					<div className="grid gap-1.5 font-medium">
-						<span className="flex items-center justify-between gap-2">
-							Mensajes máximo
-							<label className="flex flex-row items-center gap-1.5 text-xs font-normal whitespace-nowrap text-muted-foreground">
-								Sin límite
-								<Switch
-									checked={d.maxMessages === null}
-									onCheckedChange={(free) => set({ maxMessages: free ? null : 16 })}
-									aria-label="Sin límite de mensajes"
-								/>
-							</label>
-						</span>
-						<Input
-							type="number"
-							min={1}
-							max={40}
-							disabled={d.maxMessages === null}
-							value={d.maxMessages ?? ''}
-							placeholder="Sin límite"
-							aria-label="Mensajes máximo"
-							onChange={(e) => set({ maxMessages: Number(e.target.value) })}
-						/>
-					</div>
-					<label>
-						<span>Horas máximo</span>
-						<Input
-							type="number"
-							min={1}
-							max={168}
-							value={d.maxHours}
-							onChange={(e) => set({ maxHours: Number(e.target.value) })}
-						/>
-					</label>
-					<label className="flex flex-row items-center gap-2 sm:col-span-2">
-						<Switch checked={d.files} onCheckedChange={(files) => set({ files })} aria-label="Manda archivos" />
-						<span>Puede mandar archivos</span>
-					</label>
-				</div>
-			</div>
-			<DialogFooter>
-				<Button variant="ghost" onClick={() => setDraft(null)}>
-					Cancelar
-				</Button>
-				<Button
-					disabled={busy}
-					onClick={() => {
-						onSave({ ...d, rules: lines(d.rules.join('\n')), escalate: lines(d.escalate.join('\n')) });
-						onClose();
-					}}
-				>
-					Guardar y probar
-				</Button>
-			</DialogFooter>
-		</>
 	);
 }
 
@@ -826,91 +497,6 @@ function split(role: string): Section[] {
 }
 const join = (sections: Section[]) => sections.map((s) => s.text).join('\n\n') + '\n';
 const tokens = (text: string) => Math.max(1, Math.round(text.length / 4));
-
-/** Its workflow (a recipe of its harness): a glowing tile; its ideal steps on the canvas, on click. */
-/** An encargo template: a tile in WhatsApp's green (it talks there); its template, readable and editable, on click. */
-function EncargoTile({
-	t,
-	mine,
-	busy,
-	onSave,
-}: {
-	t: DelegationTemplate;
-	mine: boolean;
-	busy: boolean;
-	onSave: (next: DelegationTemplate) => void;
-}) {
-	const [open, setOpen] = useState(false);
-	const fields = t.collect.fields.length;
-	return (
-		<>
-			<button type="button" className="brain-workflow is-encargo" onClick={() => setOpen(true)}>
-				<span className="brain-workflow-icon">
-					<Handshake aria-hidden="true" />
-				</span>
-				<span className="min-w-0 flex-1 text-left">
-					<span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
-						Encargo <code className="brain-alias truncate">{t.name}</code>
-					</span>
-					<span className="block truncate text-2xs text-muted-foreground">
-						{fields} {fields === 1 ? 'dato' : 'datos'} ·{' '}
-						{t.maxMessages === null ? 'sin límite de mensajes' : `hasta ${t.maxMessages} mensajes`} ·{' '}
-						{t.description || t.objective}
-					</span>
-				</span>
-				<ChevronRight className="brain-workflow-arrow" aria-hidden="true" />
-			</button>
-			<Dialog open={open} onOpenChange={setOpen}>
-				<DialogContent className="sm:max-w-2xl">
-					<DialogHeader>
-						<DialogTitle className="flex items-center gap-2">
-							Encargo <code className="brain-alias">{t.name}</code>
-						</DialogTitle>
-						<DialogDescription className="sr-only">{t.objective}</DialogDescription>
-					</DialogHeader>
-					{open && <TemplateSheet t={t} mine={mine} busy={busy} onSave={onSave} onClose={() => setOpen(false)} />}
-				</DialogContent>
-			</Dialog>
-		</>
-	);
-}
-
-function WorkflowTile({ recipe }: { recipe: FlowRecipe }) {
-	const [open, setOpen] = useState(false);
-	return (
-		<>
-			<button type="button" className="brain-workflow" onClick={() => setOpen(true)}>
-				<span className="brain-workflow-icon">
-					<Workflow aria-hidden="true" />
-				</span>
-				<span className="min-w-0 flex-1 text-left">
-					<span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold">
-						Workflow <code className="brain-alias truncate">{recipe.name}</code>
-					</span>
-					<span className="block truncate text-2xs text-muted-foreground">
-						Receta · {recipe.steps.length} {recipe.steps.length === 1 ? 'paso' : 'pasos'} · {recipe.description}
-					</span>
-				</span>
-				<ChevronRight className="brain-workflow-arrow" aria-hidden="true" />
-			</button>
-			<Dialog open={open} onOpenChange={setOpen}>
-				<DialogContent className="sm:max-w-5xl">
-					<DialogHeader>
-						<DialogTitle className="flex items-center gap-2">
-							Workflow <code className="brain-alias">{recipe.name}</code>
-						</DialogTitle>
-						<DialogDescription>{recipe.objective}</DialogDescription>
-					</DialogHeader>
-					{open && (
-						<Suspense fallback={<p className="muted small">Cargando el lienzo…</p>}>
-							<RecipeCanvas recipe={recipe} />
-						</Suspense>
-					)}
-				</DialogContent>
-			</Dialog>
-		</>
-	);
-}
 
 function PromptSections({
 	agent,
@@ -983,7 +569,6 @@ function PromptSections({
 		if (el) tiles.current.set(key, el);
 		else tiles.current.delete(key);
 	};
-	const traits = personalitySection((agent.personality ?? {}) as Personality);
 	return (
 		<section className="panel brain-prompt" aria-label="Prompt por secciones">
 			<h3 className="brain-heading">Prompt · en el orden en que lo lee</h3>
@@ -1030,15 +615,6 @@ function PromptSections({
 						/>
 					);
 				})}
-				<Tile
-					n={sections.length + 2}
-					icon={<Sparkles aria-hidden="true" />}
-					title="Personalidad"
-					sub={traits ? 'De los controles del personaje' : 'Como dice la plataforma'}
-					onOpen={() =>
-						setReading({ title: 'Personalidad', text: traits || 'Todos los controles al centro: sin líneas extra.' })
-					}
-				/>
 			</div>
 			{error && (
 				<p role="alert" className="error">
