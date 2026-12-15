@@ -208,13 +208,21 @@ try {
 	);
 	await db.query('update agents set state_ref=$2 where id=$1', [agent, `agents-${instance}-agent-${agent}`]);
 	await request(owner.cookie, `/agents/${agent}/shares`, { people: [ana.id, beto.id, carla.id] }, 'PUT');
-	const conv = (await request(owner.cookie, `/agents/${agent}/conversations`, { requestId: crypto.randomUUID() }))
-		.conversation.id;
-	const messages = `/agents/${agent}/conversations/${conv}/messages`;
-	const send = (cookie: string, text: string) => request(cookie, messages, { text, requestId: crypto.randomUUID() });
+	// Each person it is shared with writes in a conversation of their own (another's is a 404 for them); the agent
+	// still takes one task at a time, whichever conversation it came from.
+	const messagesOf = async (cookie: string) =>
+		`/agents/${agent}/conversations/${
+			(await request(cookie, `/agents/${agent}/conversations`, { requestId: crypto.randomUUID() })).conversation.id
+		}/messages`;
+	const inbox = new Map(
+		await Promise.all([ana, beto, carla].map(async (p) => [p.cookie, await messagesOf(p.cookie)] as const)),
+	);
+	const messages = (who: { cookie: string }) => inbox.get(who.cookie)!;
+	const send = (who: { cookie: string }, text: string) =>
+		request(who.cookie, messages(who), { text, requestId: crypto.randomUUID() });
 	const state = async (id: number) =>
 		(await db.query('select run_id::int,routed_as from messages where id=$1', [id])).rows[0];
-	const a = await send(ana.cookie, 'TAREA_A: primera tarea, de Ana.');
+	const a = await send(ana, 'TAREA_A: primera tarea, de Ana.');
 	let aRun: any,
 		aRound: number = 0;
 	await waitFor(async () => {
@@ -229,29 +237,36 @@ try {
 	assert.equal(aRun.requested_by, ana.id);
 	assert.equal(aRun.requested_by_name, ana.name);
 	assert.equal(aRun.person_id, owner.id);
-	const b = await send(beto.cookie, 'TAREA_B: segunda tarea, de Beto.'),
-		c = await send(carla.cookie, 'TAREA_C: tercera tarea, de Carla.');
+	const b = await send(beto, 'TAREA_B: segunda tarea, de Beto.'),
+		c = await send(carla, 'TAREA_C: tercera tarea, de Carla.');
 	await Bun.sleep(750);
 	for (const m of [b, c]) assert.deepEqual(await state(m.message_id), { run_id: null, routed_as: null });
-	for (const path of [
-		`/tasks/${aRun.id}/steer`,
-		`/tasks/${aRun.id}/help`,
-		`/tasks/${aRun.id}/cancel`,
-		`/tasks/${aRun.id}/control`,
-	])
-		await request(beto.cookie, path, { text: 'No autorizado', round: aRound, on: true }, 'POST', 403);
+	// Someone else's run: cancel cannot even see it (404); steer, help and control refuse it (403).
+	for (const [op, status] of [
+		['steer', 403],
+		['help', 403],
+		['cancel', 404],
+		['control', 403],
+	] as const)
+		await request(
+			beto.cookie,
+			`/tasks/${aRun.id}/${op}`,
+			{ text: 'No autorizado', round: aRound, on: true },
+			'POST',
+			status,
+		);
 	await request(
 		beto.cookie,
-		messages,
+		messages(beto),
 		{ text: 'No responder por Ana', requestId: crypto.randomUUID(), replyTo: { runId: aRun.id, round: aRound } },
 		'POST',
 		400,
 	);
-	const follow = await send(ana.cookie, 'Seguimiento para Ana');
+	const follow = await send(ana, 'Seguimiento para Ana');
 	await waitFor(async () => (await state(follow.message_id)).routed_as === 'queued', 'Ana follow-up queued');
-	await request(beto.cookie, `${messages}/${follow.message_id}/send`, {}, 'POST', 400);
-	await request(beto.cookie, `${messages}/${follow.message_id}`, undefined, 'DELETE', 400);
-	await request(ana.cookie, `${messages}/${follow.message_id}`, undefined, 'DELETE');
+	await request(beto.cookie, `${messages(ana)}/${follow.message_id}/send`, {}, 'POST', 404);
+	await request(beto.cookie, `${messages(ana)}/${follow.message_id}`, undefined, 'DELETE', 404);
+	await request(ana.cookie, `${messages(ana)}/${follow.message_id}`, undefined, 'DELETE');
 	console.log(
 		'PASS actual shared task: requester metadata, other users wait, cannot steer/answer/cancel/take over or edit someone else’s queue',
 	);
@@ -264,7 +279,7 @@ try {
 		'blocked task reconnects',
 	);
 	for (const m of [b, c]) assert.deepEqual(await state(m.message_id), { run_id: null, routed_as: null });
-	await request(ana.cookie, messages, {
+	await request(ana.cookie, messages(ana), {
 		text: 'RESPUESTA_PERMITIDA: termina Ana.',
 		requestId: crypto.randomUUID(),
 		replyTo: { runId: aRun.id, round: aRound },
@@ -284,9 +299,9 @@ try {
 	assert.notEqual(bRun.id, aRun.id);
 	assert.equal(bRun.requested_by, beto.id);
 	assert.deepEqual(await state(c.message_id), { run_id: null, routed_as: null });
-	await request(carla.cookie, `/tasks/${bRun.id}/cancel`, {}, 'POST', 403);
+	await request(carla.cookie, `/tasks/${bRun.id}/cancel`, {}, 'POST', 404);
 	// The owner retains the explicit ability to intervene in a shared task.
-	await request(owner.cookie, messages, {
+	await request(owner.cookie, messages(beto), {
 		text: 'RESPUESTA_PERMITIDA: el dueño termina Beto.',
 		requestId: crypto.randomUUID(),
 		replyTo: { runId: bRun.id, round: bRound },
