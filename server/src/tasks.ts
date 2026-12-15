@@ -38,7 +38,7 @@ import * as flows from './flows';
 import * as simCard from './simulated-card';
 import * as lessons from './lessons';
 import * as jobs from './jobs';
-import { requestRoute, startPrompt, filesFor, render, receive } from './inbox';
+import { requestRoute, startPrompt, filesFor, imagesOf, render, receive } from './inbox';
 import * as whatsapp from './whatsapp';
 import * as secrets from './secrets';
 import * as accesses from './accesses';
@@ -2339,8 +2339,9 @@ async function deliverQueued(l: Live, as: 'prompt' | 'steer', messageId?: number
 		as === 'prompt' ? 'follow_up' : 'steer',
 	]);
 	if (!taken) return false; // removed or sent a moment ago
+	const images = imagesOf(files);
 	l.sup.send(JSON.stringify({ t: 'files', files }));
-	l.sup.send(JSON.stringify({ t: 'pi_cmd', cmd: { type: as, message: text } }));
+	l.sup.send(JSON.stringify({ t: 'pi_cmd', cmd: { type: as, message: text, ...(images.length ? { images } : {}) } }));
 	await event(l.ref, as === 'prompt' ? 'follow_up' : 'steer', { text, source: m.source, message_id: m.id });
 	if (as === 'prompt') await setState(l.ref.id, 'thinking');
 	return true;

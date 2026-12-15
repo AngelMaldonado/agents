@@ -7,6 +7,7 @@ import { existsSync } from 'node:fs';
 import { exec, migrate, row } from './db';
 import { startDbos } from './dbos';
 import * as people from './people';
+import * as devices from './devices';
 import * as agents from './agents';
 import * as accesses from './accesses';
 import { search } from './search';
@@ -116,7 +117,7 @@ Bun.serve({
 			: new Response('not here', { status: 404 }),
 });
 
-type Env = { Variables: { me: people.Person } };
+type Env = { Variables: { me: people.Person; device?: devices.DeviceAuth } };
 const app = new Hono<Env>();
 app.get('/healthz', (c) =>
 	c.json({
@@ -254,6 +255,17 @@ app.get('/api/public/runs/:id/files/:name', async (c) => {
 
 app.use('/api/*', async (c, next) => {
 	const open = ['/api/me', '/api/join', '/api/invite', '/api/public/'];
+	const deviceToken = devices.parseDeviceHeader(c.req.header('authorization'));
+	if (deviceToken !== null) {
+		const dev = await devices.authenticate(deviceToken);
+		if (!dev) return c.json({ error: 'Token de dispositivo inválido o revocado.' }, 401);
+		if (!devices.allowsApiRoute(c.req.method, c.req.path, dev.agentId))
+			return c.json({ error: 'Token de dispositivo sin permiso para esta ruta.' }, 403);
+		c.set('me', dev.person);
+		c.set('device', dev);
+		await next();
+		return;
+	}
 	const me = await people.whoIs(getCookie(c, people.COOKIE));
 	if (me) c.set('me', me);
 	if (!me && !open.some((p) => c.req.path.startsWith(p))) return c.json({ error: 'Entra con tu nombre.' }, 401);
@@ -274,7 +286,13 @@ const adminOnly = (c: Context<Env>) => (c.get('me').admin ? null : c.json({ erro
 
 app.get('/api/me', async (c) => {
 	const me = c.get('me');
-	return c.json({ me: me ?? null, pinIsSet: people.pinIsSet(), settings: me ? await publicSettings(me.id) : null });
+	const dev = c.get('device');
+	return c.json({
+		me: me ?? null,
+		pinIsSet: dev ? false : people.pinIsSet(),
+		settings: me ? await publicSettings(me.id) : null,
+		...(dev ? { device: { id: dev.id, label: dev.label, agentId: dev.agentId } } : {}),
+	});
 });
 
 /** What the web needs of the settings; its models, the ones this person picks from (providers.catalogFor). */
@@ -380,9 +398,11 @@ app.delete('/api/keys/:provider', async (c) => {
 
 app.get('/api/agents', async (c) => {
 	const me = c.get('me');
+	const scopedAgentId = c.get('device')?.agentId ?? null;
 	const mine = await aliases.of(me.id); // each viewer's own aliases, and every agent's handle
+	const list = (await agents.visible(me)).filter((a) => scopedAgentId === null || a.id === scopedAgentId);
 	return c.json({
-		agents: (await agents.visible(me)).map((a) => ({
+		agents: list.map((a) => ({
 			...agents.forViewer(a, me),
 			aliases: mine.get(a.id) ?? [],
 			handle: aliases.handleOf(a.name),
@@ -591,11 +611,16 @@ app.get('/api/agents/:id/configuration', async (c) => {
 
 /** The owner or someone it is shared with: they run tasks; configuration stays the owner's. */
 async function usableAgent(c: Context<Env>) {
-	return agents.usable(c.get('me'), Number(c.req.param('id')));
+	const id = Number(c.req.param('id'));
+	const scoped = c.get('device')?.agentId ?? null;
+	if (scoped !== null && id !== scoped) return null;
+	return agents.usable(c.get('me'), id);
 }
 /** The run's agent is the person's or shared with them, and the run is theirs to see (tasks.seesRun). */
 async function usableTask(c: Context<Env>) {
 	const t = await tasks.getTask(Number(c.req.param('id')));
+	const scoped = c.get('device')?.agentId ?? null;
+	if (t && scoped !== null && t.agent_id !== scoped) return null;
 	return t && tasks.seesRun(c.get('me'), t) && (await agents.usable(c.get('me'), t.agent_id)) ? t : null;
 }
 
@@ -1061,6 +1086,8 @@ app.post('/api/agents/:id/tasks', async (c) => {
 
 async function seeableTask(c: Context<Env>) {
 	const t = await tasks.getTask(Number(c.req.param('id')));
+	const scoped = c.get('device')?.agentId ?? null;
+	if (t && scoped !== null && t.agent_id !== scoped) return null;
 	return t && tasks.seesRun(c.get('me'), t) && (await agents.seeable(c.get('me'), t.agent_id)) ? t : null;
 }
 
@@ -1768,7 +1795,8 @@ app.post('/api/agents/:id/conversations/:conversation/messages', async (c) => {
 		}
 		// «@rd @compras revisa…»: the message goes to those agents, each in a new conversation of its own,
 		// and not to this one (unless it is mentioned too). The chat it was written in stays as it was.
-		const to = await aliases.mentions(c.get('me'), body.text);
+		// An agent-scoped device token stays strictly on its own agent.
+		const to = c.get('device')?.agentId != null ? null : await aliases.mentions(c.get('me'), body.text);
 		if (to) {
 			if (!to.text && !attachments.length) throw new Error('Escribe el mensaje después de mencionar al agente.');
 			const forwarded = [];
@@ -2188,28 +2216,64 @@ app.delete('/api/admin/people/:id', async (c) => {
 	await writeProxyConfig();
 	return c.json({ ok: true });
 });
+app.get('/api/admin/devices', async (c) => adminOnly(c) ?? c.json({ devices: await devices.list() }));
+app.post('/api/admin/devices', async (c) => {
+	const denied = adminOnly(c);
+	if (denied) return denied;
+	try {
+		const body = (await c.req.json().catch(() => null)) ?? {};
+		const created = await devices.create({
+			personId: Number(body.personId),
+			label: String(body.label ?? ''),
+			agentId: body.agentId === undefined || body.agentId === null ? null : Number(body.agentId),
+		});
+		return c.json(created, 201);
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+app.delete('/api/admin/devices/:id', async (c) => {
+	const denied = adminOnly(c);
+	if (denied) return denied;
+	const id = Number(c.req.param('id'));
+	if (!(await devices.revoke(id))) return c.json({ error: 'No existe.' }, 404);
+	hub.disconnectDevice(id);
+	return c.json({ ok: true });
+});
 
 // ---------- browsers' live feed ----------
 
 // The browser says what it is looking at: {t:'watch'|'unwatch', agentId} and {t:'monitor', on};
 // during a takeover it also sends {t:'input', agentId, e}.
+// Devices/bridges may connect with `Authorization: Device <token>` (watch only, scoped to device.agentId if set).
 app.get(
 	'/ws',
 	upgradeWebSocket((c) => {
-		const me = people.whoIs(getCookie(c, people.COOKIE));
+		const deviceToken = devices.parseDeviceHeader(c.req.header('authorization'));
+		const auth = (async (): Promise<{ person: people.Person; device?: devices.DeviceAuth } | null> => {
+			if (deviceToken !== null) {
+				const dev = await devices.authenticate(deviceToken);
+				return dev ? { person: dev.person, device: dev } : null;
+			}
+			const person = await people.whoIs(getCookie(c, people.COOKIE));
+			return person ? { person } : null;
+		})();
 		let viewer: hub.Viewer | null = null;
+		let device: devices.DeviceAuth | undefined;
 		let closed = false;
 		return {
 			onOpen(_e, ws) {
-				void me.then((person) => {
+				void auth.then((res) => {
 					if (closed) return;
-					if (!person) return ws.close(4401, 'login');
+					if (!res) return ws.close(4401, 'login');
+					device = res.device;
 					viewer = hub.join(
-						person,
+						res.person,
 						(d: string) => ws.send(d),
 						() =>
 							((ws.raw as { getBufferedAmount?: () => number } | undefined)?.getBufferedAmount?.() ?? 0) >
 							hub.BACKLOG_BYTES,
+						device ? { id: device.id, agentId: device.agentId, close: () => ws.close(4401, 'revoked') } : undefined,
 					);
 				});
 			},
@@ -2222,14 +2286,18 @@ app.get(
 					return;
 				}
 				if (m.t === 'input') {
+					if (device) return;
 					// Takeover input; tasks.input drops it unless this person has control of that agent.
 					tasks.input(viewer.person.id, Number(m.agentId), m.e);
 				} else if (m.t === 'watch') {
-					const a = await agents.seeable(viewer.person, Number(m.agentId));
+					const agentId = Number(m.agentId);
+					if (device && device.agentId !== null && agentId !== device.agentId) return;
+					const a = await agents.seeable(viewer.person, agentId);
 					if (a && viewer) hub.watch(viewer, a.id, a.person_id);
 				} else if (m.t === 'unwatch') {
 					hub.unwatch(viewer, Number(m.agentId));
 				} else if (m.t === 'monitor') {
+					if (device) return;
 					hub.setMonitor(viewer, Boolean(m.on));
 					if (m.on) viewer.send(JSON.stringify(monitor.view(viewer.person)));
 				}

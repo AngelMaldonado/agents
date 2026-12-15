@@ -321,6 +321,29 @@ function watchBrowser() {
 
 // ---------- attachments ----------
 
+const VISION_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const EXT_VISION_MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
+
+/** Image attachments sent directly in pi's RPC `images` array (files are still written under ~/work/in/). */
+function visionImages(files) {
+	const out = [];
+	for (const f of files) {
+		const raw = String(f?.mime ?? '')
+			.split(';')[0]
+			.trim()
+			.toLowerCase();
+		let mimeType = raw === 'image/jpg' ? 'image/jpeg' : raw;
+		if (!VISION_MIMES.has(mimeType)) {
+			const ext = extname(String(f?.name ?? f?.path ?? '')).toLowerCase();
+			mimeType = EXT_VISION_MIME[ext] ?? '';
+		}
+		if (VISION_MIMES.has(mimeType) && typeof f?.data === 'string' && f.data) {
+			out.push({ type: 'image', data: f.data, mimeType });
+		}
+	}
+	return out;
+}
+
 /** Writes a message's attachments under ~/work (in/<message>/<name>); nothing outside it. */
 function writeInbox(files) {
 	for (const f of files) {
@@ -395,13 +418,18 @@ async function purgeOrigins(purges) {
 // ---------- pi ----------
 
 async function start(msg) {
-	// Our own display first: Chrome, pi's shell and the owner's terminal share it, and the owner's
-	// desktop view shows it (#27).
-	await startDisplay();
 	const prepared = prepareHarness(msg.harness ?? defaultHarness(), mkdtempSync('/tmp/agents-harness-'), msg.grantedMcp);
 	if (msg.harnessDigest && msg.harnessDigest !== prepared.digest)
 		throw new Error('El manifiesto no coincide con la revisión fijada a la corrida.');
 	expectedHarness = prepared;
+	const purges = msg.purges ?? [];
+	const needsBrowser =
+		msg.kind !== 'task' ||
+		prepared.harness.tools.includes('browser') ||
+		prepared.harness.tools.includes('login') ||
+		purges.some((p) => p.origin);
+	// Start Xvfb/Openbox only when this run actually opens Chrome (vncPort starts it lazily on desktop open).
+	if (needsBrowser) await startDisplay();
 	// GPT only: pi's one provider is OpenAI, through the backend's gateway.
 	writeFileSync(
 		join(PI_DIR, 'models.json'),
@@ -516,18 +544,21 @@ async function start(msg) {
 
 	// The profile: wiped whole if asked, and freed from the locks a previous container left
 	// (Chrome refuses a profile "in use on another computer": every container has its own hostname).
-	const purges = msg.purges ?? [];
 	const whole = purges.filter((p) => !p.origin);
 	if (whole.length) rmSync(PROFILE, { recursive: true, force: true });
-	for (const f of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) rmSync(join(PROFILE, f), { force: true });
+	if (needsBrowser) {
+		for (const f of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) rmSync(join(PROFILE, f), { force: true });
 
-	// A blank browser from the start, so the human sees the screen before the first command.
-	const opened = await ab('open', 'about:blank');
-	if (opened.err) throw new Error('Chrome no pudo abrirse.');
-	browserReady = true;
-	watchBrowser();
-	const origins = await purgeOrigins(purges.filter((p) => p.origin));
-	if (purges.length) send({ t: 'purged', results: [...whole.map((p) => ({ id: p.id, ok: true })), ...origins] });
+		// A blank browser from the start, so the human sees the screen before the first command.
+		const opened = await ab('open', 'about:blank');
+		if (opened.err) throw new Error('Chrome no pudo abrirse.');
+		browserReady = true;
+		watchBrowser();
+		const origins = await purgeOrigins(purges.filter((p) => p.origin));
+		if (purges.length) send({ t: 'purged', results: [...whole.map((p) => ({ id: p.id, ok: true })), ...origins] });
+	} else if (whole.length) {
+		send({ t: 'purged', results: whole.map((p) => ({ id: p.id, ok: true })) });
+	}
 	if (msg.kind === 'initialize') {
 		const probe = await ab('get', 'url');
 		if (probe.err || !probe.stdout.includes('about:blank')) throw new Error('Chrome no respondió a la comprobación.');
@@ -595,7 +626,10 @@ async function start(msg) {
 		clearTimeout(timer);
 		harnessReady = null;
 	}
-	pi.stdin.write(JSON.stringify({ id: 'task', type: 'prompt', message: msg.prompt }) + '\n');
+	const images = visionImages(msg.files ?? []);
+	pi.stdin.write(
+		JSON.stringify({ id: 'task', type: 'prompt', message: msg.prompt, ...(images.length ? { images } : {}) }) + '\n',
+	);
 	piReady = true;
 	for (const cmd of piQueue.splice(0)) pi.stdin.write(JSON.stringify(cmd) + '\n');
 }
@@ -1653,7 +1687,7 @@ async function collect() {
 	if (lastBrowserFrame) send(lastBrowserFrame);
 	// The container is removed right after: close Chrome cleanly so cookies and storage reach the
 	// profile on disk (it writes them lazily, and a killed Chrome loses the last ones).
-	await ab('close');
+	if (browserReady) await ab('close');
 	send({ t: 'collected' });
 }
 

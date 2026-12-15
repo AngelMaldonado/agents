@@ -17,6 +17,9 @@ export type Viewer = {
 	watching: Set<number>;
 	monitor: boolean;
 	busy: () => boolean;
+	deviceId?: number;
+	deviceAgentId?: number | null;
+	close?: () => void;
 };
 export const BACKLOG_BYTES = 512 * 1024;
 
@@ -38,8 +41,20 @@ let onWatchers: (agentId: number, watched: boolean) => void = () => {};
 /** Tells the run's supervisor to stream its full frames only while someone watches. */
 export const onWatchChange = (fn: typeof onWatchers) => void (onWatchers = fn);
 
-export function join(person: Person, send: (data: string) => void, busy: () => boolean = () => false) {
-	const v: Viewer = { person, send, watching: new Set(), monitor: false, busy };
+export function join(
+	person: Person,
+	send: (data: string) => void,
+	busy: () => boolean = () => false,
+	device?: { id: number; agentId: number | null; close?: () => void },
+) {
+	const v: Viewer = {
+		person,
+		send,
+		watching: new Set(),
+		monitor: false,
+		busy,
+		...(device ? { deviceId: device.id, deviceAgentId: device.agentId, close: device.close } : {}),
+	};
 	viewers.add(v);
 	for (const [agentId, t] of lastThumb) if (seesRun(v, owners.get(agentId)!, agentId, t.taskId)) send(t.data);
 	return v;
@@ -50,7 +65,19 @@ export function leave(v: Viewer) {
 	for (const agentId of v.watching) if (!watchers(agentId)) onWatchers(agentId, false);
 }
 
+/** Disconnects every live WebSocket opened with a revoked device token. */
+export function disconnectDevice(deviceId: number) {
+	for (const v of [...viewers]) {
+		if (v.deviceId !== deviceId) continue;
+		leave(v);
+		try {
+			v.close?.();
+		} catch {}
+	}
+}
+
 function canSee(v: Viewer, ownerId: number, agentId?: number) {
+	if (v.deviceAgentId !== undefined && v.deviceAgentId !== null && agentId !== v.deviceAgentId) return false;
 	return (
 		v.person.admin || v.person.id === ownerId || (agentId !== undefined && !!shares.get(agentId)?.has(v.person.id))
 	);
@@ -101,10 +128,10 @@ export function publishTask(
 	for (const v of viewers) if (canSee(v, ownerId, agentId)) v.send(seesRun(v, ownerId, agentId, runId) ? full : less);
 }
 
-/** Private maintenance progress: neither admins nor shared-agent viewers inherit it. */
+/** Private maintenance progress: neither admins, devices nor shared-agent viewers inherit it. */
 export function toPerson(personId: number, msg: Record<string, unknown>) {
 	const data = JSON.stringify(msg);
-	for (const v of viewers) if (v.person.id === personId) v.send(data);
+	for (const v of viewers) if (v.person.id === personId && v.deviceId === undefined) v.send(data);
 }
 
 /** agente: only those with the agent's view open (a run's events: only who sees that run). */
@@ -171,6 +198,7 @@ export function monitor(view: (v: Viewer) => Record<string, unknown> | null) {
 /** Everyone connected: each gets what its role allows (built by the caller), or nothing. */
 export function everyone(view: (v: Viewer) => Record<string, unknown> | null) {
 	for (const v of viewers) {
+		if (v.deviceId !== undefined) continue;
 		const msg = view(v);
 		if (msg) v.send(JSON.stringify(msg));
 	}

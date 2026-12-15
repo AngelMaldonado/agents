@@ -369,9 +369,10 @@ async function routeOnce(agentId: number) {
 			await recordEvent(live.id, 'queued', { text, source: m.source, message_id: m.id });
 			continue;
 		}
+		const images = imagesOf(files);
 		const ok = toSupervisor(live.id, [
 			{ t: 'files', files },
-			{ t: 'pi_cmd', cmd: { type: 'steer', message: text } },
+			{ t: 'pi_cmd', cmd: { type: 'steer', message: text, ...(images.length ? { images } : {}) } },
 			{ t: 'unblock' },
 		]);
 		if (!ok) return; // its supervisor is reconnecting: route again when it is back
@@ -433,15 +434,43 @@ export function render(
 	return `${head}${m.text}${files}`;
 }
 
+const VISION_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const EXT_VISION_MIME: Record<string, string> = {
+	'.jpg': 'image/jpeg',
+	'.jpeg': 'image/jpeg',
+	'.png': 'image/png',
+	'.webp': 'image/webp',
+};
+export type PromptImage = { type: 'image'; data: string; mimeType: string };
+
+/** Image attachments pi / OpenAI Responses accept directly as multimodal blocks in prompt/steer/follow_up. */
+export function imagesOf(files: { name: string; mime?: string; data: string }[]): PromptImage[] {
+	const out: PromptImage[] = [];
+	for (const f of files) {
+		const raw = String(f.mime ?? '')
+			.split(';')[0]
+			.trim()
+			.toLowerCase();
+		let mimeType = raw === 'image/jpg' ? 'image/jpeg' : raw;
+		if (!VISION_MIMES.has(mimeType)) {
+			const ext = /\.[^.]+$/.exec(f.name.toLowerCase())?.[0] ?? '';
+			mimeType = EXT_VISION_MIME[ext] ?? '';
+		}
+		if (VISION_MIMES.has(mimeType) && f.data) out.push({ type: 'image', data: f.data, mimeType });
+	}
+	return out;
+}
+
 /** The attachments of these messages, ready for the supervisor to write under ~/work/in/<id>/. */
 export async function filesFor(messageIds: number[]) {
-	const fs = await rows<{ message_id: number; name: string; path: string }>(
-		"select message_id, name, path from files where direction = 'in' and message_id = any($1::bigint[]) order by id",
+	const fs = await rows<{ message_id: number; name: string; path: string; mime: string }>(
+		"select message_id, name, path, mime from files where direction = 'in' and message_id = any($1::bigint[]) order by id",
 		[messageIds],
 	);
 	return fs.map((f) => ({
 		path: `in/${f.message_id}/${f.name}`,
 		name: f.name,
+		mime: f.mime,
 		data: readFileSync(join(DATA_DIR, f.path)).toString('base64'),
 	}));
 }
