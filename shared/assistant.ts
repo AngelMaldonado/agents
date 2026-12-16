@@ -77,6 +77,17 @@ export type AssistantAppSuggestion = { slug: string; reason: string };
 /** An access of the person's to grant the new agent on create (ids from their accesses). */
 export type AssistantAccess = { kind: 'mcp' | 'key' | 'site'; id: number };
 
+/** Whether the new agent gets its own PocketBase instance on create (suggested by refine or toggled by owner). */
+export type AssistantPocketBase = {
+	enabled: boolean;
+	/** Model's one-line reason when it proposed PocketBase, or null. */
+	reason: string | null;
+	/** Optional custom subdomain slug; empty/null uses the agent's slugified name. */
+	slug: string | null;
+	/** True once the owner explicitly toggled it, so re-refining preserves their choice. */
+	edited?: boolean;
+};
+
 export type AssistantDraft = {
 	id: string;
 	step: AssistantStep;
@@ -89,6 +100,7 @@ export type AssistantDraft = {
 	/** Names of those already saved as the person's keys (their values are never in the draft). */
 	savedSecrets: string[];
 	accesses: AssistantAccess[];
+	pocketbase: AssistantPocketBase;
 	whatsapp: { enabled: boolean };
 	/** Who it attends by WhatsApp besides «Yo» (agent-contacts: they may write first). */
 	contacts: AgentContactInput[];
@@ -123,7 +135,16 @@ export type AssistantDraftCreate = { prompt: string };
 export type AssistantDraftPatch = Partial<
 	Pick<
 		AssistantDraft,
-		'step' | 'prompt' | 'answers' | 'accesses' | 'whatsapp' | 'contacts' | 'name' | 'avatarSeed' | 'contract'
+		| 'step'
+		| 'prompt'
+		| 'answers'
+		| 'accesses'
+		| 'pocketbase'
+		| 'whatsapp'
+		| 'contacts'
+		| 'name'
+		| 'avatarSeed'
+		| 'contract'
 	>
 >;
 // POST /api/assistant/drafts/:id/questions → AssistantDraft: one model call, fills questions + secrets

@@ -4,6 +4,8 @@ import {
 	Activity,
 	CheckCircle2,
 	Clock3,
+	Database,
+	ExternalLink,
 	Info,
 	LoaderCircle,
 	LockKeyhole,
@@ -14,8 +16,11 @@ import {
 import { api } from '@/api';
 import { REPAIR_LABEL, repairPending, type Diagnosis, type Repair } from '../../../shared/self-maintenance';
 import type { AgentChangeKind } from '../../../shared/agent-changes';
+import type { PocketBaseRequestView } from '../../../shared/pocketbase';
 import { SelfChangeLine } from './agent-changes';
 import { Button } from './ui/button';
+import { Input } from './ui/input';
+import { Label } from './ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from './ui/dialog';
 
 const when = (ms: number) =>
@@ -331,6 +336,153 @@ function CurrentDiagnosis({ agentId }: { agentId: number }) {
 		</p>
 	);
 }
+function PbRequestCard({ id, onChanged }: { id: string; onChanged: () => Promise<void> }) {
+	const [req, setReq] = useState<PocketBaseRequestView | null>(null),
+		[slug, setSlug] = useState(''),
+		[error, setError] = useState(''),
+		[saving, setSaving] = useState(false);
+	const [refresh, setRefresh] = useState(0);
+	const refreshed = useRef<string | null>(null),
+		changed = useRef(onChanged);
+	changed.current = onChanged;
+	useEffect(() => {
+		let alive = true;
+		let timer: ReturnType<typeof setTimeout>;
+		const load = async () => {
+			try {
+				const r = await api<PocketBaseRequestView>(`/pb-requests/${id}`);
+				if (!alive) return;
+				setReq(r);
+				setSlug((cur) => cur || r.suggested_slug);
+				setError('');
+				if (r.status === 'pending') timer = setTimeout(() => void load(), 4000);
+				else if (r.status === 'approved' && refreshed.current !== r.id) {
+					refreshed.current = r.id;
+					await changed.current();
+				}
+			} catch (e) {
+				if (alive) setError((e as Error).message);
+			}
+		};
+		void load();
+		return () => {
+			alive = false;
+			clearTimeout(timer);
+		};
+	}, [id, refresh]);
+
+	const decide = async (approve: boolean) => {
+		setSaving(true);
+		setError('');
+		try {
+			const r = await api<PocketBaseRequestView>(`/pb-requests/${id}/decision`, {
+				method: 'POST',
+				body: { approve, ...(approve && slug.trim() ? { slug: slug.trim() } : {}) },
+			});
+			setReq(r);
+			setRefresh((n) => n + 1);
+			await onChanged();
+		} catch (e) {
+			setError((e as Error).message);
+		} finally {
+			setSaving(false);
+		}
+	};
+
+	if (!req) {
+		return (
+			<div className="flex items-center gap-3 text-sm text-muted-foreground">
+				<p role={error ? 'alert' : 'status'}>{error || 'Cargando solicitud de PocketBase…'}</p>
+				{error && (
+					<Button size="sm" variant="outline" onClick={() => setRefresh((n) => n + 1)}>
+						Reintentar
+					</Button>
+				)}
+			</div>
+		);
+	}
+
+	const previewHost = req.domainTemplate.replace(/\{\{slug\}\}/g, slug.trim() || req.suggested_slug);
+
+	return (
+		<section className="grid gap-3 rounded-lg border p-4 text-sm" aria-label="Solicitud de PocketBase">
+			<div className="flex items-start justify-between gap-3">
+				<h3 className="flex items-center gap-2 font-medium">
+					<Database className="size-4 text-primary" aria-hidden="true" />
+					Solicitud de PocketBase
+				</h3>
+			</div>
+			<p>{req.reason}</p>
+			{req.status === 'pending' && (
+				<div className="grid gap-1.5">
+					<Label htmlFor={`pb-req-slug-${req.id}`} className="text-xs">
+						Subdominio
+					</Label>
+					<Input
+						id={`pb-req-slug-${req.id}`}
+						value={slug}
+						maxLength={40}
+						disabled={saving}
+						onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
+					/>
+					<p className="text-2xs text-muted-foreground">
+						Dirección: <code>https://{previewHost}</code>
+					</p>
+				</div>
+			)}
+			<p role="status" className="flex items-center gap-2 text-xs font-medium">
+				{req.status === 'approved' ? (
+					<CheckCircle2 className="size-3.5 text-success" aria-hidden="true" />
+				) : req.status === 'rejected' ? (
+					<XCircle className="size-3.5 text-destructive" aria-hidden="true" />
+				) : (
+					<Clock3 className="size-3.5 text-warning" aria-hidden="true" />
+				)}
+				{req.status === 'approved'
+					? 'PocketBase habilitado · el agente continúa con la tarea'
+					: req.status === 'rejected'
+						? 'Solicitud rechazada'
+						: 'Esperando tu autorización'}
+			</p>
+			{req.status === 'approved' && req.publicUrl && (
+				<div className="flex flex-wrap gap-3 text-xs">
+					<a className="inline-flex items-center gap-1 underline" href={req.publicUrl} target="_blank" rel="noreferrer">
+						{req.publicUrl}
+						<ExternalLink className="size-3" />
+					</a>
+					{req.adminUrl && (
+						<a
+							className="inline-flex items-center gap-1 underline"
+							href={req.adminUrl}
+							target="_blank"
+							rel="noreferrer"
+						>
+							Panel /_/
+							<ExternalLink className="size-3" />
+						</a>
+					)}
+				</div>
+			)}
+			{req.status === 'pending' && (
+				<div className="flex gap-2">
+					<Button size="sm" disabled={saving} onClick={() => void decide(true)}>
+						{saving ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" /> : null}
+						Habilitar PocketBase
+					</Button>
+					<Button size="sm" variant="outline" disabled={saving} onClick={() => void decide(false)}>
+						Rechazar
+					</Button>
+				</div>
+			)}
+			{(error || req.error) && (
+				<p role="alert" className="text-xs text-destructive">
+					{error || req.error}
+				</p>
+			)}
+		</section>
+	);
+}
+
 // Backend-owned tool cards, rendered by assistant-ui. Buttons call the authenticated decision API,
 // not addResult/resume: a browser tool result is never executable approval authority.
 export function maintenanceToolUI(
@@ -352,6 +504,15 @@ export function maintenanceToolUI(
 					onChanged={onChanged}
 				/>
 			);
+		if (toolName === 'pb_request' && typeof args.id === 'string') {
+			if (!mine)
+				return (
+					<p className="text-xs text-muted-foreground">
+						El agente solicitó habilitar su instancia de PocketBase a su dueño.
+					</p>
+				);
+			return <PbRequestCard id={args.id} onChanged={onChanged} />;
+		}
 		if (!mine)
 			return <p className="text-xs text-muted-foreground">El dueño está revisando la configuración de este agente.</p>;
 		if (toolName === 'self_repair' && typeof args.id === 'string')

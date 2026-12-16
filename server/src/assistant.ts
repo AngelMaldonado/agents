@@ -20,6 +20,7 @@ import {
 	type AssistantAnswer,
 	type AssistantAppSuggestion,
 	type AssistantCreateResponse,
+	type AssistantPocketBase,
 	type AssistantQuestion,
 	type AssistantSecretRequest,
 	type IdeaCard,
@@ -216,6 +217,7 @@ Devuelve:
 - "recurring": dos ideas de trabajos que se repiten (cada día, cada semana…), que luego pueden ir en un horario.
 - "suggestions": hasta 6 apps del catálogo de abajo que de verdad sirven para este problema (por su "slug"), cada una con "reason": una línea en español que diga para qué la usaría aquí. [] si ninguna aplica.
 - "secrets": las API keys propias del dueño que el agente necesitará, sólo para un servicio que se usa con una key (no para sitios donde basta entrar con el navegador). Cada una con "name" estilo variable de entorno, en mayúsculas (por ejemplo NOTION_TOKEN), "description" de una línea que diga para qué es y dónde la saca, y "domains" los dominios de su API (por ejemplo api.notion.com). [] si no hace falta ninguna.
+- "pocketbase": indica si este agente necesita su propia instancia persistente de PocketBase (base de datos SQLite, archivos, rutas HTTPS/SSE y frontend estático siempre encendidos aunque el agente duerma). Pon "needed": true sólo cuando el pedido requiere exponer una API, tablero, app web/tablet, base de datos propia o servicio continuo; en ese caso escribe "reason" en una línea en español y un "slug" corto en minúsculas con letras/números/guiones (3 a 32 caracteres). Si basta con la computadora normal del agente, pon "needed": false, "reason": "", "slug": "".
 
 Cada idea: "title" es el mensaje que el dueño le enviaría al agente, en primera persona e imperativo, hasta 80 caracteres (por ejemplo «Busca vuelos baratos a Cancún para mayo»); "description" dice en una línea corta qué obtiene. Deben caber en lo que pidió y no requerir contraseñas ni accesos que no mencionó. Escribe en español de México.
 
@@ -232,7 +234,7 @@ const MAX_SUGGESTIONS = 6;
 const REFINE_SCHEMA = {
 	type: 'object',
 	additionalProperties: false,
-	required: ['problemStatement', 'name', 'contract', 'now', 'recurring', 'suggestions', 'secrets'],
+	required: ['problemStatement', 'name', 'contract', 'now', 'recurring', 'suggestions', 'secrets', 'pocketbase'],
 	properties: {
 		problemStatement: { type: 'string' },
 		name: { type: 'string' },
@@ -250,6 +252,16 @@ const REFINE_SCHEMA = {
 			},
 		},
 		secrets: SECRETS_SCHEMA,
+		pocketbase: {
+			type: 'object',
+			additionalProperties: false,
+			required: ['needed', 'reason', 'slug'],
+			properties: {
+				needed: { type: 'boolean' },
+				reason: { type: 'string' },
+				slug: { type: 'string' },
+			},
+		},
 	},
 };
 type Refined = {
@@ -260,7 +272,26 @@ type Refined = {
 	recurring: unknown;
 	suggestions: unknown;
 	secrets: unknown;
+	pocketbase?: unknown;
 };
+
+export function cleanPocketBase(raw: unknown): AssistantPocketBase {
+	if (!object(raw) || raw.needed !== true) return { enabled: false, reason: null, slug: null };
+	const rawSlug =
+		typeof raw.slug === 'string'
+			? raw.slug
+					.toLowerCase()
+					.replace(/[^a-z0-9-]+/g, '-')
+					.replace(/^-+|-+$/g, '')
+					.slice(0, 32)
+			: '';
+	const slug = /^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/.test(rawSlug) ? rawSlug : null;
+	return {
+		enabled: true,
+		reason: clip(raw.reason, 200) || 'Requiere una API y base de datos persistentes aunque el agente duerma.',
+		slug,
+	};
+}
 
 /** Catalog slugs only, once each, up to 6, each with a one-line reason. */
 export function cleanSuggestions(raw: unknown): AssistantAppSuggestion[] {
@@ -354,6 +385,7 @@ export type Composed = {
 	problemStatement?: string;
 	suggestions?: AssistantAppSuggestion[];
 	secrets?: AssistantSecretRequest[];
+	pocketbase?: AssistantPocketBase;
 };
 
 /** An agent from a contract already written (a wizard draft's): no model call, only the readiness check. */
@@ -402,6 +434,7 @@ export async function compose(
 		problemStatement: clip(value?.problemStatement, 600),
 		suggestions: cleanSuggestions(value?.suggestions),
 		secrets: cleanSecrets(value?.secrets),
+		pocketbase: cleanPocketBase(value?.pocketbase),
 	};
 }
 

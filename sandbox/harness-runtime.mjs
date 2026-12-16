@@ -73,6 +73,7 @@ export function prepareHarness(value, dir, granted = [], selfMaintenance = true)
 					'remember',
 					'forget',
 					'recall',
+					'pocketbase',
 				]
 			: []),
 		...mcp.map((s) => `${mcpPrefix(s.name)}*`),

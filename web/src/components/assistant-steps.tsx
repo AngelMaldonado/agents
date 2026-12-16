@@ -614,6 +614,16 @@ export function RevisarStep({
 						</p>
 					)}
 				</ReviewSection>
+				<ReviewSection title="PocketBase" onEdit={() => onGo('apps')}>
+					{draft.pocketbase?.enabled ? (
+						<p className="small">
+							Se habilitará al crearlo{draft.pocketbase.slug ? ` · subdominio ${draft.pocketbase.slug}` : ''}
+							{draft.pocketbase.reason ? ` — ${draft.pocketbase.reason}` : ''}
+						</p>
+					) : (
+						<p className="muted small">Desactivado (puedes habilitarlo después o aprobarlo si el agente lo pide).</p>
+					)}
+				</ReviewSection>
 				<ReviewSection title="WhatsApp" onEdit={() => onGo('whatsapp')}>
 					{draft.whatsapp.enabled ? (
 						<p className="small">

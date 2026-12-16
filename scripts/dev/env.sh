@@ -12,6 +12,7 @@ DOCKER_SOCK="$DEV/docker.sock"                        # the tunnel's local end; 
 SBX_NETWORK=agents-dev-sandbox
 SBX_IMAGE=agents-sandbox:dev
 PROXY_IMAGE=agents-proxy:dev    # the egress proxy of API keys (#24), on reko-2 next to the sandboxes
+PB_IMAGE=agents-pocketbase:dev  # per-agent PocketBase image, on reko-2 next to the sandboxes
 PROXY_NAME=agents-dev-proxy
 PROXY_DIR="$DEV/proxy"          # its dev CA (key + certificate), from just dev init
 
@@ -67,6 +68,7 @@ server_env() {
 	export AGENTS_SANDBOX_NETWORK="$SBX_NETWORK"
 	export AGENTS_SANDBOX_SERVER_URL="http://$(host_ip):$SERVER_PORT"
 	export AGENTS_SANDBOX_IMAGE="$SBX_IMAGE"
+	export AGENTS_PB_IMAGE="$PB_IMAGE"
 	export AGENTS_WEB_DIST=/nonexistent
 	export AGENTS_DATABASE_URL="$DB_URL"
 	export AGENTS_TEST_DATABASE_URL="$TEST_DB_URL"

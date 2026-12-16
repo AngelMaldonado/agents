@@ -51,6 +51,14 @@ export const ARTEFACTOS = [
 		arbol: 'proxy',
 		rutas: ['proxy'],
 	},
+	{
+		clave: 'pocketbase',
+		imagen: 'agents-pocketbase',
+		titulo: 'PocketBase',
+		detalle: 'la imagen aislada de PocketBase por agente',
+		arbol: 'pocketbase',
+		rutas: ['pocketbase'],
+	},
 ] as const;
 export type Artefacto = (typeof ARTEFACTOS)[number];
 export type Clave = Artefacto['clave'];
@@ -176,11 +184,13 @@ export async function versiones(a: Artefacto): Promise<Publicada[]> {
 		if (commit) propias.push({ version: v, tag: linea, commit, digest: n?.digest ?? null, heredada: false });
 	}
 	const heredadas: Publicada[] = [];
-	for (const linea of (await git('tag', '--list', 'v*-beta')).split('\n')) {
-		const m = BETA.exec(linea);
-		const v = m && leer(m[1]!);
-		const commit = v && (await git('rev-list', '-n', '1', linea));
-		if (v && commit) heredadas.push({ version: v, tag: linea, commit, digest: null, heredada: true });
+	if (a.clave !== 'pocketbase') {
+		for (const linea of (await git('tag', '--list', 'v*-beta')).split('\n')) {
+			const m = BETA.exec(linea);
+			const v = m && leer(m[1]!);
+			const commit = v && (await git('rev-list', '-n', '1', linea));
+			if (v && commit) heredadas.push({ version: v, tag: linea, commit, digest: null, heredada: true });
+		}
 	}
 	const orden = (x: Publicada, y: Publicada) => comparar(y.version, x.version);
 	return [...propias.sort(orden), ...heredadas.sort(orden)];

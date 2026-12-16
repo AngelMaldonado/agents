@@ -6,6 +6,7 @@ import { rows } from './db';
 import * as hub from './hub';
 import { INSTANCE } from './tasks';
 import { DockerSandbox } from './sandbox/docker';
+import { pbEngine } from './pocketbase';
 import type { HostInfo, SandboxStats, SandboxProvider } from './sandbox/provider';
 import type { Person } from './people';
 
@@ -31,9 +32,25 @@ export type MonitorRow = {
 	container: ({ id: string } & SandboxStats) | null;
 };
 export type Orphan = { id: string; name: string; run: string | null; state: string; created: number };
-type Snapshot = { at: number; rows: MonitorRow[]; orphans: Orphan[]; host: HostInfo | null };
+export type PocketBaseMonitorRow = {
+	agent_id: number;
+	agent: string;
+	person_id: number;
+	person: string;
+	slug: string;
+	status: string;
+	release_version: number | null;
+	container: ({ id: string } & SandboxStats) | null;
+};
+type Snapshot = {
+	at: number;
+	rows: MonitorRow[];
+	orphans: Orphan[];
+	pocketbases: PocketBaseMonitorRow[];
+	host: HostInfo | null;
+};
 
-let snap: Snapshot = { at: 0, rows: [], orphans: [], host: null };
+let snap: Snapshot = { at: 0, rows: [], orphans: [], pocketbases: [], host: null };
 export const snapshot = () => snap;
 
 async function collect() {
@@ -66,7 +83,34 @@ async function collect() {
 		if (queued) perPerson.set(r.person_id, mine!);
 		return { ...r, queue_position: queued ? ++global : null, person_queue_position: mine, container: stats[i] };
 	});
-	snap = { at: Date.now(), rows: out, orphans, host: await provider.host().catch(() => null) };
+	const pbRows = await rows<{
+		agent_id: number;
+		agent: string;
+		person_id: number;
+		person: string;
+		slug: string;
+		status: string;
+		release_version: number | null;
+	}>(
+		`select pb.agent_id, a.name as agent, a.person_id, p.name as person, pb.slug, pb.status,
+		        r.version as release_version
+		 from agent_pocketbases pb
+		 join agents a on a.id = pb.agent_id and a.deleted_at is null
+		 join people p on p.id = a.person_id
+		 left join agent_pb_releases r on r.id = pb.active_release_id
+		 order by pb.agent_id`,
+	);
+	const pbContainers = pbRows.length ? await pbEngine.host.list().catch(() => []) : [];
+	const pbByAgent = new Map(pbContainers.filter((c) => c.agentId != null).map((c) => [c.agentId!, c]));
+	const pocketbases: PocketBaseMonitorRow[] = await Promise.all(
+		pbRows.map(async (pb) => {
+			const c = pbByAgent.get(pb.agent_id);
+			if (!c || c.state !== 'running') return { ...pb, container: null };
+			const st = await pbEngine.host.stats(c.id).catch(() => null);
+			return { ...pb, container: st && { id: c.id, ...st } };
+		}),
+	);
+	snap = { at: Date.now(), rows: out, orphans, pocketbases, host: await provider.host().catch(() => null) };
 	hub.monitor((v) => view(v.person));
 }
 
@@ -75,9 +119,23 @@ export function view(person: Person) {
 	const s = snap;
 	if (person.admin) {
 		const fits = s.host ? Math.max(0, Math.floor(s.host.memoryAvailable / SANDBOX_BYTES)) : null;
-		return { t: 'monitor', at: s.at, rows: s.rows, orphans: s.orphans, host: s.host && { ...s.host, fits } };
+		return {
+			t: 'monitor',
+			at: s.at,
+			rows: s.rows,
+			orphans: s.orphans,
+			pocketbases: s.pocketbases,
+			host: s.host && { ...s.host, fits },
+		};
 	}
-	return { t: 'monitor', at: s.at, rows: s.rows.filter((r) => r.person_id === person.id), orphans: [], host: null };
+	return {
+		t: 'monitor',
+		at: s.at,
+		rows: s.rows.filter((r) => r.person_id === person.id),
+		orphans: [],
+		pocketbases: s.pocketbases.filter((p) => p.person_id === person.id),
+		host: null,
+	};
 }
 
 let running = false;
@@ -154,6 +212,26 @@ export async function metricsText() {
 		withC.map((r) => [who(r), r.container!.memoryBytes]),
 	);
 	metric('agents_orphan_sandboxes', 'gauge', 'Sandboxes no live run owns.', [[{}, s.orphans.length]]);
+	const pbStatuses = ['provisioning', 'running', 'stopped', 'error'];
+	metric(
+		'agents_pocketbase_instances',
+		'gauge',
+		'Managed PocketBase instances by status.',
+		pbStatuses.map((st) => [{ status: st }, s.pocketbases.filter((p) => p.status === st).length]),
+	);
+	const livePb = s.pocketbases.filter((p) => p.container);
+	metric(
+		'agents_pocketbase_cpu_percent',
+		'gauge',
+		'CPU a managed PocketBase instance uses (100 = one core).',
+		livePb.map((p) => [{ agent: p.agent, slug: p.slug, person: p.person }, p.container!.cpuPercent]),
+	);
+	metric(
+		'agents_pocketbase_memory_bytes',
+		'gauge',
+		'Memory a managed PocketBase instance uses.',
+		livePb.map((p) => [{ agent: p.agent, slug: p.slug, person: p.person }, p.container!.memoryBytes]),
+	);
 	if (s.host) {
 		metric('agents_host_memory_available_bytes', 'gauge', 'Host memory available.', [[{}, s.host.memoryAvailable]]);
 		metric('agents_host_memory_total_bytes', 'gauge', 'Host memory in total.', [[{}, s.host.memoryTotal]]);

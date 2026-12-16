@@ -1,0 +1,10 @@
+#!/bin/sh
+# Per-agent PocketBase management: status, publish, logs, rollback, backups.
+# Usage: agents-pb <status|publish|logs|rollback|backups> ['<json>']
+if [ -z "$1" ]; then
+	echo 'Uso: agents-pb <status|publish|logs|rollback|backups> [json]' >&2
+	exit 2
+fi
+OP="$1"
+PAYLOAD="${2:-{}}"
+exec curl -sS --max-time 180 -X POST -H 'content-type: application/json' --data-binary "$PAYLOAD" "http://127.0.0.1:7777/pb/$OP"

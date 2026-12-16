@@ -109,6 +109,13 @@ export function systemPrompt(
 		/** Its style (shared/souls.ts): its owner's soul, else its preset's; absent: Cuby YOLO. */
 		style?: string | null;
 		soul?: string | null;
+		/** Managed PocketBase instance owned by this agent, if enabled and running. */
+		pocketbase?: {
+			publicUrl: string;
+			sandboxUrl: string;
+			activeVersion: number | null;
+			callbackPath: string | null;
+		} | null;
 	},
 	credentialNames: string[],
 	granted?: Granted,
@@ -196,7 +203,11 @@ Esta sección aplica sólo si tu harness habilita navegador. Usa la herramienta 
 - \`agent-browser screenshot ~/work/out/<archivo>.png\` para guardar evidencia.
 - \`agent-browser --help\` para todo lo demás.
 
-${creds}${access ? `\n\n${access}` : ''}
+${creds}${access ? `\n\n${access}` : ''}${
+		agent.pocketbase
+			? `\n\n## Tu instancia de PocketBase\n\nTienes una instancia propia y persistente de PocketBase${agent.pocketbase.activeVersion ? ` (versión activa v${agent.pocketbase.activeVersion})` : ''}.\n- URL pública (para clientes externos / SSE): \`${agent.pocketbase.publicUrl}\`\n- URL desde tu computadora (scripts / MCP): \`$AGENTS_PB_URL\` (\`${agent.pocketbase.sandboxUrl}\`) con autenticación de servicio \`Authorization: Bearer $AGENTS_PB_TOKEN\` (marcador sustituido por el proxy únicamente hacia tu propia instancia).\n- Usa la herramienta \`pocketbase\` (o \`agents-pb\` en terminal) con \`status\`, \`publish\`, \`logs\`, \`rollback\` y \`backups\`. Para publicar, organiza tus archivos en \`pb_hooks/\` (\`.pb.js\` / \`.js\` en runtime Goja, sin APIs de Node/Bun), \`pb_migrations/\` (\`.js\`) y opcionalmente \`pb_public/\`, y llama \`pocketbase\` con \`action: "publish"\`.\n- Cada publicación respalda automáticamente \`pb_data\` (SQLite y archivos), prueba migraciones y hooks en un contenedor aislado sin red sobre una copia real, y revierte automáticamente si falla \`/api/health\`.\n- Dentro de \`pb_hooks\`, puedes despertar o escribirle a tu conversación de Agents usando \`$os.getenv("AGENTS_API_URL")\` y \`Authorization: Device \` + \`$os.getenv("AGENTS_DEVICE_TOKEN")\` (agente \`$os.getenv("AGENTS_AGENT_ID")\`). Si declaras \`callbackPath\` (p. ej. \`/api/agents/callback\`), Agents enviará ahí las respuestas y bloqueos firmados con \`X-Agents-Signature\` (\`$os.getenv("AGENTS_CALLBACK_SECRET")\`).`
+			: `\n\n## Tu instancia de PocketBase\n\nAún no tienes PocketBase habilitado. Si tu dueño te pide construir o administrar un servicio continuo, API HTTPS/SSE, base de datos o app web que deba seguir disponible mientras duermes, pídelo con la herramienta \`pocketbase\` (\`action: "request"\`, \`reason\` breve y \`slug\` sugerido): a tu dueño le aparecerá una tarjeta en el chat para habilitarlo y la conversación continuará automáticamente cuando lo apruebe.`
+	}
 
 ${takeover}
 

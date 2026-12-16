@@ -22,6 +22,10 @@ services:
       AGENTS_SANDBOX_SERVER_URL: http://agents-prod-server:8787
       # The sandbox of the same release: pulled by the `sandbox` service below.
       AGENTS_SANDBOX_IMAGE: registry.cubytest.space/cuby/agents-sandbox:beta
+      # Per-agent managed PocketBase instances (behind Traefik on `proxy` network).
+      AGENTS_PB_IMAGE: registry.cubytest.space/cuby/agents-pocketbase:beta
+      AGENTS_PB_DOMAIN_TEMPLATE: ${AGENTS_PB_DOMAIN_TEMPLATE:-{{slug}}.pb.agents.cubytest.space}
+      AGENTS_PB_TRAEFIK_NETWORK: proxy
       AGENTS_PUBLIC_URL: https://agents.cubytest.space
       AGENTS_COOKIE_SECURE: '1'
       # Durable identity, not the release: do not change.
@@ -79,6 +83,13 @@ services:
   # in the stack's «Ignore Services», or the stack reads as unhealthy (an exited service).
   sandbox:
     image: registry.cubytest.space/cuby/agents-sandbox:beta
+    entrypoint: ['true']
+    restart: 'no'
+    network_mode: none
+
+  # Same pull-keeper pattern for per-agent PocketBase containers.
+  pocketbase:
+    image: registry.cubytest.space/cuby/agents-pocketbase:beta
     entrypoint: ['true']
     restart: 'no'
     network_mode: none

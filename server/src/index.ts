@@ -4,7 +4,7 @@ import { Hono, type Context } from 'hono';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { upgradeWebSocket, websocket, serveStatic } from 'hono/bun';
 import { existsSync } from 'node:fs';
-import { exec, migrate, row } from './db';
+import { exec, hash, migrate, row } from './db';
 import { startDbos } from './dbos';
 import * as people from './people';
 import * as devices from './devices';
@@ -17,6 +17,7 @@ import * as assistantDrafts from './assistant-drafts';
 import * as agentChanges from './agent-changes';
 import * as apps from './apps';
 import * as internalServices from './internal-services';
+import * as pocketbase from './pocketbase';
 import { DockerSandbox } from './sandbox/docker';
 import * as agentContacts from './agent-contacts';
 import { FILE_TYPES, type FileType } from '../../shared/files';
@@ -215,6 +216,42 @@ app.get('/internal/proxy/rules', async (c) => {
 	c.header('Cache-Control', 'no-store');
 	// With its rules, the internal services this run's agent was granted (only while its owner is dev).
 	return view ? c.json(view) : c.json({ error: 'not a live run' }, 404);
+});
+
+// Sandbox supervisor upload for PocketBase publish (authenticated by the run's session token, never given to pi).
+app.post('/sandbox/pb/publish', async (c) => {
+	const auth = c.req.header('authorization') ?? '';
+	const m = /^Bearer\s+(\S+)$/i.exec(auth.trim());
+	if (!m) return c.json({ error: 'unauthorized' }, 401);
+	const run = await row<{ id: number; agent_id: number }>(
+		`select id, agent_id from runs where session_token_hash = $1 and status in ('starting', 'running', 'blocked')`,
+		[hash(m[1]!)],
+	);
+	if (!run) return c.json({ error: 'not a live run' }, 401);
+	try {
+		await pocketbase.assertSandboxCanPublish(run.id);
+		const summary = decodeURIComponent(c.req.header('x-agents-pb-summary') ?? '');
+		const rawCb = c.req.header('x-agents-pb-callback');
+		const callbackPath = rawCb !== undefined ? decodeURIComponent(rawCb) : undefined;
+		const bundle = new Uint8Array(await c.req.arrayBuffer());
+		const release = await pocketbase.publish({
+			agentId: run.agent_id,
+			actor: 'agent',
+			runId: run.id,
+			bundle,
+			summary,
+			callbackPath,
+		});
+		const v = await pocketbase.view(run.agent_id);
+		return c.json({
+			ok: release.status === 'active',
+			release,
+			publicUrl: v.instance?.publicUrl ?? null,
+			...(release.status !== 'active' ? { error: release.error ?? 'Falló la publicación.' } : {}),
+		});
+	} catch (err) {
+		return fail(c, err);
+	}
 });
 
 // ---------- the WhatsApp bridge (internal network, shared secret; no login) ----------
@@ -646,6 +683,12 @@ async function ownAgent(c: Context<Env>) {
 	return a && a.person_id === c.get('me').id ? a : null;
 }
 
+async function ownOrAdminAgent(c: Context<Env>) {
+	const a = await agents.get(Number(c.req.param('id')));
+	const me = c.get('me');
+	return a && (a.person_id === me.id || me.admin) ? a : null;
+}
+
 app.patch('/api/agents/:id', async (c) => {
 	const a = await ownAgent(c);
 	if (!a) return c.json({ error: 'No es tuyo.' }, 404);
@@ -929,10 +972,212 @@ app.delete('/api/agents/:id', async (c) => {
 	if (input?.confirmName !== a.name)
 		return c.json({ error: 'Escribe el nombre exacto del agente para confirmar el retiro.' }, 400);
 	await agents.retire(a);
+	await pocketbase.onAgentRetired(a.id).catch((err) => console.warn('pocketbase retire:', (err as Error).message));
 	// Its schedules would keep firing at a retired agent: they go too.
 	for (const s of await channels.schedules(a.id)) await channels.deleteSchedule(a.id, s.name);
 	void whatsapp.syncGroups(); // a group left without agents closes
 	return c.json({ ok: true });
+});
+
+// ---------- per-agent managed PocketBase instances ----------
+
+app.get('/api/agents/:id/pocketbase', async (c) => {
+	const a = await ownOrAdminAgent(c);
+	if (!a) return c.json({ error: 'No autorizado.' }, 404);
+	try {
+		return c.json(await pocketbase.view(a.id));
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+
+app.post('/api/agents/:id/pocketbase', async (c) => {
+	const a = await ownOrAdminAgent(c);
+	if (!a) return c.json({ error: 'No autorizado.' }, 404);
+	try {
+		const body = (await c.req.json().catch(() => ({}))) as { slug?: string };
+		return c.json(await pocketbase.enable(a.id, { slug: body?.slug }), 201);
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+
+app.post('/api/agents/:id/pocketbase/action', async (c) => {
+	const a = await ownOrAdminAgent(c);
+	if (!a) return c.json({ error: 'No autorizado.' }, 404);
+	try {
+		const { action } = (await c.req.json().catch(() => ({}))) as { action?: string };
+		if (action === 'start') return c.json(await pocketbase.start(a.id));
+		if (action === 'stop') return c.json(await pocketbase.stop(a.id));
+		if (action === 'restart') return c.json(await pocketbase.restart(a.id));
+		if (action === 'backup') {
+			const backup = await pocketbase.createManualBackup(a.id);
+			return c.json({ backup, view: await pocketbase.view(a.id) });
+		}
+		if (action === 'rotate-password') {
+			c.header('Cache-Control', 'private, no-store');
+			return c.json(await pocketbase.rotateSuperuserPassword(a.id));
+		}
+		if (action === 'rotate-device-token') return c.json(await pocketbase.rotateDeviceToken(a.id));
+		return c.json({ error: 'Acción desconocida.' }, 400);
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+
+app.get('/api/agents/:id/pocketbase/credentials', async (c) => {
+	const a = await ownOrAdminAgent(c);
+	if (!a) return c.json({ error: 'No autorizado.' }, 404);
+	c.header('Cache-Control', 'private, no-store');
+	try {
+		return c.json(await pocketbase.credentials(a.id));
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+
+app.get('/api/agents/:id/pocketbase/logs', async (c) => {
+	const a = await ownOrAdminAgent(c);
+	if (!a) return c.json({ error: 'No autorizado.' }, 404);
+	c.header('Cache-Control', 'private, no-store');
+	try {
+		const tail = Number(c.req.query('tail') ?? '200');
+		return c.json({ logs: await pocketbase.logs(a.id, Number.isFinite(tail) ? tail : 200) });
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+
+app.post('/api/agents/:id/pocketbase/publish', async (c) => {
+	const a = await ownOrAdminAgent(c);
+	if (!a) return c.json({ error: 'No autorizado.' }, 404);
+	try {
+		let bundle: Uint8Array;
+		let summary = '';
+		let callbackPath: string | undefined;
+		const ct = c.req.header('content-type') ?? '';
+		if (ct.includes('multipart/form-data')) {
+			const form = await c.req.formData();
+			const file = form.get('bundle');
+			if (!(file instanceof File)) return c.json({ error: 'Falta el archivo bundle (.tar.gz o .zip).' }, 400);
+			bundle = new Uint8Array(await file.arrayBuffer());
+			summary = String(form.get('summary') ?? '');
+			const cb = form.get('callbackPath');
+			if (cb !== null) callbackPath = String(cb);
+		} else {
+			bundle = new Uint8Array(await c.req.arrayBuffer());
+			summary = decodeURIComponent(c.req.header('x-agents-pb-summary') ?? '');
+			const cb = c.req.header('x-agents-pb-callback');
+			if (cb !== undefined) callbackPath = decodeURIComponent(cb);
+		}
+		const release = await pocketbase.publish({
+			agentId: a.id,
+			actor: 'owner',
+			bundle,
+			summary,
+			callbackPath,
+		});
+		return c.json({ release, view: await pocketbase.view(a.id) });
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+
+app.post('/api/agents/:id/pocketbase/rollback', async (c) => {
+	const a = await ownOrAdminAgent(c);
+	if (!a) return c.json({ error: 'No autorizado.' }, 404);
+	try {
+		const body = (await c.req.json()) as { version?: number; restoreBackupId?: number | null };
+		const version = Number(body.version);
+		if (!Number.isInteger(version) || version < 1) return c.json({ error: 'Versión inválida.' }, 400);
+		return c.json(
+			await pocketbase.rollback(a.id, version, {
+				actor: 'owner',
+				restoreBackupId: body.restoreBackupId ? Number(body.restoreBackupId) : null,
+			}),
+		);
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+
+app.post('/api/agents/:id/pocketbase/backups/:backup/restore', async (c) => {
+	const a = await ownOrAdminAgent(c);
+	if (!a) return c.json({ error: 'No autorizado.' }, 404);
+	try {
+		return c.json(await pocketbase.restoreBackupOnly(a.id, Number(c.req.param('backup'))));
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+
+app.get('/api/agents/:id/pocketbase/backups/:backup/download', async (c) => {
+	const a = await ownOrAdminAgent(c);
+	if (!a) return c.json({ error: 'No autorizado.' }, 404);
+	try {
+		const { archive, filename, mime } = await pocketbase.backupFile(a.id, Number(c.req.param('backup')));
+		return new Response(Buffer.from(archive), {
+			headers: {
+				'content-type': mime,
+				'content-disposition': `attachment; filename="${filename}"`,
+				'cache-control': 'private, no-store',
+				'x-content-type-options': 'nosniff',
+			},
+		});
+	} catch (err) {
+		return fail(c, err, 404);
+	}
+});
+
+app.put('/api/agents/:id/pocketbase/env', async (c) => {
+	const a = await ownOrAdminAgent(c);
+	if (!a) return c.json({ error: 'No autorizado.' }, 404);
+	try {
+		const { name, value } = (await c.req.json()) as { name?: string; value?: string };
+		return c.json(await pocketbase.setEnv(a.id, name, value));
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+
+app.delete('/api/agents/:id/pocketbase/env/:name', async (c) => {
+	const a = await ownOrAdminAgent(c);
+	if (!a) return c.json({ error: 'No autorizado.' }, 404);
+	try {
+		return c.json(await pocketbase.deleteEnv(a.id, decodeURIComponent(c.req.param('name'))));
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+
+app.put('/api/agents/:id/pocketbase/callback', async (c) => {
+	const a = await ownOrAdminAgent(c);
+	if (!a) return c.json({ error: 'No autorizado.' }, 404);
+	try {
+		const { callbackPath } = (await c.req.json()) as { callbackPath?: string | null };
+		return c.json(await pocketbase.setCallbackPath(a.id, callbackPath));
+	} catch (err) {
+		return fail(c, err);
+	}
+});
+
+app.get('/api/pb-requests/:id', async (c) => {
+	c.header('Cache-Control', 'private, no-store');
+	try {
+		return c.json(await pocketbase.getRequest(c.req.param('id'), c.get('me')));
+	} catch (err) {
+		return fail(c, err, 404);
+	}
+});
+
+app.post('/api/pb-requests/:id/decision', async (c) => {
+	c.header('Cache-Control', 'private, no-store');
+	try {
+		const body = (await c.req.json().catch(() => ({}))) as { approve?: boolean; slug?: string };
+		return c.json(await pocketbase.decideRequest(c.req.param('id'), c.get('me'), body));
+	} catch (err) {
+		return fail(c, err);
+	}
 });
 
 // Jobs are private to their requester, including for admins. The DB record precedes durable dispatch.
@@ -1835,6 +2080,7 @@ app.post('/api/agents/:id/conversations/:conversation/messages', async (c) => {
 				text: body.text,
 				attachments,
 				dedupeKey: `chat:${key}`,
+				resumeCompleted: body.resumeCompleted === true && c.get('device')?.agentId === a.id,
 			},
 			{ routeNow: false },
 		);

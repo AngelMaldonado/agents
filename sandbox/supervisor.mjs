@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { connect as tcpConnect } from 'node:net';
 import {
+	existsSync,
 	mkdtempSync,
 	mkdirSync,
 	writeFileSync,
@@ -181,6 +182,12 @@ function onBackend(raw) {
 		case 'flow_res': {
 			const waiter = flowWaiters.get(msg.id);
 			flowWaiters.delete(msg.id);
+			waiter?.(msg.result);
+			break;
+		}
+		case 'pb_res': {
+			const waiter = pbWaiters.get(msg.id);
+			pbWaiters.delete(msg.id);
 			waiter?.(msg.result);
 			break;
 		}
@@ -999,7 +1006,78 @@ const adjustWaiters = new Map();
 let adjustSeq = 0;
 const jobWaiters = new Map();
 let jobSeq = 0;
+const pbWaiters = new Map();
+let pbSeq = 0;
 let credSeq = 0;
+
+async function publishPocketBase(args) {
+	if (!session) return { ok: false, error: 'La sesión del supervisor todavía no está lista.' };
+	const workRoot = realpathSync(WORK);
+	const map = [
+		['pb_hooks', args.hooksDir],
+		['pb_migrations', args.migrationsDir],
+		['pb_public', args.publicDir],
+	].filter(([, src]) => typeof src === 'string' && src.trim().length > 0);
+	if (!map.length) {
+		return { ok: false, error: 'Indica al menos una carpeta: hooksDir, migrationsDir o publicDir (dentro de ~/work).' };
+	}
+	const stageDir = mkdtempSync('/tmp/agents-pb-pack-');
+	const archivePath = `${stageDir}.tar.gz`;
+	try {
+		const copySafe = (srcAbs, dstAbs) => {
+			mkdirSync(dstAbs, { recursive: true });
+			for (const entry of readdirSync(srcAbs, { withFileTypes: true })) {
+				const s = join(srcAbs, entry.name);
+				const d = join(dstAbs, entry.name);
+				if (entry.isSymbolicLink()) throw new Error(`No se permiten enlaces simbólicos en el paquete: ${entry.name}`);
+				if (entry.isDirectory()) copySafe(s, d);
+				else if (entry.isFile()) writeFileSync(d, readFileSync(s));
+			}
+		};
+		for (const [targetName, rawRel] of map) {
+			const candidate = resolve(workRoot, String(rawRel).trim());
+			if (!existsSync(candidate)) return { ok: false, error: `No existe la carpeta: ${rawRel}` };
+			const real = realpathSync(candidate);
+			if (real !== workRoot && !real.startsWith(`${workRoot}/`)) {
+				return { ok: false, error: `La carpeta debe vivir dentro de ~/work: ${rawRel}` };
+			}
+			if (!statSync(real).isDirectory()) return { ok: false, error: `No es un directorio: ${rawRel}` };
+			copySafe(real, join(stageDir, targetName));
+		}
+		await new Promise((res, rej) =>
+			execFile('tar', ['-czf', archivePath, '-C', stageDir, '.'], { timeout: 30_000 }, (err, _o, stderr) =>
+				err ? rej(new Error(stderr || err.message)) : res(),
+			),
+		);
+		const bytes = readFileSync(archivePath);
+		if (bytes.byteLength > 20 * 1024 * 1024) return { ok: false, error: 'El paquete comprimido supera los 20 MB.' };
+		const headers = {
+			authorization: `Bearer ${session}`,
+			'content-type': 'application/gzip',
+			'x-agents-pb-summary': encodeURIComponent(String(args.summary ?? '').slice(0, 300)),
+		};
+		if (args.callbackPath !== undefined && args.callbackPath !== null) {
+			headers['x-agents-pb-callback'] = encodeURIComponent(String(args.callbackPath));
+		}
+		const response = await fetch(`${SERVER.replace(/\/$/, '')}/sandbox/pb/publish`, {
+			method: 'POST',
+			headers,
+			body: bytes,
+			signal: AbortSignal.timeout(170_000),
+		});
+		const text = await response.text();
+		try {
+			return JSON.parse(text);
+		} catch {
+			return { ok: false, error: `Respuesta inesperada (${response.status}): ${text.slice(0, 300)}` };
+		}
+	} catch (err) {
+		return { ok: false, error: err.message };
+	} finally {
+		rmSync(stageDir, { recursive: true, force: true });
+		rmSync(archivePath, { force: true });
+	}
+}
 
 createServer((req, res) => {
 	let body = '';
@@ -1209,6 +1287,30 @@ createServer((req, res) => {
 				res.end(JSON.stringify(r ?? { ok: false, error: 'Sin respuesta.' }));
 			});
 			send({ t: 'memory', id, op: memoryOp[1], args });
+			return;
+		}
+		const pbOp = req.method === 'POST' && req.url?.match(/^\/pb\/(status|publish|logs|rollback|backups|request)$/);
+		if (pbOp) {
+			let args = {};
+			try {
+				args = JSON.parse(body || '{}');
+			} catch {}
+			if (pbOp[1] === 'publish') {
+				void publishPocketBase(args)
+					.then((r) => res.end(JSON.stringify(r)))
+					.catch((err) => res.end(JSON.stringify({ ok: false, error: err.message })));
+				return;
+			}
+			const id = ++pbSeq;
+			const timer = setTimeout(() => {
+				pbWaiters.delete(id);
+				res.end(JSON.stringify({ ok: false, error: 'La plataforma no respondió a tiempo.' }));
+			}, 45_000);
+			pbWaiters.set(id, (r) => {
+				clearTimeout(timer);
+				res.end(JSON.stringify(r ?? { ok: false, error: 'Sin respuesta.' }));
+			});
+			send({ t: 'pb', id, op: pbOp[1], args });
 			return;
 		}
 		if (req.method === 'POST' && req.url === '/pi-launch') {

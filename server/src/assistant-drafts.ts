@@ -8,6 +8,7 @@ import * as designs from './designs';
 import * as agentContacts from './agent-contacts';
 import { newSeed } from './agents';
 import * as whatsappStatus from './whatsapp-status';
+import * as pocketbase from './pocketbase';
 import { listKeys, saveKey } from './accesses';
 import {
 	ASSISTANT_OTHER_CHARS,
@@ -17,12 +18,14 @@ import {
 	type AssistantAppSuggestion,
 	type AssistantCreateResponse,
 	type AssistantDraft,
+	type AssistantPocketBase,
 	type AssistantQuestion,
 	type AssistantSecretRequest,
 	type AssistantStep,
 	type IdeaCard,
 	type SidebarDraft,
 } from '../../shared/assistant';
+import { PB_SLUG_RE } from '../../shared/pocketbase';
 import { MAX_AGENT_CONTACTS, type AgentContactInput } from '../../shared/agent-contacts';
 
 /** Not there, or not the person's: HTTP 404 (nobody learns whether someone else's exists). */
@@ -45,6 +48,7 @@ type Row = {
 	secrets: AssistantSecretRequest[];
 	saved_secrets: string[];
 	accesses: AssistantAccess[];
+	pocketbase: AssistantPocketBase;
 	whatsapp: { enabled: boolean };
 	contacts: AgentContactInput[];
 	name: string;
@@ -70,6 +74,12 @@ function view(r: Row): AssistantDraft {
 		secrets: r.secrets,
 		savedSecrets: r.saved_secrets,
 		accesses: r.accesses,
+		pocketbase: {
+			enabled: r.pocketbase?.enabled === true,
+			reason: r.pocketbase?.reason ?? null,
+			slug: r.pocketbase?.slug ?? null,
+			...(r.pocketbase?.edited ? { edited: true } : {}),
+		},
 		whatsapp: { enabled: r.whatsapp?.enabled !== false },
 		contacts: r.contacts,
 		name: r.name,
@@ -207,6 +217,20 @@ async function apply(d: Row, personId: number, input: Record<string, unknown>, c
 	}
 	if (input.answers !== undefined) next.answers = answers(next.questions, input.answers);
 	if (input.accesses !== undefined) next.accesses = await accesses(personId, input.accesses);
+	if (input.pocketbase !== undefined) {
+		const pb = input.pocketbase as { enabled?: unknown; slug?: unknown } | null;
+		if (typeof pb?.enabled !== 'boolean') throw new Error('Indica si PocketBase queda encendido o apagado.');
+		const rawSlug = typeof pb.slug === 'string' ? pb.slug.trim().toLowerCase() : '';
+		if (rawSlug && !PB_SLUG_RE.test(rawSlug)) {
+			throw new Error('El subdominio de PocketBase debe tener 3 a 40 caracteres (minúsculas, números y guiones).');
+		}
+		next.pocketbase = {
+			enabled: pb.enabled,
+			reason: d.pocketbase?.reason ?? null,
+			slug: rawSlug || null,
+			edited: true,
+		};
+	}
 	if (input.whatsapp !== undefined) {
 		const enabled = (input.whatsapp as { enabled?: unknown } | null)?.enabled;
 		if (typeof enabled !== 'boolean') throw new Error('Indica si su WhatsApp queda encendido o apagado.');
@@ -243,7 +267,7 @@ async function apply(d: Row, personId: number, input: Record<string, unknown>, c
 	return (await row<Row>(
 		`update assistant_drafts set step = $2, prompt = $3, questions = $4, answers = $5, secrets = $6, saved_secrets = $7,
 		   accesses = $8, whatsapp = $9, contacts = $10, name = $11, avatar_seed = $12, contract = $13,
-		   contract_edited = $14, ideas = $15, problem_statement = $16, suggestions = $17, updated_at = now()
+		   contract_edited = $14, ideas = $15, problem_statement = $16, suggestions = $17, pocketbase = $18, updated_at = now()
 		 where id = $1 returning *`,
 		[
 			d.id,
@@ -263,6 +287,7 @@ async function apply(d: Row, personId: number, input: Record<string, unknown>, c
 			JSON.stringify(next.ideas),
 			next.problem_statement,
 			JSON.stringify(next.suggestions),
+			JSON.stringify(next.pocketbase ?? { enabled: false, reason: null, slug: null }),
 		],
 		c,
 	))!;
@@ -305,11 +330,19 @@ export async function refine(
 		const accesses = [...r.accesses];
 		for (const k of have)
 			if (!accesses.some((a) => a.kind === 'key' && a.id === k.id)) accesses.push({ kind: 'key', id: k.id });
+		const nextPb: AssistantPocketBase = r.pocketbase?.edited
+			? {
+					enabled: r.pocketbase.enabled,
+					slug: r.pocketbase.slug ?? x.pocketbase?.slug ?? null,
+					reason: x.pocketbase?.reason ?? r.pocketbase.reason ?? null,
+					edited: true,
+				}
+			: (x.pocketbase ?? { enabled: false, reason: null, slug: null });
 		return view(
 			(await row<Row>(
 				`update assistant_drafts set problem_statement = $2, contract = $3, contract_edited = $10, ideas = $4,
 				   suggestions = $5, secrets = $6, saved_secrets = $7, accesses = $8,
-				   name = case when name = '' then $9 else name end, updated_at = now()
+				   name = case when name = '' then $9 else name end, pocketbase = $11, updated_at = now()
 				 where id = $1 returning *`,
 				[
 					id,
@@ -326,6 +359,7 @@ export async function refine(
 					JSON.stringify(accesses),
 					x.name,
 					keep,
+					JSON.stringify(nextPb),
 				],
 				c,
 			))!,
@@ -456,6 +490,11 @@ async function setup(personId: number, d: Row) {
 						: `No se agregó a «${c.name}» a sus contactos: ${(err as Error).message}`,
 				),
 			);
+	if (claimed.pocketbase?.enabled) {
+		await pocketbase
+			.enable(agent.id, { slug: claimed.pocketbase.slug || undefined })
+			.catch((err) => problems.push(`No se pudo habilitar PocketBase: ${(err as Error).message}`));
+	}
 	return (await row<Row>('update assistant_drafts set problems = $2 where id = $1 returning *', [
 		d.id,
 		JSON.stringify(problems),

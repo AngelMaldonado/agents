@@ -6,6 +6,7 @@ import {
 	ArrowLeft,
 	Briefcase,
 	CalendarClock,
+	Database,
 	Files,
 	KeyRound,
 	LayoutGrid,
@@ -28,7 +29,7 @@ import { AgentFace } from '@/components/agent-face';
 import { AgentStatusBadge } from '@/components/agent-status-badge';
 
 export type AgentSection =
-	'chat' | 'artefactos' | 'programado' | 'apps' | 'canales' | 'boveda' | 'trabajos' | 'ajustes';
+	'chat' | 'artefactos' | 'programado' | 'apps' | 'canales' | 'boveda' | 'pocketbase' | 'trabajos' | 'ajustes';
 
 export const SECTIONS: Record<AgentSection, { label: string; icon: LucideIcon; suffix: string }> = {
 	chat: { label: 'Chat', icon: MessageCircle, suffix: '' },
@@ -37,6 +38,7 @@ export const SECTIONS: Record<AgentSection, { label: string; icon: LucideIcon; s
 	apps: { label: 'Apps', icon: LayoutGrid, suffix: '/apps' },
 	canales: { label: 'Canales', icon: Radio, suffix: '/canales' },
 	boveda: { label: 'Bóveda', icon: KeyRound, suffix: '/boveda' },
+	pocketbase: { label: 'PocketBase', icon: Database, suffix: '/pocketbase' },
 	trabajos: { label: 'Trabajos', icon: Briefcase, suffix: '/trabajos' },
 	ajustes: { label: 'Ajustes', icon: Settings, suffix: '/ajustes' },
 };

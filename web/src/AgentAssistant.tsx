@@ -470,6 +470,7 @@ export function AgentAssistant({
 					onSkipSecret={(name, on) => skip(`s:${name}`, on)}
 					onSaveSecret={saveSecret}
 					onToggle={toggleAccess}
+					onPocketBase={(pocketbase) => update({ pocketbase }, true)}
 					onBack={back}
 					onNext={next}
 					error={errorBox}

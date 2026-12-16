@@ -1,6 +1,6 @@
 # Arquitectura de Agents
 
-Cómo encajan todas las piezas de **Agents** en su estado vigente (`wip`, migraciones `001`–`084`). El modelo de datos y las 72 tablas de Postgres se detallan en [entidades.md](entidades.md); el contrato de webhooks, horarios y WhatsApp está en [canales.md](canales.md).
+Cómo encajan todas las piezas de **Agents** en su estado vigente (`wip`, migraciones `001`–`085`). El modelo de datos se detalla en [entidades.md](entidades.md); el contrato de webhooks, horarios y WhatsApp está en [canales.md](canales.md).
 
 ## Estilo arquitectónico y módulos
 
@@ -25,6 +25,7 @@ flowchart TB
     subgraph m2["2. Canales (Ingress/Egress)"]
       c1["Webhooks HMAC + 24h retry · Cron nativo (DBOS)"]
       c2["WhatsApp (cuby-whatsapp / whatsmeow Go) · Simulador por chat"]
+      c3["PocketBase por agente (HTTPS/SSE ↔ inbox + callbacks HMAC)"]
     end
 
     subgraph m3["3. Dominio del agente"]
@@ -73,13 +74,13 @@ flowchart TB
 | Módulo                           | Responsabilidad                                                                               | Piezas principales                                                                                                                                                                                                                                                                                              |
 | -------------------------------- | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **1. Núcleo de ejecución**       | Recibir mensajes, encolar por cuota/tope, levantar sandboxes y sobrevivir a reinicios         | `inbox.ts`, `tasks.ts`, `dbos.ts`, `run-identity.ts`, `sandbox/docker.ts`, `state.ts`, `snapshots.ts`, `llm.ts`, `providers.ts`, `responses-stream.ts`, `sandbox/`                                                                                                                                              |
-| **2. Canales (Ingress/Egress)**  | Traducir protocolos externos hacia y desde el buzón sin acoplar el núcleo al canal            | `channels.ts`, `sign.ts`, `whatsapp.ts`, `cuby-whatsapp.ts`, `whatsapp-log.ts`, `whatsapp-status.ts`, `whatsapp-sim.ts`, `whatsapp-actor.ts`, `simulated-card.ts`, `whatsapp/`                                                                                                                                  |
+| **2. Canales (Ingress/Egress)**  | Traducir protocolos externos hacia y desde el buzón sin acoplar el núcleo al canal            | `channels.ts`, `sign.ts`, `devices.ts`, `pocketbase/`, `whatsapp.ts`, `cuby-whatsapp.ts`, `whatsapp-log.ts`, `whatsapp-status.ts`, `whatsapp-sim.ts`, `whatsapp-actor.ts`, `simulated-card.ts`, `whatsapp/`                                                                                                     |
 | **3. Dominio del agente**        | Identidad, compartidos, conversaciones/trabajos, tareas, aprendizajes M9 y evolución          | `agents.ts`, `agent-contacts.ts`, `aliases.ts`, `transfers.ts`, `agent-bundle.ts`, `conversations.ts`, `jobs.ts`, `flows.ts`, `help.ts`, `evaluations.ts`, `chat-list.ts`, `search.ts`, `lessons.ts`, `prompt.ts`, `assistant.ts`, `assistant-drafts.ts`, `agent-changes.ts`, `harnesses.ts`, `harness-tune.ts` |
 | **4. Seguridad y accesos**       | Autenticación, cifrado, concesión de credenciales/MCP/servicios internos y frontera de red    | `people.ts`, `crypto.ts`, `settings.ts`, `apps.ts`, `accesses.ts`, `vault.ts`, `secrets.ts`, `internal-services.ts`, `proxy/`                                                                                                                                                                                   |
 | **5. Operación y mantenimiento** | Streaming en vivo, monitor, autodiagnóstico/reparación, updates de imagen y releases firmados | `hub.ts`, `monitor.ts`, `artifact-preview.ts`, `self-maintenance.ts`, `computer-updates.ts`, `computer-maintenance.ts`, `image-updates.ts`, `deploy/`, `release/`, `scripts/release/`                                                                                                                           |
 | **6. Presentación**              | Interfaz web y contratos tipados compartidos                                                  | `web/src/`, `shared/`                                                                                                                                                                                                                                                                                           |
 
-> A nivel de despliegue existen tres imágenes versionadas por separado (`agents-app`, `agents-sandbox`, `agents-proxy`) más Postgres y CLIProxyAPI. En código, `server/src/` mantiene sus módulos en una carpeta plana con `index.ts` y `tasks.ts` como punto de composición.
+> A nivel de despliegue existen cuatro imágenes versionadas por separado (`agents-app`, `agents-sandbox`, `agents-proxy`, `agents-pocketbase`) más Postgres y CLIProxyAPI. En código, `server/src/` mantiene sus módulos en una carpeta plana con `index.ts` y `tasks.ts` como punto de composición (y subcarpetas para `sandbox/` y `pocketbase/`).
 
 ## Componentes del sistema
 
@@ -89,6 +90,7 @@ flowchart LR
     web["Web (React + shadcn/ui + assistant-ui)"]
     puente["Puentes externos (n8n, Bubble, etc.)"]
     wa["WhatsApp (cuby-whatsapp · whatsmeow Go · simulador)"]
+    pb["PocketBase del agente (HTTPS/SSE · pb_hooks · SQLite)"]
   end
 
   subgraph api["agents-server (Bun + Hono + DBOS embebido)"]
@@ -111,6 +113,7 @@ flowchart LR
   prom["Prometheus / Grafana + ntfy"]
 
   puente --> hooks --> buzon
+  pb -->|"Device token acotado (conversaciones/corridas)"| buzon
   web -->|"chat, steer, cancelar, takeover"| buzon
   wa --> buzon
   cron --> buzon
@@ -123,8 +126,10 @@ flowchart LR
   sbx <-->|"/sandbox/ws (frames, eventos, logins, archivos, PTY/VNC)"| hub
   sbx -->|"/llm/* (token de corrida)"| gw --> cliproxy
   sbx -->|"HTTPS_PROXY / túneles tcp-ssh"| egress
+  egress -->|"HTTPS + JWT de servicio"| pb
   egress -->|"/internal/proxy/rules"| api
   corrida --> entrega -->|"webhook firmado"| puente
+  entrega -->|"callback HMAC (callback_path)"| pb
   corrida -->|"avisos y respuestas"| wa
   hub --> web
   mon --> hub
@@ -142,8 +147,11 @@ Principios estructurales:
 
 ```mermaid
 flowchart LR
-  user["Navegador (LAN / tailnet)"] -->|HTTPS| traefik["Traefik"]
+  user["Navegador / Cliente (LAN / tailnet)"] -->|HTTPS / SSE| traefik["Traefik"]
   traefik -->|"red proxy"| server["agents-server (:8787)"]
+  traefik -->|"red proxy (subdominio por agente)"| pb["agents-pocketbase (:8090)"]
+  pb -->|"red proxy (Device token)"| server
+  server -->|"red proxy (health, backup, callback HMAC)"| pb
   server -->|"agents-prod-internal"| pg[("Postgres 18")]
   server -->|"agents-prod-internal"| cliproxy["CLIProxyAPI (:8317)"]
   cliproxy --> openai(("OpenAI (sólo GPT)"))
@@ -155,7 +163,7 @@ flowchart LR
   sbx -.->|"DROP (DOCKER-USER)"| priv(("LAN, otras redes Docker, tailnet, metadata, host"))
 
   aproxy -->|"red proxy (gw_priority: 1) — sólo dominios de keys"| inet
-  aproxy -->|"sólo host:puerto concedido (dueño dev)"| internal(("Servicios internos LAN/Traefik"))
+  aproxy -->|"sólo host:puerto concedido (dueño dev) + PB propio"| internal(("Servicios internos / PocketBase del agente"))
   aproxy -.->|"rechazo en egress.py"| priv
 ```
 
@@ -165,6 +173,7 @@ flowchart LR
 - **Red interna (`agents-prod-internal`)**: Postgres y CLIProxyAPI viven exclusivamente aquí; ningún sandbox puede alcanzarlos.
 - **Bloqueo de salida de sandboxes (`agents-prd-sbx` / `agents-dev-sbx`)**: en producción y en el entorno E2E de `reko-5`, reglas `DOCKER-USER` del host (gestionadas en `~/dev/work/reko-3`) impiden que un sandbox alcance la LAN, otras redes Docker, la tailnet, direcciones link-local/metadata o el propio host. Los sandboxes usan DNS públicos (`AGENTS_SANDBOX_DNS`, por defecto `1.1.1.1,9.9.9.9`). `scripts/egress-check.sh` verifica este bloqueo.
 - **Contenedor sin privilegios**: corre como usuario no-root (`agent`), sin nuevas capacidades (`no-new-privileges`, capabilities dropped), con límites de CPU/RAM/tiempo/costo y Chrome en modo headed sobre Xvfb `:99` (`--no-sandbox`, sin flag de automatización).
+- **Instancias PocketBase por agente (`agents-pocketbase`)**: cada agente habilitado corre su propio contenedor Alpine sin privilegios (`uid 1001`, `ReadonlyRootfs`, `CapDrop: ALL`, `no-new-privileges`, tope de 256 MiB RAM / 0.5 CPU) sobre la red `proxy` detrás de Traefik (`<slug>.pb.agents.cubytest.space`, configurable por `AGENTS_PB_DOMAIN_TEMPLATE`). Nunca se conectan a `agents-prod-internal` (Postgres/CLIProxyAPI) y llevan etiquetas `agents.pb.instance` (nunca `agents.instance`) para que el barrido de huérfanos de sandboxes nunca los toque.
 
 ### Proxy de salida (`proxy/`) y servicios internos (`076`–`077`)
 
@@ -185,14 +194,15 @@ flowchart LR
 
 ### Secretos y tokens
 
-| Secreto / Token                                                    | Almacenamiento                | Alcance y vida                                                                                                                                     |
-| ------------------------------------------------------------------ | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `AGENTS_MASTER_KEY`                                                | Entorno del stack (1Password) | Cifra en AES-GCM todas las columnas `*_enc` y deriva firmas de enlaces públicos de 7 días                                                          |
-| `sessions.token_hash` / `invites.code_hash` / `devices.token_hash` | `sha256` en Postgres          | Sesión web (`agents_session`), invitaciones de un uso y tokens de dispositivo (`Authorization: Device <token>`, sin admin y acotables a un agente) |
-| `runs.bootstrap_token_hash`                                        | `sha256` en Postgres          | Entra por env al contenedor; se quema en el primer handshake `/sandbox/ws`                                                                         |
-| `runs.session_token_hash`                                          | `sha256` en Postgres          | Entregado al supervisor tras el handshake; permite reconectar tras un deploy; muere con la corrida                                                 |
-| `runs.llm_token_hash`                                              | `sha256` en Postgres          | Usado por `pi` contra `/llm/*`; válido sólo para el modelo y la corrida viva                                                                       |
-| `runs.proxy_token_hash`                                            | `sha256` en Postgres          | Autentica al sandbox ante `agents-proxy` y deriva los marcadores `agk_…` de esa corrida                                                            |
+| Secreto / Token                                                    | Almacenamiento                | Alcance y vida                                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------ | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `AGENTS_MASTER_KEY`                                                | Entorno del stack (1Password) | Cifra en AES-GCM todas las columnas `*_enc` y deriva firmas de enlaces públicos de 7 días                                                                                                                                                                            |
+| `sessions.token_hash` / `invites.code_hash` / `devices.token_hash` | `sha256` en Postgres          | Sesión web (`agents_session`), invitaciones de un uso y tokens de dispositivo (`Authorization: Device <token>`, sin admin y acotables a un agente)                                                                                                                   |
+| `runs.bootstrap_token_hash`                                        | `sha256` en Postgres          | Entra por env al contenedor; se quema en el primer handshake `/sandbox/ws`                                                                                                                                                                                           |
+| `runs.session_token_hash`                                          | `sha256` en Postgres          | Entregado al supervisor tras el handshake; permite reconectar tras un deploy; muere con la corrida                                                                                                                                                                   |
+| `runs.llm_token_hash`                                              | `sha256` en Postgres          | Usado por `pi` contra `/llm/*`; válido sólo para el modelo y la corrida viva                                                                                                                                                                                         |
+| `runs.proxy_token_hash`                                            | `sha256` en Postgres          | Autentica al sandbox ante `agents-proxy` y deriva los marcadores `agk_…` de esa corrida                                                                                                                                                                              |
+| `agent_pocketbases.*_enc` / `AGENTS_PB_TOKEN`                      | AES-GCM en Postgres / JWT     | Contraseña de superusuario, secreto HMAC de callback (`pbcb_…`) y token de dispositivo acotado al agente; el sandbox recibe `AGENTS_PB_TOKEN` como marcador `agk_…` sustituido por `agents-proxy` hacia el host propio del agente con un JWT efímero de superusuario |
 
 ## De un mensaje a una respuesta
 
@@ -325,7 +335,7 @@ flowchart LR
 
 Cada imagen `agents-sandbox` empaqueta:
 
-- **Runtime**: Bun, `tini`, `supervisor.mjs`, `pi` en modo RPC (`--mode rpc`), `fd` 10.3.0 y `rg` (verificados por SHA-256), `uv` 0.13.6 (Python aislado) y herramientas de plataforma en `/usr/local/bin/agents-*` (`agents-blocked`, `agents-login`, `agents-vault`, `agents-self`, `agents-self-maintenance`, `agents-memory`, `agents-notify`, `agents-config`, `agents-flow`, `agents-job`, `agents-mcp`, `agents-pty`, `agents-pi`, `agents-theme`, `agents-open`, `agents-xterm`).
+- **Runtime**: Bun, `tini`, `supervisor.mjs`, `pi` en modo RPC (`--mode rpc`), `fd` 10.3.0 y `rg` (verificados por SHA-256), `uv` 0.13.6 (Python aislado) y herramientas de plataforma en `/usr/local/bin/agents-*` (`agents-blocked`, `agents-login`, `agents-vault`, `agents-self`, `agents-self-maintenance`, `agents-memory`, `agents-notify`, `agents-config`, `agents-flow`, `agents-job`, `agents-mcp`, `agents-pb`, `agents-pty`, `agents-pi`, `agents-theme`, `agents-open`, `agents-xterm`).
 - **Navegador**: Chrome/Chromium en modo headed sobre Xvfb `:99` + Openbox, controlado mediante `agent-browser` (con wrapper en `/opt/agents/browser-bin/agent-browser` que repara tabs perdidos y respeta pagos simulados) y el plugin `agents-vault` (`credential.read`).
 - **Volumen persistente (`~/state`)**:
   - `pi/`: sesiones de `pi` por conversación.
@@ -371,24 +381,68 @@ Dos bancos distintos en `agent_lessons` que nunca se mezclan:
 - Unifica en una galería con logos locales (`server/logos/` + fallback a favicon) los 4 tipos de acceso de la persona: **API Keys** (`person_keys`), **Servidores MCP** (`person_mcp`, HTTP o stdio + OAuth por agente en `mcp_sessions`/`mcp_logouts`), **Logins de sitios** (`credentials`) y **Servicios internos** (`internal_services`, si tiene bandera `dev`).
 - Conceder un acceso a un agente sólo agrega el vínculo en la tabla `*_grants` sin alterar secretos ni pedir reaprobar el harness.
 
+### PocketBase propio por agente (`085`, `server/src/pocketbase/`)
+
+Permite que cualquier agente tenga un backend persistente, siempre encendido y aislado (SQLite + archivos + rutas Goja `pb_hooks/` + migraciones `pb_migrations/` + estáticos `pb_public/`), habilitado por su dueño (o un admin) desde la sección **PocketBase** del agente.
+
+#### Comunicación bidireccional cliente ↔ PocketBase ↔ agente
+
+Los clientes externos (tablets, Kindles, apps internas o paneles web en LAN/tailnet) se autentican y hablan directamente con el PocketBase del agente por **HTTPS y Realtime SSE**, sin depender de que el agente esté despierto ni de un puente intermedio:
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Cl as Cliente externo (Kindle / App)
+  participant PB as PocketBase del agente (pb_hooks + SQLite)
+  participant A as agents-server (API + DBOS)
+  participant S as Sandbox del agente
+
+  Note over Cl,PB: Acciones con el agente dormido (checklists, estado, archivos)
+  Cl->>PB: HTTPS write (auth de PocketBase)
+  PB-->>Cl: 200 OK + push por Realtime SSE a suscriptores
+
+  Note over Cl,S: Mensaje al agente con continuidad de conversación
+  Cl->>PB: Solicitud de chat / acción
+  PB->>A: POST /api/agents/:id/conversations/:cid/messages (Authorization: Device AGENTS_DEVICE_TOKEN, requestId)
+  A-->>PB: 202 { message_id, run_id, routed_as }
+  A->>S: Arranca corrida (inyecta AGENTS_PB_URL + AGENTS_PB_TOKEN vía agents-proxy)
+  S->>PB: Lee/escribe colecciones o rutas con Bearer $AGENTS_PB_TOKEN (swapped por proxy)
+  S-->>A: Fin del turno (done / blocked / error / cancelled)
+  A->>PB: POST callback_path firmado con X-Agents-Signature (DBOS retry 24h)
+  PB-->>Cl: Guarda respuesta en colección → PocketBase Realtime SSE actualiza al cliente
+```
+
+- **PocketBase → Agents**: cada instancia recibe en su entorno `AGENTS_API_URL`, `AGENTS_AGENT_ID` y `AGENTS_DEVICE_TOKEN` (un token acotado estrictamente a ese agente), lo que permite continuidad de conversación (`conversations/:cid/messages` con `requestId` y `replyTo`), cancelación (`cancel`), `steer` y descarga de artefactos de corridas, además de compatibilidad con webhooks firmados.
+- **Agents → PocketBase**: cuando se configura `callback_path` (p. ej. `/api/agents/callback`), `channels.ts` encola una entrega durable DBOS (`webhook_deliveries.target = 'pocketbase'`, reintentos 24 h) firmada con `AGENTS_CALLBACK_SECRET` usando el mismo esquema HMAC `X-Agents-Signature`.
+- **Sandbox → PocketBase**: `accesses.ts` expone automáticamente `AGENTS_PB_URL`, `AGENTS_PB_PUBLIC_URL` y `AGENTS_PB_TOKEN` (marcador `agk_…` que `agents-proxy` sustituye por un JWT de superusuario sólo hacia el host propio del agente) y añade su host a `proxyView().internal` sin exigir la bandera `people.dev`.
+- **Secretos de `pb_hooks`**: el dueño puede guardar variables cifradas en `agent_pb_env` (p. ej. credenciales para Cuby Work) accesibles en Goja vía `$os.getenv(...)`; el agente sólo ve los nombres.
+
+#### Publicación versionada, staging aislado y rollback (`pbDeployV1`)
+
+- **Separación código vs. datos**: los datos viven en un volumen `pb_data` (rw) y cada versión publicada se desempaqueta en un volumen inmutable `pb_rel-vN` montado en modo sólo lectura (`/pb/release`).
+- **Flujo de publicación (`pocketbase` tool / `agents-pb publish` → `POST /sandbox/pb/publish`)**: restringido a corridas del dueño (nunca usuarios compartidos ni contactos). Valida el `.tar.gz`/`.zip` (`bundle.ts`: sin symlinks, sin traversal, sólo `pb_hooks/`, `pb_migrations/`, `pb_public/`), toma un respaldo consistente de `pb_data` (`POST /api/backups`), prueba `migrate up` + `serve` + `/api/health` en un contenedor temporal sin red (`NetworkMode: 'none'`) sobre una copia del respaldo y sólo entonces hace el cambio en vivo con verificación `/api/health` y rollback automático (restaurando `pb_data` si corrieron migraciones y falló el arranque).
+- **Rollback manual**: si las migraciones coinciden, cambia sólo el volumen de código; si el esquema cambió, exige al dueño elegir qué respaldo restaurar (guardando primero un respaldo de seguridad `pre_restore`).
+- **Proveedor intercambiable**: detrás de `PocketBaseHost` (`server/src/pocketbase/provider.ts`), con `DockerPocketBaseHost` como implementación por defecto (Traefik en prod, alias de red + puerto en dev sobre `reko-2`).
+
 ### Interfaz web (`web/src/`)
 
 - React + Vite + Tailwind CSS 4 + shadcn/ui + Radix + tema Cuby de Nova (fuentes Inter Variable y JetBrains Mono empaquetadas localmente, cero CDN).
 - **Shell**: sidebar redimensionable (plegable a riel con personajes animados), búsqueda global (`⌘/Ctrl-K`, `GET /api/search`), modal de configuración de la app (API Key, Accesos, Monitor, Administración).
-- **Página del agente (`#30`)**: barra lateral plegable por secciones con URL propia (**Chat**, **Artefactos**, **Programado**, **Apps**, **Canales**, **Bóveda**, **Trabajos** y **Ajustes**).
+- **Página del agente (`#30`)**: barra lateral plegable por secciones con URL propia (**Chat**, **Artefactos**, **Programado**, **Apps**, **Canales**, **Bóveda**, **PocketBase**, **Trabajos** y **Ajustes**).
 - **Chat y decisiones**: transcript continuo sobre `useExternalStoreRuntime` (assistant-ui); `request_help` soporta cuestionarios estructurados JSON v1 (1–3 preguntas con snapshot de opciones mostradas e idempotencia por ronda); archivos con drawer de preview privado sanitizado (DOMPurify + iframe `sandbox=""` + CSP restrictiva, sin HTML ejecutable en el origen).
 
 ## Despliegue y releases (`just deploy`)
 
 Producción corre el stack `agents` en **Komodo** (`deploy/agents.compose.yaml`) y los builds, pruebas con Postgres, E2E y firma corren en **`reko-5`**.
 
-Tres artefactos independientes con versionado semver propio en tags anotados de git y en Zot (`registry.cubytest.space/cuby/*`):
+Cuatro artefactos independientes con versionado semver propio en tags anotados de git y en Zot (`registry.cubytest.space/cuby/*`):
 
-| Artefacto       | Imagen           | Rutas que disparan cambio                                                                                 | Tag git          |
-| --------------- | ---------------- | --------------------------------------------------------------------------------------------------------- | ---------------- |
-| **App**         | `agents-app`     | `Dockerfile`, `package.json`, `bun.lock`, `server/`, `web/`, `shared/`, `whatsapp/`, `sandbox/harness.ts` | `app/vX.Y.Z`     |
-| **Computadora** | `agents-sandbox` | `sandbox/`                                                                                                | `sandbox/vX.Y.Z` |
-| **Proxy**       | `agents-proxy`   | `proxy/`                                                                                                  | `proxy/vX.Y.Z`   |
+| Artefacto       | Imagen              | Rutas que disparan cambio                                                                                 | Tag git             |
+| --------------- | ------------------- | --------------------------------------------------------------------------------------------------------- | ------------------- |
+| **App**         | `agents-app`        | `Dockerfile`, `package.json`, `bun.lock`, `server/`, `web/`, `shared/`, `whatsapp/`, `sandbox/harness.ts` | `app/vX.Y.Z`        |
+| **Computadora** | `agents-sandbox`    | `sandbox/`                                                                                                | `sandbox/vX.Y.Z`    |
+| **Proxy**       | `agents-proxy`      | `proxy/`                                                                                                  | `proxy/vX.Y.Z`      |
+| **PocketBase**  | `agents-pocketbase` | `pocketbase/`                                                                                             | `pocketbase/vX.Y.Z` |
 
 Flujo de `just deploy` (desde `wip`, orquestado por `scripts/release/deploy.ts`):
 
@@ -401,5 +455,5 @@ Flujo de `just deploy` (desde `wip`, orquestado por `scripts/release/deploy.ts`)
 
 ## Observabilidad y monitor
 
-- **Monitor en la app (`server/src/monitor.ts`)**: cada persona ve sus sandboxes (CPU, RAM, red, tiempo, costo) y posición en cola; el admin ve todos, salud del host y contenedores huérfanos con acción de limpieza.
-- **Prometheus / Grafana**: `GET /metrics` en el puerto `9464` (no expuesto en Traefik) reporta corridas por estado, cola por persona, CPU/RAM por sandbox, costo, arranque promedio y frames enviados. El dashboard «Agents» y sus alertas (ntfy tema `cuby-agents`) viven en `~/dev/work/reko-3`.
+- **Monitor en la app (`server/src/monitor.ts`)**: cada persona ve sus sandboxes (CPU, RAM, red, tiempo, costo), sus instancias PocketBase y su posición en cola; el admin ve todos, salud del host y contenedores huérfanos con acción de limpieza.
+- **Prometheus / Grafana**: `GET /metrics` en el puerto `9464` (no expuesto en Traefik) reporta corridas por estado, cola por persona, CPU/RAM por sandbox e instancia PocketBase (`agents_pocketbase_*`), costo, arranque promedio y frames enviados. El dashboard «Agents» y sus alertas (ntfy tema `cuby-agents`) viven en `~/dev/work/reko-3`.

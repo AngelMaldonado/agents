@@ -130,25 +130,49 @@ async function payload(runId: number, event: Event, text: string | null) {
 	};
 }
 
-/** Records the delivery an event causes, if the agent has an outbound URL. Returns its id. */
-export async function createDelivery(runId: number, event: Event, text: string | null = null) {
+/** Records deliveries an event causes (outbound webhook and/or agent's PocketBase callback). Returns their ids. */
+export async function createDeliveries(runId: number, event: Event, text: string | null = null): Promise<number[]> {
 	const r = await row<{ agent_id: number; out_url: string | null }>(
 		'select r.agent_id, w.out_url from runs r left join agent_webhooks w on w.agent_id = r.agent_id where r.id = $1',
 		[runId],
 	);
-	if (!r?.out_url) return null;
-	const d = await row<{ id: number }>(
-		`insert into webhook_deliveries (agent_id, run_id, event, url, payload, status) values ($1, $2, $3, $4, $5, 'pending') returning id`,
-		[r.agent_id, runId, event, r.out_url, JSON.stringify(await payload(runId, event, text))],
-	);
-	await exec("update webhook_deliveries set workflow_id = 'delivery-' || id where id = $1", [d!.id]);
-	return d!.id;
+	if (!r) return [];
+	const { forCallback } = await import('./pocketbase');
+	const pb = await forCallback(r.agent_id);
+	if (!r.out_url && !pb) return [];
+
+	const body = JSON.stringify(await payload(runId, event, text));
+	const ids: number[] = [];
+	if (r.out_url) {
+		const d = await row<{ id: number }>(
+			`insert into webhook_deliveries (agent_id, run_id, event, url, payload, status, target)
+			 values ($1, $2, $3, $4, $5, 'pending', 'webhook') returning id`,
+			[r.agent_id, runId, event, r.out_url, body],
+		);
+		await exec("update webhook_deliveries set workflow_id = 'delivery-' || id where id = $1", [d!.id]);
+		ids.push(d!.id);
+	}
+	if (pb) {
+		const d = await row<{ id: number }>(
+			`insert into webhook_deliveries (agent_id, run_id, event, url, payload, status, target)
+			 values ($1, $2, $3, $4, $5, 'pending', 'pocketbase') returning id`,
+			[r.agent_id, runId, event, pb.url, body],
+		);
+		await exec("update webhook_deliveries set workflow_id = 'delivery-' || id where id = $1", [d!.id]);
+		ids.push(d!.id);
+	}
+	return ids;
+}
+
+/** Backwards-compatible wrapper returning the first delivery id (if any). */
+export async function createDelivery(runId: number, event: Event, text: string | null = null) {
+	const ids = await createDeliveries(runId, event, text);
+	return ids[0] ?? null;
 }
 
 /** Outside a workflow (blocked, cancelled while queued): record and send. */
 export async function notify(runId: number, event: Event, text: string | null = null) {
-	const id = await createDelivery(runId, event, text);
-	if (id) await startDelivery(id);
+	for (const id of await createDeliveries(runId, event, text)) await startDelivery(id);
 }
 
 export const startDelivery = (id: number) => DBOS.startWorkflow(deliver, { workflowID: `delivery-${id}` })(id);
@@ -170,16 +194,30 @@ async function deliverFn(id: number) {
 const deliver = DBOS.registerWorkflow(deliverFn, { name: 'deliver' });
 
 async function attempt(id: number, nextInS: number | undefined) {
-	const d = await row<{ url: string; payload: unknown; event: string; status: string; agent_id: number }>(
-		'select url, payload, event, status, agent_id from webhook_deliveries where id = $1',
-		[id],
-	);
+	const d = await row<{
+		url: string;
+		payload: unknown;
+		event: string;
+		status: string;
+		agent_id: number;
+		target: string;
+	}>('select url, payload, event, status, agent_id, target from webhook_deliveries where id = $1', [id]);
 	if (!d || d.status === 'delivered') return true;
-	const secret = open(
-		(await row<{ out_secret_enc: string }>('select out_secret_enc from agent_webhooks where agent_id = $1', [
-			d.agent_id,
-		]))!.out_secret_enc,
-	);
+	let secret: string;
+	if (d.target === 'pocketbase') {
+		const pbRow = await row<{ callback_secret_enc: string }>(
+			'select callback_secret_enc from agent_pocketbases where agent_id = $1',
+			[d.agent_id],
+		);
+		if (!pbRow) return true;
+		secret = open(pbRow.callback_secret_enc);
+	} else {
+		secret = open(
+			(await row<{ out_secret_enc: string }>('select out_secret_enc from agent_webhooks where agent_id = $1', [
+				d.agent_id,
+			]))!.out_secret_enc,
+		);
+	}
 	const body = JSON.stringify({ ...(d.payload as object), delivery_id: id });
 	let code: number | null = null;
 	let error: string | null = null;
@@ -217,7 +255,7 @@ async function attempt(id: number, nextInS: number | undefined) {
 export function deliveries(agentId: number) {
 	return rows(
 		`select id, run_id, event, url, status, attempts, last_code, last_error, next_at, resend_of, created_at, delivered_at
-		 from webhook_deliveries where agent_id = $1 order by id desc limit 100`,
+		 from webhook_deliveries where agent_id = $1 and target = 'webhook' order by id desc limit 100`,
 		[agentId],
 	);
 }

@@ -30,6 +30,7 @@ import { AgentSchedules } from './AgentSchedules';
 import { ScheduledCallout } from '@/components/scheduled-callout';
 import { AgentJobsTable } from '@/components/agent-jobs-table';
 import { Channels } from './Channels';
+import { AgentPocketBase } from './AgentPocketBase';
 import { AgentFrame, AgentSidebar, type AgentSection } from '@/components/agent-sidebar';
 import { SHARE_REQUEST, takeShareRequest } from '@/lib/sidebar-events';
 import { useSlidePhase } from '@/lib/use-slide-phase';
@@ -88,7 +89,8 @@ import { useComputerUpdate } from '@/components/computer-update';
 type Tab = 'browser' | 'desktop' | 'activity' | 'terminal' | 'answer';
 // 'browser' is the computer's focused view: its browser, terminal or desktop (Resource).
 // The sidebar's sections other than Chat (the hub and its chats) and Mensajes (its WhatsApp chats).
-export type PageSection = 'artefactos' | 'programado' | 'apps' | 'canales' | 'boveda' | 'trabajos' | 'ajustes';
+export type PageSection =
+	'artefactos' | 'programado' | 'apps' | 'canales' | 'boveda' | 'pocketbase' | 'trabajos' | 'ajustes';
 type Mode = 'hub' | 'chat' | 'job' | 'browser' | 'whatsapp' | PageSection;
 const LAST_CHAT = (agentId: number) => `agents:last-chat:${agentId}`;
 function readLastChat(agentId: number) {
@@ -106,7 +108,16 @@ function writeLastChat(agentId: number, suffix: string) {
 		/* Private window or blocked storage: Chat opens the Principal next time. */
 	}
 }
-const PAGE_SECTIONS: PageSection[] = ['artefactos', 'programado', 'apps', 'canales', 'boveda', 'trabajos', 'ajustes'];
+const PAGE_SECTIONS: PageSection[] = [
+	'artefactos',
+	'programado',
+	'apps',
+	'canales',
+	'boveda',
+	'pocketbase',
+	'trabajos',
+	'ajustes',
+];
 const JOB_TAB_LABEL: Record<JobTab, string> = {
 	flujo: 'Flujo',
 	saga: 'Saga',
@@ -842,8 +853,8 @@ export function AgentView({
 	const isSection = PAGE_SECTIONS.includes(mode as PageSection);
 	const activeSection: AgentSection = isSection ? (mode as PageSection) : inTrabajos ? 'trabajos' : 'chat';
 	const sections: AgentSection[] = mine
-		? ['chat', 'artefactos', 'programado', 'apps', 'canales', 'boveda', 'trabajos', 'ajustes']
-		: ['chat', 'artefactos', ...(me.admin ? (['ajustes'] as const) : [])];
+		? ['chat', 'artefactos', 'programado', 'apps', 'canales', 'boveda', 'pocketbase', 'trabajos', 'ajustes']
+		: ['chat', 'artefactos', ...(me.admin ? (['pocketbase', 'ajustes'] as const) : [])];
 	const ownerOnly = <p className="muted">Sólo su dueño ve esta sección.</p>;
 	const settingsSlide = useSlidePhase(settingsOpen);
 	// While it slides out, Ajustes keeps the section it showed.
@@ -900,6 +911,7 @@ export function AgentView({
 				{mode === 'apps' && (mine ? <AgentApps agent={agent} onBrowser={onChanged} /> : ownerOnly)}
 				{mode === 'canales' && (mine ? <Channels agentId={agent.id} /> : ownerOnly)}
 				{mode === 'boveda' && (mine ? <AgentVault agent={agent} /> : ownerOnly)}
+				{mode === 'pocketbase' && (mine || me.admin ? <AgentPocketBase agentId={agent.id} /> : ownerOnly)}
 				{mode === 'trabajos' && (mine ? <AgentJobsTable agentId={agent.id} /> : ownerOnly)}
 				{mode === 'hub' && (
 					<div className="agent-hub">

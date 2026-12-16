@@ -219,6 +219,7 @@ export default function (pi: ExtensionAPI) {
 		'remember',
 		'forget',
 		'recall',
+		'pocketbase',
 	];
 	if (selfMaintenance) {
 		const job = async (op: string, p: unknown, signal?: AbortSignal) =>
@@ -352,6 +353,28 @@ export default function (pi: ExtensionAPI) {
 				'La lista de tareas de tu trabajo (o de otro: trabajo), con lo que obtuvo cada una, a quién espera y lo ya establecido; y tus otros trabajos con tareas abiertas.',
 			parameters: Type.Object({ trabajo: Type.Optional(Type.Integer({ minimum: 1 })) }),
 			execute: async (_id, p, signal) => tasks('list', p, signal),
+		});
+		pi.registerTool({
+			name: 'pocketbase',
+			label: 'PocketBase',
+			description:
+				'Administra tu propia instancia de PocketBase. action: "request" (si aún no la tienes habilitada: envía una tarjeta al chat para que tu dueño apruebe habilitar PocketBase con reason y slug opcional), "status" (URL, versión activa, estado y releases recientes), "publish" (empaqueta hooksDir/migrationsDir/publicDir desde ~/work, respalda pb_data, prueba en contenedor aislado sin red y despliega con rollback automático si falla), "logs" (últimas líneas de stdout/stderr), "rollback" (volver a una versión anterior con esquema compatible), "backups" (lista de respaldos).',
+			parameters: Type.Object({
+				action: Type.Union(['request', 'status', 'publish', 'logs', 'rollback', 'backups'].map((s) => Type.Literal(s))),
+				reason: Type.Optional(Type.String({ maxLength: 600 })),
+				slug: Type.Optional(Type.String({ maxLength: 40 })),
+				hooksDir: Type.Optional(Type.String({ maxLength: 300 })),
+				migrationsDir: Type.Optional(Type.String({ maxLength: 300 })),
+				publicDir: Type.Optional(Type.String({ maxLength: 300 })),
+				summary: Type.Optional(Type.String({ maxLength: 300 })),
+				callbackPath: Type.Optional(Type.String({ maxLength: 200 })),
+				version: Type.Optional(Type.Integer({ minimum: 1 })),
+				lines: Type.Optional(Type.Integer({ minimum: 10, maximum: 500 })),
+			}),
+			execute: async (_id, p, signal) => {
+				const { action, ...rest } = p;
+				return command('agents-pb', [action, JSON.stringify(rest)], signal, action === 'publish' ? 185000 : 50000);
+			},
 		});
 	}
 	pi.on('tool_call', (event, ctx) => {

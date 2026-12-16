@@ -33,7 +33,7 @@ import { hasKey, proxyOf, runModel, type Provider } from './providers';
 import { grantedNames, resolveCredential } from './vault';
 import { quotaOf } from './people';
 import { stateMount } from './state';
-import { createDelivery, startDelivery, notify } from './channels';
+import { createDeliveries, startDelivery, notify } from './channels';
 import * as flows from './flows';
 import * as simCard from './simulated-card';
 import * as lessons from './lessons';
@@ -165,7 +165,7 @@ export const byLlmToken = (token: string) =>
 
 export async function events(taskId: number, after = 0, chatOnly = false) {
 	const saved = await rows<{ id: number; at: number; kind: string; data: any }>(
-		`select seq as id, at, kind, data from run_events where run_id = $1 and seq > $2 and (not $3::boolean or kind in ('text','blocked','help_answer','help_reply','help_item','steer','follow_up','unblocked','help_expired','self_repair','self_diagnosis','self_change','self_change_undone','model_fallback')) order by seq limit $4`,
+		`select seq as id, at, kind, data from run_events where run_id = $1 and seq > $2 and (not $3::boolean or kind in ('text','blocked','help_answer','help_reply','help_item','steer','follow_up','unblocked','help_expired','self_repair','self_diagnosis','self_change','self_change_undone','pb_request','model_fallback')) order by seq limit $4`,
 		[taskId, after, chatOnly, chatOnly ? null : 2000],
 	);
 	const answered = new Map(
@@ -748,11 +748,11 @@ async function sandboxRunFn(runId: number) {
 	// The agent's webhook hears how it ended (a child workflow: retries for a day).
 	const delivery = status
 		? await DBOS.runStep(
-				async () => ((await getTask(runId))?.kind !== 'task' ? null : createDelivery(runId, status as 'done')),
+				async () => ((await getTask(runId))?.kind !== 'task' ? [] : createDeliveries(runId, status as 'done')),
 				{ name: 'delivery' },
 			)
 		: null;
-	if (delivery) await startDelivery(delivery);
+	for (const id of Array.isArray(delivery) ? delivery : delivery ? [delivery] : []) await startDelivery(id);
 	// After the existing steps, so replaying an older workflow keeps its order.
 	if (status) await DBOS.runStep(() => whatsapp.onRun(runId, status as 'done'), { name: 'whatsapp' });
 }
@@ -1180,6 +1180,18 @@ export async function attach(cred: { token?: string; session?: string }, sup: Su
 		// Internal services (076) reach the LAN only through the egress proxy: none without it.
 		const internal = proxyToken ? await internalServices.forRun(t.agent_id) : [];
 		if (!proxyToken) missing.push(...(await internalServices.forRun(t.agent_id)).map((x) => x.name));
+		const { forSandboxRun } = await import('./pocketbase');
+		const pbRun = await forSandboxRun(t.agent_id);
+		if (pbRun && proxyToken) {
+			internal.push({
+				name: 'pocketbase',
+				description: 'Instancia propia de PocketBase',
+				kind: 'web',
+				host: pbRun.sandboxHost,
+				port: pbRun.sandboxPort,
+				local: null,
+			});
+		}
 		// Their ssh private keys (077) go only to the supervisor, never to the prompt or ~/config.
 		const internalShown = internal.map(({ key: _key, ...x }) => x);
 		const granted = {
@@ -1235,6 +1247,14 @@ export async function attach(cred: { token?: string; session?: string }, sup: Su
 								)),
 								// Its trabajo's playbook (its Aprendizajes, chosen for this trabajo).
 								playbook: lessons.playbookSection(await lessons.playbookFor(conv.id)),
+								pocketbase: pbRun
+									? {
+											publicUrl: pbRun.publicUrl,
+											sandboxUrl: pbRun.sandboxUrl,
+											activeVersion: pbRun.activeVersion,
+											callbackPath: pbRun.callbackPath,
+										}
+									: null,
 							},
 							sites,
 							granted,
@@ -1531,6 +1551,20 @@ function onSupervisor(l: Live, raw: string) {
 				const { handle } = await import('./agent-changes');
 				const result = await handle(ref.id, String(msg.op ?? ''), (msg.args ?? {}) as Record<string, unknown>);
 				l.sup?.send(JSON.stringify({ t: 'self_adjust_res', id: msg.id, result }));
+				break;
+			}
+			case 'pb': {
+				const { handleSandboxOp } = await import('./pocketbase');
+				const op = String(msg.op ?? '');
+				const result = await handleSandboxOp(ref.id, op, (msg.args ?? {}) as Record<string, unknown>);
+				if (op === 'rollback') {
+					await event(ref, 'system', {
+						message: result.ok
+							? `PocketBase revertido a v${result.activeVersion ?? '?'}.`
+							: `PocketBase (rollback) falló: ${result.error}`,
+					});
+				}
+				l.sup?.send(JSON.stringify({ t: 'pb_res', id: msg.id, result }));
 				break;
 			}
 			case 'memory': {
@@ -2662,4 +2696,6 @@ export async function recover() {
 		if (!isNewRunWorkflowId(t.workflow_id)) continue;
 		if (!(await DBOS.getWorkflowStatus(admissionWorkflowId(t.workflow_id)))) await enqueueAdmission(t);
 	}
+	const { reconcile } = await import('./pocketbase');
+	await reconcile().catch((err) => console.error('pocketbase reconcile:', (err as Error).message));
 }

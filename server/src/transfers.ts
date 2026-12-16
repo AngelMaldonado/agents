@@ -154,6 +154,10 @@ export async function transfer(agent: agents.Agent, rawTo: unknown, by: number) 
 	});
 	hub.setShares(agent.id, []);
 	hub.forgetAgent(agent.id); // its last frames were cached for its old owner's viewers
+	const { onAgentTransferred } = await import('./pocketbase');
+	await onAgentTransferred(agent.id, result.to.id).catch((err) =>
+		console.warn('pocketbase transfer:', (err as Error).message),
+	);
 	return result;
 }
 

@@ -35,7 +35,17 @@ const SANDBOX_BYTES = 1536 * 1024 * 1024;
 const SANDBOX_GB = 1.5;
 type Host = { cpus: number; memoryTotal: number; memoryAvailable: number; load1: number; fits: number };
 type Orphan = { id: string; name: string; run: string | null; state: string; created: number };
-type Snapshot = { at: number; rows: Row[]; orphans: Orphan[]; host: Host | null };
+type PbRow = {
+	agent_id: number;
+	agent: string;
+	person_id: number;
+	person: string;
+	slug: string;
+	status: string;
+	release_version: number | null;
+	container: { id: string; cpuPercent: number; memoryBytes: number; memoryLimit: number } | null;
+};
+type Snapshot = { at: number; rows: Row[]; orphans: Orphan[]; pocketbases?: PbRow[]; host: Host | null };
 const mb = (n: number) => `${(n / 1024 / 1024).toFixed(0)} MB`;
 const gb = (n: number) => `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
 const net = (n: number) => (n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${(n / 1024).toFixed(0)} KB`);
@@ -232,6 +242,58 @@ export function Monitor({ me }: { me: Person }) {
 					</p>
 				)}
 			</section>
+			{snap.pocketbases && snap.pocketbases.length > 0 && (
+				<section className="panel">
+					<div className="mb-3 flex items-center gap-2">
+						<h2 className="!mb-0">Instancias PocketBase</h2>
+						<Badge variant="secondary">{snap.pocketbases.length}</Badge>
+					</div>
+					<Table>
+						<TableHeader>
+							<TableRow>
+								<TableHead>Agente</TableHead>
+								{me.admin && <TableHead>Dueño</TableHead>}
+								<TableHead>Subdominio</TableHead>
+								<TableHead>Estado</TableHead>
+								<TableHead>Versión</TableHead>
+								<TableHead>CPU</TableHead>
+								<TableHead>RAM</TableHead>
+							</TableRow>
+						</TableHeader>
+						<TableBody>
+							{snap.pocketbases.map((pb) => (
+								<TableRow key={pb.agent_id}>
+									<TableCell>
+										<a className="font-medium hover:underline" href={`#/agent/${pb.agent_id}/pocketbase`}>
+											{pb.agent}
+										</a>
+									</TableCell>
+									{me.admin && <TableCell>{pb.person}</TableCell>}
+									<TableCell className="font-mono text-xs">{pb.slug}</TableCell>
+									<TableCell>
+										<Badge
+											variant={
+												pb.status === 'running' ? 'default' : pb.status === 'error' ? 'destructive' : 'secondary'
+											}
+										>
+											{pb.status}
+										</Badge>
+									</TableCell>
+									<TableCell className="font-mono text-xs">
+										{pb.release_version ? `v${pb.release_version}` : '—'}
+									</TableCell>
+									<TableCell className="num">
+										{pb.container ? `${pb.container.cpuPercent.toFixed(1)} %` : '—'}
+									</TableCell>
+									<TableCell className="num">
+										{pb.container ? `${mb(pb.container.memoryBytes)} / ${mb(pb.container.memoryLimit)}` : '—'}
+									</TableCell>
+								</TableRow>
+							))}
+						</TableBody>
+					</Table>
+				</section>
+			)}
 			{me.admin && (
 				<section className="panel">
 					<div className="mb-3 flex items-center gap-2">

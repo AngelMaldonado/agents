@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, Globe, KeyRound, Plug, Plus, Sparkles } from 'lucide-react';
+import { Check, Database, Globe, KeyRound, Plug, Plus, Sparkles } from 'lucide-react';
 import { api, type AccessView, type Credential } from '@/api';
 import { KeyDialog, McpServerDialog, useAccess } from '@/Access';
 import { VaultDialog } from '@/Settings';
@@ -7,8 +7,15 @@ import { logoUrl } from '@/components/agent-vault';
 import { SecretCard } from '@/components/design-findings';
 import { StepNav } from '@/components/assistant-steps';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import type { AppEntry, AppsResponse } from '../../../shared/apps';
-import type { AssistantAccess, AssistantAppSuggestion, AssistantDraft } from '../../../shared/assistant';
+import type {
+	AssistantAccess,
+	AssistantAppSuggestion,
+	AssistantDraft,
+	AssistantPocketBase,
+} from '../../../shared/assistant';
 import '@/sections.css';
 
 // The wizard's ③ Apps: the catalog apps suggested for the problem (pick the access you have, or connect it), the
@@ -133,6 +140,7 @@ export function AppsStep({
 	onSkipSecret,
 	onSaveSecret,
 	onToggle,
+	onPocketBase,
 	onBack,
 	onNext,
 	error,
@@ -143,6 +151,7 @@ export function AppsStep({
 	onSkipSecret: (name: string, on: boolean) => void;
 	onSaveSecret: (name: string, value: string, domains: string[]) => Promise<void>;
 	onToggle: (access: AssistantAccess, on: boolean) => void;
+	onPocketBase: (pb: AssistantPocketBase) => void;
 	onBack: () => void;
 	onNext: () => void;
 	error?: ReactNode;
@@ -173,6 +182,74 @@ export function AppsStep({
 				<h1>Apps y accesos</h1>
 				<p className="muted">Opcional. Elige lo que podrá usar este agente; también se lo puedes dar después.</p>
 			</div>
+			<section className="assistant-section" aria-labelledby="assistant-pocketbase">
+				<h2 id="assistant-pocketbase" className="assistant-review-title flex items-center gap-1.5">
+					<Database className="size-3.5 text-primary" aria-hidden="true" />
+					Backend propio (PocketBase)
+					{draft.pocketbase?.reason && (
+						<span className="ml-1 inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-2xs font-medium text-primary">
+							<Sparkles className="size-3" aria-hidden="true" />
+							Solicitado por el agente
+						</span>
+					)}
+				</h2>
+				<div className="grid gap-3 rounded-lg border p-3 text-sm">
+					<div className="flex items-start justify-between gap-3">
+						<div className="min-w-0">
+							<p className="font-medium">Instancia persistente de PocketBase</p>
+							<p className="text-xs text-muted-foreground">
+								{draft.pocketbase?.reason
+									? draft.pocketbase.reason
+									: 'Base de datos SQLite, archivos, rutas HTTPS/SSE y frontend estático siempre en línea, incluso mientras el agente duerme.'}
+							</p>
+						</div>
+						<Button
+							type="button"
+							size="sm"
+							variant={draft.pocketbase?.enabled ? 'default' : 'outline'}
+							aria-pressed={!!draft.pocketbase?.enabled}
+							onClick={() =>
+								onPocketBase({
+									enabled: !draft.pocketbase?.enabled,
+									reason: draft.pocketbase?.reason ?? null,
+									slug: draft.pocketbase?.slug ?? null,
+									edited: true,
+								})
+							}
+						>
+							{draft.pocketbase?.enabled ? (
+								<>
+									<Check className="size-3.5" aria-hidden="true" />
+									Habilitar al crear
+								</>
+							) : (
+								'Habilitar'
+							)}
+						</Button>
+					</div>
+					{draft.pocketbase?.enabled && (
+						<div className="grid gap-1.5 border-t pt-2.5">
+							<Label htmlFor="assistant-pb-slug" className="text-xs">
+								Subdominio <span className="font-normal text-muted-foreground">(opcional)</span>
+							</Label>
+							<Input
+								id="assistant-pb-slug"
+								value={draft.pocketbase.slug ?? ''}
+								maxLength={40}
+								placeholder="Se genera con el nombre del agente"
+								onChange={(e) =>
+									onPocketBase({
+										enabled: true,
+										reason: draft.pocketbase?.reason ?? null,
+										slug: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '') || null,
+										edited: true,
+									})
+								}
+							/>
+						</div>
+					)}
+				</div>
+			</section>
 			{draft.suggestions.length > 0 && (
 				<section className="assistant-section" aria-labelledby="assistant-suggested">
 					<h2 id="assistant-suggested" className="assistant-review-title flex items-center gap-1.5">

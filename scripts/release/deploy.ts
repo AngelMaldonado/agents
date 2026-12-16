@@ -302,7 +302,12 @@ const salud = async (): Promise<Salud> =>
 
 /** El compose de `commit` al stack, Deploy, y espera a que /healthz esté listo (y diga `appSha`, si se da). */
 async function desplegar(compose: string, appSha: string | null) {
-	await komodo('write', 'UpdateStack', { id: STACK, config: { file_contents: compose } });
+	// Pull-keeper services (`entrypoint: ['true']`) exit on purpose: keep Komodo's ignore_services synced with the compose.
+	const ignoreServices = ['sandbox', ...(/^\s{2}pocketbase:\s*$/m.test(compose) ? ['pocketbase'] : [])];
+	await komodo('write', 'UpdateStack', {
+		id: STACK,
+		config: { file_contents: compose, ignore_services: ignoreServices },
+	});
 	await ejecutar('DeployStack', { stack: STACK });
 	const s = girar(`Esperando a que ${URL_PROD}/healthz diga ${appSha ? corto(appSha) : 'ready'}`);
 	for (let i = 0; i < 100; i++) {

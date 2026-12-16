@@ -374,7 +374,12 @@ type Rule = { domains: string[]; placeholder: string; value: string };
  */
 export async function forRun(agentId: number, proxyToken: string | null, own: Record<string, string>) {
 	const { env, servers, undelivered } = await resolve(agentId, proxyToken);
-	return { env: { ...env, ...own }, grantedMcp: servers, undelivered: [...new Set(undelivered)] };
+	const pb = await pocketbaseAccess(agentId, proxyToken);
+	return {
+		env: { ...env, ...own, ...(pb?.env ?? {}) },
+		grantedMcp: servers,
+		undelivered: [...new Set(undelivered)],
+	};
 }
 
 async function resolve(agentId: number, proxyToken: string | null) {
@@ -445,6 +450,38 @@ async function resolve(agentId: number, proxyToken: string | null) {
 	return { env, servers, rules, undelivered };
 }
 
+/** PocketBase service env + proxy swap rule for an agent that owns a running PocketBase instance. */
+async function pocketbaseAccess(agentId: number, proxyToken: string | null) {
+	const { forSandboxRun } = await import('./pocketbase');
+	const pb = await forSandboxRun(agentId);
+	if (!pb) return null;
+	const env: Record<string, string> = {
+		AGENTS_PB_URL: pb.sandboxUrl,
+		AGENTS_PB_PUBLIC_URL: pb.publicUrl,
+	};
+	const rules: Rule[] = [];
+	const runKey = proxyToken ? hash(proxyToken).toString('hex') : null;
+	if (pb.token) {
+		if (runKey) {
+			const p = placeholder(runKey, 'pb:token');
+			rules.push({ domains: [pb.sandboxHost], placeholder: p, value: pb.token });
+			env.AGENTS_PB_TOKEN = p;
+		} else {
+			env.AGENTS_PB_TOKEN = pb.token;
+		}
+	}
+	return {
+		env,
+		rules,
+		internal: {
+			host: pb.sandboxHost,
+			port: pb.sandboxPort,
+			target: pb.proxyTarget,
+			kind: 'web' as const,
+		},
+	};
+}
+
 // ---------- the egress proxy's side ----------
 
 /** A run's new credential towards the proxy (its hash stored on the run). */
@@ -472,7 +509,15 @@ export async function proxyView(proxyToken: string) {
 	);
 	if (!run) return null;
 	const { forProxy } = await import('./internal-services');
-	return { rules: (await resolve(run.agent_id, proxyToken)).rules, internal: await forProxy(run.agent_id) };
+	const [{ rules }, internal, pb] = await Promise.all([
+		resolve(run.agent_id, proxyToken),
+		forProxy(run.agent_id),
+		pocketbaseAccess(run.agent_id, proxyToken),
+	]);
+	return {
+		rules: [...rules, ...(pb?.rules ?? [])],
+		internal: pb ? [...internal, pb.internal] : internal,
+	};
 }
 
 /**

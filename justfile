@@ -131,6 +131,18 @@ proxy verb="build":
       *) echo "unknown: just proxy {{verb}}"; exit 1 ;;
     esac
 
+# ---- the per-agent PocketBase image (dev: arm64 on reko-2) ----
+
+# pocketbase: build
+pocketbase verb="build":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    . scripts/dev/env.sh
+    case "{{verb}}" in
+      build) docker --context "$SBX_CTX" build -t "$PB_IMAGE" pocketbase/ ;;
+      *) echo "unknown: just pocketbase {{verb}}"; exit 1 ;;
+    esac
+
 # ---- checks ----
 
 # Types here; the database tests skip without Postgres: `just dev test` runs them against the dev Postgres.

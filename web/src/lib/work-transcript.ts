@@ -91,8 +91,13 @@ export function workTranscript(records: WorkRecord[], inputs: ConversationInput[
 				});
 				continue;
 			}
-			if (e.kind === 'self_repair' || e.kind === 'self_diagnosis') {
-				const key = e.kind === 'self_repair' ? String(e.data.id) : String(e.id);
+			if (e.kind === 'self_repair' || e.kind === 'self_diagnosis' || e.kind === 'pb_request') {
+				const key =
+					e.kind === 'self_repair'
+						? String(e.data.id)
+						: e.kind === 'pb_request'
+							? `pb:${String(e.data.id)}`
+							: String(e.id);
 				if (repairCards.has(key)) continue;
 				repairCards.add(key);
 				flush();

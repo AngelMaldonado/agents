@@ -96,3 +96,27 @@ test('autonomy retains purchase authorization, human takeover and secret-handlin
 	expect(authorized).toContain('sólo si la tarea lo pide y cabe en tu sección');
 	expect(authorized).toContain('Si el sitio pide CVV');
 });
+
+test('pocketbase section switches between request guidance and active instance details', () => {
+	const without = systemPrompt(agent, []);
+	expect(without).toContain('## Tu instancia de PocketBase');
+	expect(without).toContain('action: "request"');
+	expect(without).not.toContain('AGENTS_PB_TOKEN');
+	const withPb = systemPrompt(
+		{
+			...agent,
+			pocketbase: {
+				publicUrl: 'https://chefsito.pb.agents.cubytest.space',
+				sandboxUrl: 'https://chefsito.pb.agents.cubytest.space',
+				activeVersion: 3,
+				callbackPath: '/api/agents/callback',
+			},
+		},
+		[],
+	);
+	expect(withPb).toContain('## Tu instancia de PocketBase');
+	expect(withPb).toContain('versión activa v3');
+	expect(withPb).toContain('https://chefsito.pb.agents.cubytest.space');
+	expect(withPb).toContain('AGENTS_PB_TOKEN');
+	expect(withPb).toContain('AGENTS_DEVICE_TOKEN');
+});
