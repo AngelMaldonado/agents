@@ -6,5 +6,9 @@ if [ -z "$1" ]; then
 	exit 2
 fi
 OP="$1"
-PAYLOAD="${2:-{}}"
+if [ -n "$2" ]; then
+	PAYLOAD="$2"
+else
+	PAYLOAD='{}'
+fi
 exec curl -sS --max-time 180 -X POST -H 'content-type: application/json' --data-binary "$PAYLOAD" "http://127.0.0.1:7777/pb/$OP"

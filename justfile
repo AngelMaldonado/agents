@@ -98,7 +98,7 @@ sandbox verb="build":
     set -euo pipefail
     if [ "{{verb}}" = test ]; then
       python3 -B sandbox/agents_pi_test.py
-      exec bun test sandbox/self-maintenance.test.ts sandbox/browser-wrapper.test.ts sandbox/internal.test.ts
+      exec bun test sandbox/self-maintenance.test.ts sandbox/browser-wrapper.test.ts sandbox/internal.test.ts sandbox/agents-pb.test.ts
     fi
     . scripts/dev/env.sh
     case "{{verb}}" in
