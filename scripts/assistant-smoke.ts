@@ -66,6 +66,8 @@ function businessResponse(body: any) {
 				'remember',
 				'forget',
 				'recall',
+				// Managed per-agent PocketBase instance.
+				'pocketbase',
 			].sort(),
 		);
 		assert(JSON.stringify(body.input).includes('Harness aprobado'));
