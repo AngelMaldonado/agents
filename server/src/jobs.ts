@@ -6,7 +6,7 @@
 //
 // The conversation Principal is not a trabajo: its initialization and the owner's computer sessions live
 // there, and it never closes.
-import { row, rows, exec } from './db';
+import { row, rows, exec, type Exec } from './db';
 
 export type Job = {
 	id: number;
@@ -88,12 +88,13 @@ export async function closeByPerson(conversationId: number, personName: string) 
 }
 
 /** It opens again: its evaluation goes (it will have another when it ends again). */
-export async function reopen(conversationId: number) {
+export async function reopen(conversationId: number, on?: Exec) {
 	const n = await exec(
 		"update conversations set status = 'open', closed_at = null, end_reason = null, archived_at = null where id = $1 and status <> 'open' and not is_default",
 		[conversationId],
+		on,
 	);
-	if (n) await exec('delete from job_evaluations where conversation_id = $1', [conversationId]);
+	if (n) await exec('delete from job_evaluations where conversation_id = $1', [conversationId], on);
 	return n > 0;
 }
 

@@ -89,6 +89,8 @@ export async function receive(
 		dedupeKey?: string | null;
 		attachments?: Attachment[];
 		conversationId?: number;
+		/** An ongoing device chat can continue after the agent marks its work done. */
+		resumeCompleted?: boolean;
 		/** A trabajo of its own (a schedule, a webhook): a new conversation, not the Principal. */
 		job?: { origin: string; title: string };
 	},
@@ -148,7 +150,7 @@ export async function receive(
 		const conv: { id: number; status?: string; is_default?: boolean } | null =
 			m.conversationId !== undefined
 				? await row<{ id: number; status: string; is_default: boolean }>(
-						'select id, status, is_default from conversations where id=$1 and agent_id=$2 and archived_at is null and deleted_at is null',
+						'select id, status, is_default from conversations where id=$1 and agent_id=$2 and archived_at is null and deleted_at is null for update',
 						[m.conversationId, m.agentId],
 						c,
 					)
@@ -166,9 +168,11 @@ export async function receive(
 						)
 					: await defaultConversation(m.agentId, c);
 		if (!conv) throw new Error('Reabre esta conversación antes de escribir.');
-		// A trabajo that ended takes nothing more from the web: its owner reopens it, or starts another.
-		if (m.source === 'web' && conv.status && conv.status !== 'open' && !conv.is_default)
-			throw new Error('Este trabajo ya terminó: reábrelo o empieza un trabajo nuevo.');
+		if (m.source === 'web' && conv.status && conv.status !== 'open' && !conv.is_default) {
+			if (!m.resumeCompleted || conv.status !== 'done' || m.personId !== owner.person_id)
+				throw new Error('Este trabajo ya terminó: reábrelo o empieza un trabajo nuevo.');
+			await (await import('./jobs')).reopen(conv.id, c);
+		}
 		// A trabajo is for whoever started it (a schedule, a webhook or a guest: its owner), and comes from
 		// where they wrote.
 		await exec(
